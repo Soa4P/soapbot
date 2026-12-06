@@ -64,7 +64,7 @@ def test_ci_defaults_to_read_only_and_scopes_write_to_the_release_job() -> None:
 
 
 def test_ai_review_keeps_its_own_scoped_permissions() -> None:
-    """It is `pull_request_target`: the one workflow that *must* be reviewed by eye."""
+    """It holds a model key: the one workflow that *must* be reviewed by eye."""
     text = (ROOT / ".github" / "workflows" / "ai-review.yml").read_text(encoding="utf-8")
     assert re.search(r"^permissions:\s*\n\s+contents:\s*read", text, re.MULTILINE)
     # Writing to the PR is the deliverable; anything beyond that is not.
@@ -73,13 +73,32 @@ def test_ai_review_keeps_its_own_scoped_permissions() -> None:
     assert writes <= {"pull-requests", "issues"}, f"ai-review 申请了额外写权限：{writes}"
 
 
-def test_fork_prs_do_not_spend_the_review_key() -> None:
-    """`pull_request_target` + ``secrets`` is a bill someone else can run up.
+def test_ai_review_runs_on_pull_request_not_pull_request_target() -> None:
+    """GitHub blocks `pull_request_target` by default in public repos since 2026-12-02.
 
-    The maintainer cannot merge a fork PR without reading it, so a model pass buys
-    nothing — and every push by a stranger would cost a call (audit S-DEP-10). The
-    model steps are therefore gated, and the fork path still writes a comment so the
-    operator is told a human is needed rather than seeing a silent green check.
+    The only symptom is `startup_failure` with zero jobs — no logs, no annotation — and
+    it silently removed the `review` check the master ruleset requires, which blocked
+    every merge. A four-way probe on this repository isolated the event: the same file
+    on `pull_request` starts, while copies without `permissions`, without `concurrency`
+    and without the draft `if` all still failed. Pin the trigger so the next
+    "modernise the YAML" edit cannot bring the outage back.
+    """
+    text = (ROOT / ".github" / "workflows" / "ai-review.yml").read_text(encoding="utf-8")
+    assert re.search(r"^on:\s*\n\s+pull_request:", text, re.MULTILINE)
+    assert "pull_request_target:" not in text, (
+        "pull_request_target 在公开仓库默认被 GitHub 阻止（2026-12-02 起），"
+        "只会得到 startup_failure 和零 job"
+    )
+
+
+def test_fork_prs_do_not_spend_the_review_key() -> None:
+    """A model key must never be reachable from a fork's push.
+
+    `pull_request` already withholds repository secrets from fork PRs; the model steps
+    are gated in the file as well, so a future event change that re-arms secrets cannot
+    silently start paid reviews for strangers (audit S-DEP-10). The fork path still
+    says why — as an annotation, because a fork token is read-only and cannot comment —
+    so the operator knows a human is needed rather than seeing a silent green check.
     """
     text = (ROOT / ".github" / "workflows" / "ai-review.yml").read_text(encoding="utf-8")
     fenced = "github.event.pull_request.head.repo.full_name == github.repository"
@@ -89,8 +108,8 @@ def test_fork_prs_do_not_spend_the_review_key() -> None:
         assert fenced in header, f"{step} 没有被 fork 条件拦住"
     # ... and the fork path says why, instead of passing silently.
     assert "Fork PRs are not auto-reviewed" in text
-    fork_step = text[text.index("Fork PRs are not auto-reviewed") :][:600]
-    assert "comment.md" in fork_step
+    fork_step = text[text.index("Fork PRs are not auto-reviewed") :][:700]
+    assert "::notice" in fork_step
 
 
 def test_the_review_script_has_a_deterministic_injection_guard() -> None:
