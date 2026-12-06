@@ -141,3 +141,14 @@ button.ghost {
   margin: 12px 0 0;
   color: var(--ink-3);
 }
+
+/* 更新通道状态行：一条事实陈述，不是告警也不是成功提示——用正文字色，不抢注意力。 */
+.update {
+  margin: 16px 0 0;
+  padding: 10px 12px;
+  font-size: 13px;
+  color: var(--ink-2);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}

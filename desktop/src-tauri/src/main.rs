@@ -40,6 +40,11 @@ const PANEL_ADDR: &str = "127.0.0.1:6185";
 /// into evaluated JavaScript is a string-injection path for no benefit.
 const COPY_EVENT: &str = "soapbot://copy-restart";
 
+/// Event the shell page listens for while an update check runs. The payload is a
+/// short, self-authored status line ("已是最新" / "发现新版本 0.2.0") — never a raw
+/// error string, which can carry a URL with the machine's paths in it.
+const UPDATE_EVENT: &str = "soapbot://update";
+
 /// The frozen backend produced by `desktop/sidecar/build.py`.
 const SIDECAR: &str = if cfg!(windows) {
     "soapbot-backend.exe"
@@ -175,9 +180,10 @@ fn restart_command() -> String {
 fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "打开控制台", true, None::<&str>)?;
     let copy = MenuItem::with_id(app, "copy", "复制重启命令", true, None::<&str>)?;
+    let update = MenuItem::with_id(app, "update", "检查更新", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
     let separator = PredefinedMenuItem::separator(app)?;
-    let menu = Menu::with_items(app, &[&open, &copy, &separator, &quit])?;
+    let menu = Menu::with_items(app, &[&open, &copy, &update, &separator, &quit])?;
 
     let Some(icon) = app.default_window_icon().cloned() else {
         // No icon means no tray on Windows. Losing the tray is survivable; panicking at
@@ -198,6 +204,10 @@ fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
             "copy" => {
                 focus_main(app);
                 let _ = app.emit(COPY_EVENT, restart_command());
+            }
+            "update" => {
+                focus_main(app);
+                check_for_updates(app.clone());
             }
             "quit" => app.exit(0),
             _ => {}
@@ -223,6 +233,11 @@ fn main() {
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             focus_main(app);
         }))
+        // The updater is fail-closed by construction: its pubkey and endpoint live in
+        // `tauri.conf.json`, the signing key lives only on the operator's machine, and
+        // an endpoint that 404s (no release published yet) reads as "no update". The
+        // tray item is the only trigger — no silent auto-download of executable code.
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             build_tray(app.handle())?;
 
@@ -272,6 +287,94 @@ fn panel_url() -> &'static str {
 #[tauri::command]
 fn restart_hint() -> String {
     restart_command()
+}
+
+/// One tray-triggered update check: query the endpoint, and if a signed update exists,
+/// download and install it, then relaunch. Every step reports through `UPDATE_EVENT`
+/// with a self-authored line; failures report the error *type* only, because the
+/// message may name the machine's paths.
+///
+/// Deliberately explicit-only (the tray item) rather than a background poll: an
+/// executable download should start because someone asked, not because a timer fired.
+fn check_for_updates(app: tauri::AppHandle) {
+    let _ = app.emit(UPDATE_EVENT, "正在检查更新…");
+    tauri::async_runtime::spawn(async move {
+        use tauri_plugin_updater::UpdaterExt;
+
+        let report = |line: &str| {
+            let _ = app.emit(UPDATE_EVENT, line.to_string());
+        };
+        let update = match app.updater_builder().build() {
+            Ok(updater) => match updater.check().await {
+                Ok(Some(update)) => update,
+                Ok(None) => {
+                    report("已是最新版本");
+                    return;
+                }
+                Err(err) => {
+                    eprintln!("soapbot: update check failed: {err}");
+                    report(&format!("检查失败（{}）", err.kind_label()));
+                    return;
+                }
+            },
+            Err(err) => {
+                eprintln!("soapbot: updater unavailable: {err}");
+                report("更新通道未配置");
+                return;
+            }
+        };
+        let version = update.version.clone();
+        report(&format!("发现新版本 {version}，开始下载…"));
+        // `download` verifies the signature against the configured pubkey before
+        // returning the bytes — an unsigned or tampered package never reaches install.
+        // The chunk callback is (usize, Option<u64>): bytes so far and the total.
+        let mut downloaded: u64 = 0;
+        let bytes = match update
+            .download(
+                &mut |chunk: usize, total: Option<u64>| {
+                    downloaded += chunk as u64;
+                    if total.is_some() && downloaded % (4 * 1024 * 1024) < chunk as u64 {
+                        report(&format!("下载中… {} MiB", downloaded / (1024 * 1024)));
+                    }
+                },
+                || report("下载完成，正在校验安装…"),
+            )
+            .await
+        {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                eprintln!("soapbot: update download failed: {err}");
+                report(&format!("下载失败（{}）", err.kind_label()));
+                return;
+            }
+        };
+        if let Err(err) = update.install(&bytes) {
+            eprintln!("soapbot: update install failed: {err}");
+            report(&format!("安装失败（{}）", err.kind_label()));
+            return;
+        }
+        report(&format!("新版本 {version} 已安装，正在重启…"));
+        app.restart();
+    });
+}
+
+/// Short, stable name of an updater error kind — for the status line only. The
+/// variant set is from tauri-plugin-updater 2.14; unknown variants fall through to a
+/// truncated message rather than breaking the build on a plugin upgrade.
+trait ErrorKindName {
+    fn kind_label(&self) -> String;
+}
+
+impl ErrorKindName for tauri_plugin_updater::Error {
+    fn kind_label(&self) -> String {
+        match self {
+            tauri_plugin_updater::Error::ReleaseNotFound => "未找到发布".into(),
+            tauri_plugin_updater::Error::Io(_) | tauri_plugin_updater::Error::Reqwest(_) => {
+                "网络或文件".into()
+            }
+            _ => self.to_string().chars().take(40).collect(),
+        }
+    }
 }
 
 #[cfg(test)]

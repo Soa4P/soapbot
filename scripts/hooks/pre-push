@@ -11,8 +11,16 @@
 #
 # The script is stdlib-only, so it needs no checkout state beyond the git object.
 #
+# Why the explicit `cd`: the scanner used to take its repository root from `__file__`.
+# Run from a temp file that resolves to the temp directory, so every `git` call inside
+# it answered "not a git repository" and the hook refused every push (measured on the
+# first push after this form was installed). The scanner now resolves the root from the
+# current directory too; this line keeps the hook's own relative paths (`.venv/…`) and
+# the git calls anchored on the same checkout even if git ever changes the hook's cwd.
+#
 # Install: cp scripts/hooks/pre-push .git/hooks/pre-push && chmod +x .git/hooks/pre-push
 set -eu
+cd "$(git rev-parse --show-toplevel)"
 if [ -x .venv/Scripts/python.exe ]; then
   PY=.venv/Scripts/python.exe
 elif [ -x .venv/bin/python ]; then

@@ -53,6 +53,29 @@ WILDCARD_FORBIDDEN = ("default-src", "connect-src", "script-src", "style-src", "
 
 REMOTE = re.compile(r"https?://(?!127\.0\.0\.1[:/]|localhost[:/])[a-z0-9.-]+", re.I)
 
+#: The updater's manifest endpoint is the one remote URL the shell is designed to fetch:
+#: it is read by Rust (not the webview, which the CSP still pins to the panel), it carries
+#: no code, and every artifact it names is verified against the pinned minisign key before
+#: install. It is still pinned to this repository's releases rather than left open, so a
+#: config edit that points the channel somewhere else is a finding, not a preference.
+UPDATER_HOST = "github.com"
+UPDATER_PATH = "/Soa4P/soapbot/releases/"
+
+
+def _updater_conf() -> dict:
+    try:
+        conf = json.loads(_text(CONF))
+    except json.JSONDecodeError:
+        return {}
+    value = conf.get("plugins", {}).get("updater", {})
+    return value if isinstance(value, dict) else {}
+
+
+def _updater_endpoints() -> list[str]:
+    endpoints = _updater_conf().get("endpoints", [])
+    return [str(e) for e in endpoints] if isinstance(endpoints, list) else []
+
+
 
 @dataclass
 class Finding:
@@ -159,11 +182,17 @@ def check_no_remote() -> Finding:
     is how a gate gets ignored.
     """
     hits: list[str] = []
+    # The updater endpoints are the documented exception (see UPDATER_HOST) and carry
+    # their own pinning check in `check_updater`. Exempting the exact configured strings
+    # rather than the `plugins` key keeps the rest of that object scanned.
+    exempt = set(_updater_endpoints())
     for path in [CONF, *(sorted(UI.glob("*")) if UI.is_dir() else [])]:
         if not path.is_file():
             continue
         for number, line in enumerate(_text(path).splitlines(), 1):
             if '"$schema"' in line:
+                continue
+            if any(url in line for url in exempt):
                 continue
             if REMOTE.search(line):
                 hits.append(f"{_rel(path)}:{number} {line.strip()[:90]}")
@@ -173,6 +202,75 @@ def check_no_remote() -> Finding:
         "桌面壳不得加载远程资源" if hits else "桌面壳只引用本机资源",
         "; ".join(hits) if hits else f"{CONF.name} 与 {UI.name}/ 无远程域名",
     )
+
+
+def check_updater() -> list[Finding]:
+    """The update channel must be pinned, signed and actually wired.
+
+    Four ways this can be quietly wrong, all of which compile:
+
+    - **No pubkey.** Tauri treats an empty/missing key as "no updater", so the tray item
+      would silently do nothing — a channel that looks configured and never updates.
+    - **An endpoint that is not this repository's releases.** A typo in the owner or a
+      copy-pasted template URL means the shell either 404s forever or trusts a manifest
+      from somewhere else. The signature still protects the bytes, but pointing at the
+      wrong source should be a red gate, not something noticed on release day.
+    - **Plain http.** The manifest carries the download URL and the signature; fetching it
+      over http lets anyone rewrite both. Tauri refuses it at runtime; this catches it
+      before a user does.
+    - **Plugin not registered / no signing dependency.** Config-only wiring means the
+      menu item exists and `cargo check` passes, while `check()` is never called.
+    - **Nobody listening for the progress event.** The tray action then has no visible
+      effect at all: the user clicks, waits, and concludes the button is broken.
+    """
+    conf = _updater_conf()
+    imports = _text(CARGO)
+    main = _text(MAIN_RS)
+    page = _text(UI / "main.js")
+
+    pubkey = str(conf.get("pubkey", "")).strip()
+    key_ok = len(pubkey) >= 100 and "<" not in pubkey
+    endpoints = _updater_endpoints()
+    pins_ok = bool(endpoints) and all(
+        url.startswith("https://")
+        and UPDATER_HOST in url
+        and UPDATER_PATH in url
+        and url.endswith("latest.json")
+        for url in endpoints
+    )
+
+    return [
+        Finding(
+            key_ok,
+            "updater.pubkey",
+            "updater 必须配置真实公钥（缺省/占位符等于更新通道关闭）",
+            _line_of(_text(CONF), '"pubkey"') if not key_ok else f"pubkey {len(pubkey)} 字符",
+        ),
+        Finding(
+            pins_ok,
+            "updater.endpoint",
+            f"updater 端点必须是 https://{UPDATER_HOST}{UPDATER_PATH}…/latest.json",
+            ", ".join(endpoints) or "endpoints 为空",
+        ),
+        Finding(
+            "tauri-plugin-updater" in imports,
+            "updater.dependency",
+            "Cargo.toml 必须声明 tauri-plugin-updater",
+            _line_of(imports, "tauri-plugin-updater"),
+        ),
+        Finding(
+            "tauri_plugin_updater::Builder" in main,
+            "updater.register",
+            "main.rs 必须注册 updater 插件（否则托盘项调用不到任何东西）",
+            _line_of(main, "tauri_plugin_updater"),
+        ),
+        Finding(
+            "soapbot://update" in main and "soapbot://update" in page,
+            "updater.surface",
+            "更新事件必须同时被发出（main.rs）和显示（ui/main.js），否则点击没有任何反馈",
+            _line_of(page if "soapbot://update" not in page else main, "soapbot://update"),
+        ),
+    ]
 
 
 def check_single_instance() -> list[Finding]:
@@ -306,6 +404,7 @@ def main(argv: list[str]) -> int:
     findings: list[Finding] = [check_conf_exists()]
     findings.extend(check_csp())
     findings.append(check_no_remote())
+    findings.extend(check_updater())
     findings.extend(check_single_instance())
     findings.append(check_probe())
     findings.append(check_no_spawn())

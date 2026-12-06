@@ -41,6 +41,13 @@
           <button type="button" id="open">打开面板</button>
         </div>
       </section>
+
+      <!--
+        更新通道的状态行：只在壳真正发起检查（托盘「检查更新」）后出现。壳每推进一步推一条
+        自带文案的事件，这里只负责显示——进度判断和失败归类全在 Rust 侧，页面不做推论，
+        也不显示下载地址。
+      -->
+      <p class="update" id="update-line" hidden></p>
     </main>
     <script src="main.js"></script>
   </body>

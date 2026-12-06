@@ -90,7 +90,54 @@ Tauri 有两套完全不同的签名，**不要混**：
 1. `tauri.conf.json` 的 `bundle.windows` 增加 `certificateThumbprint` 或 `signCommand`；
 2. `desktop-bundle` job 增加「导入证书 / 调用签名服务」一步，密码放进 repository secret。
 
-## 六、先不签名会怎样
+## 六、应用更新通道（minisign，与证书无关）
+
+应用更新走的是**另一套**签名：Tauri updater 用 minisign 密钥验证更新包，与 Authenticode、SmartScreen 完全无关。它的作用是「已安装的客户端只接受自己签出的包」——没有它，任何能改 `latest.json` 的人都能让所有客户端装上一个任意程序。
+
+### 密钥在哪里
+
+| 东西 | 位置 | 是否入库 |
+|---|---|---|
+| 私钥 | `~/.soapbot/desktop-updater.key`（权限 0600） | **永不**。不进仓库、不进 CI secret、不进备份 |
+| 公钥 | `desktop/src-tauri/tauri.conf.json` → `plugins.updater.pubkey` | 是，它本来就是公开的 |
+| 签名 | 打包器产出的 `*.exe.sig`，随安装包一起发布 | 是，附加在 release 上 |
+
+这条分工是刻意的：私钥只在发布者本机，CI 拿到一份仓库代码并不能伪造更新包。代价是**发布必须在本机做**，或者接受 CI 产物只是未签名的构建件。
+
+### 本机发一版更新的步骤
+
+```bash
+# 1. 带私钥打包（overlay 打开 createUpdaterArtifacts，缺密钥会直接失败而不是产出半套）
+export TAURI_SIGNING_PRIVATE_KEY="$(cat ~/.soapbot/desktop-updater.key)"
+cd desktop && npm run build -- --bundles nsis --config src-tauri/tauri.release.json
+
+# 2. 生成 latest.json（缺 .sig、版本对不上、包被截断都会拒绝生成）
+cd .. && python scripts/build_update_manifest.py \
+  --artifact "desktop/src-tauri/target/release/bundle/nsis/soapbot_0.1.0_x64-setup.exe" \
+  --version 0.1.0 --notes "这一版改了什么"
+
+# 3. 三个文件附加到同一个 release：安装包、.sig、latest.json
+gh release create v0.1.0 \
+  "desktop/src-tauri/target/release/bundle/nsis/soapbot_0.1.0_x64-setup.exe" \
+  "desktop/src-tauri/target/release/bundle/nsis/soapbot_0.1.0_x64-setup.exe.sig" \
+  "desktop/src-tauri/target/release/bundle/nsis/latest.json"
+```
+
+壳里的入口是托盘菜单「检查更新」——**显式触发，没有定时轮询**。下载、验签、安装、重启的每一步都会推一行状态到壳页面；验签失败就停在「下载失败」，不会安装。
+
+### CI 没有私钥时会怎样
+
+`desktop-bundle` job 检查 `TAURI_SIGNING_PRIVATE_KEY` 是否存在：没有就**不叠加** `tauri.release.json` 打包（产物可安装、可手动分发，但不是更新源），也不生成 `latest.json`，job 保持绿色。
+
+**这个仓库不会把私钥放进 CI secret**——项目规则是凭据不入库、不上传，而一份能签更新包的私钥进了 CI，等于任何一次 workflow 改动都能伪造更新。代码里的环境变量分支只是让「将来换成独立发布账号」成为一次配置决定而不是改代码；真要走那条路，需要先改这条规则，并且接受上面的风险。
+
+`scripts/check_desktop.py` 会检查公钥不是占位符、端点必须是 `https://github.com/Soa4P/soapbot/releases/…/latest.json`，所以「端点指到别人的仓库」「退回 http」「公钥忘配」都是红灯，不会拖到发布日才发现。
+
+### 换密钥的约束
+
+公钥写进了客户端，所以**换钥必须先发一版用旧钥签的新客户端**：那一版客户端认的是旧公钥，只能靠旧钥的包来更新到「认新公钥」的版本；换完再发用新钥签的下一版。顺序反了，老客户端会一直停在「下载失败」。
+
+## 七、先不签名会怎样
 
 可以接受。代价是具体的，不是抽象的：
 
@@ -101,13 +148,13 @@ Tauri 有两套完全不同的签名，**不要混**：
 | 某些杀软 | 未签名 + PyInstaller 打包的 exe 被误报的概率更高，可能需要加白 |
 | 企业环境 | AppLocker / WDAC 组策略可能直接拦未签名 exe，这种情况必须先签名才能部署 |
 
-不受影响：程序功能、面板访问、自动更新（Tauri updater 用独立密钥，与 Authenticode
+不受影响：程序功能、面板访问、自动更新（见第六节，用独立密钥，与 Authenticode
 无关）、CI 是否变绿、源码部署与 Docker 部署。
 
 所以「先不申请证书」是合理的选择：先把安装包和双端链路跑通，等分发量上来再补签名。
 届时代价不变——只改两处配置，不用重构。
 
-## 七、如果只能选一条
+## 八、如果只能选一条
 
 按这个项目的形态（开源、无公司主体、要双端一键）：
 

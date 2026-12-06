@@ -23,8 +23,12 @@ import check_desktop  # noqa: E402
 #: Build outputs that must not be copied. `target/` is hundreds of megabytes of Rust
 #: objects and `binaries/` holds the frozen 48 MB sidecar; copying them per test filled
 #: the temporary directory after ten fixture setups and produced `OSError: could not
-#: create numbered dir`. None of the checks read either path.
-_SHELL_SKIP = shutil.ignore_patterns("target", "binaries", "dist", "node_modules")
+#: create numbered dir`. None of the checks read either path. `.mimosa/` is the security
+#: hook's per-session state: on Windows it holds files whose copies fail with
+#: `WinError 3`, which turned every test in this module into a fixture error.
+_SHELL_SKIP = shutil.ignore_patterns(
+    "target", "binaries", "dist", "node_modules", ".mimosa"
+)
 
 
 @pytest.fixture()
@@ -160,3 +164,93 @@ def test_tray_requires_both_feature_and_builder(shell: Path) -> None:
     )
 
     assert not check_desktop.check_tray().ok
+
+
+def test_updater_endpoint_is_exempt_from_the_remote_asset_rule(shell: Path) -> None:
+    """The update manifest is the one remote URL the shell may name.
+
+    It is fetched by Rust, carries no code, and the bytes it points at are verified
+    against the pinned key before install — so it is a documented exception, not an
+    oversight. Narrowing the exemption to the configured URL keeps the rest of
+    `plugins` scanned.
+    """
+    finding = check_desktop.check_no_remote()
+
+    assert finding.ok, finding.evidence
+
+
+def test_a_missing_updater_pubkey_is_rejected(shell: Path) -> None:
+    """No key means Tauri's updater is off — a channel that looks fine and never updates."""
+    _rewrite_conf(shell, lambda conf: conf["plugins"]["updater"].pop("pubkey"))
+
+    findings = check_desktop.check_updater()
+
+    assert not findings[0].ok
+    assert findings[0].code == "updater.pubkey"
+
+
+def test_an_updater_endpoint_pointing_elsewhere_is_rejected(shell: Path) -> None:
+    """A template URL updates from someone else's releases.
+
+    The signature still verifies (the key is pinned), so the failure mode is quiet: the
+    shell watches a repository this project does not control and simply never sees a
+    newer version.
+    """
+    _rewrite_conf(
+        shell,
+        lambda conf: conf["plugins"]["updater"].__setitem__(
+            "endpoints",
+            ["https://github.com/attacker/soapbot/releases/latest/download/latest.json"],
+        ),
+    )
+
+    findings = check_desktop.check_updater()
+
+    assert any(not f.ok and f.code == "updater.endpoint" for f in findings)
+
+
+def test_a_plain_http_updater_endpoint_is_rejected(shell: Path) -> None:
+    """The manifest carries both the download URL and the signature.
+
+    Over http anyone can rewrite both, and the signature would then attest to the
+    attacker's package. Tauri refuses this at runtime; this catches it before a user does.
+    """
+    _rewrite_conf(
+        shell,
+        lambda conf: conf["plugins"]["updater"].__setitem__(
+            "endpoints",
+            ["http://github.com/Soa4P/soapbot/releases/latest/download/latest.json"],
+        ),
+    )
+
+    findings = check_desktop.check_updater()
+
+    assert any(not f.ok and f.code == "updater.endpoint" for f in findings)
+
+
+def test_unregistered_updater_plugin_is_rejected(shell: Path) -> None:
+    """Config alone builds and passes `cargo check` while nothing ever calls `check()`."""
+    main_rs = shell / "src-tauri" / "src" / "main.rs"
+    main_rs.write_text(
+        main_rs.read_text(encoding="utf-8").replace(
+            "tauri_plugin_updater::Builder", "/* removed */"
+        ),
+        encoding="utf-8",
+    )
+
+    findings = check_desktop.check_updater()
+
+    assert any(not f.ok and f.code == "updater.register" for f in findings)
+
+
+def test_update_progress_without_a_listener_is_rejected(shell: Path) -> None:
+    """A tray action whose events nobody displays looks exactly like a broken button."""
+    script = shell / "ui" / "main.js"
+    script.write_text(
+        script.read_text(encoding="utf-8").replace("soapbot://update", "soapbot://removed"),
+        encoding="utf-8",
+    )
+
+    findings = check_desktop.check_updater()
+
+    assert any(not f.ok and f.code == "updater.surface" for f in findings)
