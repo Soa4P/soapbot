@@ -63,3 +63,42 @@ def test_the_installed_hook_matches_the_versioned_one() -> None:
     assert installed.read_text(encoding="utf-8") == HOOK.read_text(encoding="utf-8"), (
         ".git/hooks/pre-push 与 scripts/hooks/pre-push 不一致——以版本化文件为准重新安装"
     )
+
+
+def test_the_hook_anchors_the_scan_on_the_checkout() -> None:
+    """The temp-file form moved the scanner outside the repository.
+
+    `check_secrets.py` used to take its repo root from `__file__`; executed from a temp
+    file that resolves to the temp directory, so every `git` call answered "not a git
+    repository" and the hook refused every push. Both halves of the fix are pinned here:
+    the hook `cd`s to the checkout, and the scanner resolves the root from the current
+    directory (asserted behaviourally in the next test).
+    """
+    text = HOOK.read_text(encoding="utf-8")
+    assert 'cd "$(git rev-parse --show-toplevel)"' in text
+
+
+def test_the_scanner_works_from_a_copy_outside_the_repository(tmp_path: Path) -> None:
+    """Run the committed scanner the way the hook does: a copy in a temp directory.
+
+    This is the regression that blocked a real push. `--committed` exercises the git
+    root on its own, without needing synthetic push ref data.
+    """
+    import shutil
+    import subprocess
+    import sys
+
+    copy = tmp_path / "check_secrets.py"
+    shutil.copy(ROOT / "scripts" / "check_secrets.py", copy)
+
+    result = subprocess.run(
+        [sys.executable, str(copy), "--committed"],
+        cwd=ROOT,  # the hook runs from the checkout, and now cd-s there explicitly
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "Git objects checked" in result.stdout
+    assert "not a git repository" not in result.stderr

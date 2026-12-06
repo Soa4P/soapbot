@@ -7,7 +7,33 @@ import subprocess
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+def _repo_root() -> Path:
+    """The checkout the git commands should run in.
+
+    Resolved from the *current* directory, not from ``__file__``. The pre-push hook
+    executes a copy of this script out of a temp file (S-DEP-20 keeps the hook off
+    workspace code), so ``__file__`` points at the temp directory and every git call
+    would answer "not a git repository" — which, with ``check=True``, refuses pushes.
+    That regression was measured: the first push after installing the temp-file hook
+    failed closed. The ``__file__`` fallback keeps a direct invocation from another
+    directory working when git is unavailable.
+    """
+    try:
+        out = subprocess.run(
+            ["git", "rev-parse", "--show-toplevel"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        top = out.stdout.strip()
+        if top:
+            return Path(top)
+    except (subprocess.CalledProcessError, OSError):
+        pass
+    return Path(__file__).resolve().parents[1]
+
+
+ROOT = _repo_root()
 PATTERNS = (
     re.compile(rb"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----"),
     re.compile(rb"(?i)\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36}\b"),

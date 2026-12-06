@@ -17,6 +17,7 @@ const offline = document.getElementById('card-offline')
 const online = document.getElementById('card-online')
 const commandEl = document.getElementById('command')
 const hintLine = document.getElementById('hint-line')
+const updateLine = document.getElementById('update-line')
 
 /** `window.__TAURI__` exists because `withGlobalTauri` is on in tauri.conf.json. */
 const tauri = window.__TAURI__
@@ -108,6 +109,18 @@ document.getElementById('copy').addEventListener('click', () => {
   void copyCommand()
 })
 
+/**
+ * 显示壳推来的更新通道进度。
+ *
+ * 壳已经决定过一次更新的成败（含签名校验），所以这里不做任何判断：文案原样显示，
+ * 只确保状态行在第一次事件时出现。检查是显式的（托盘菜单），因此这一行不会自己
+ * 冒出来，也不会在检查结束后自动消失——「已是最新版本」本身就是终态信息。
+ */
+function showUpdate(line) {
+  updateLine.textContent = String(line ?? '')
+  updateLine.hidden = false
+}
+
 async function init() {
   if (tauri?.core?.invoke) {
     try {
@@ -121,6 +134,11 @@ async function init() {
     await tauri.event?.listen?.('soapbot://copy-restart', (event) => {
       commandEl.textContent = event.payload
       void copyCommand()
+    })
+    // 壳的「检查更新」是显式动作，事件可能在 init 之前就发出（用户点了托盘）。
+    // Tauri 的 event 系统对已发出的事件不等订阅者，所以首帧先留空、之后的每条都显示。
+    await tauri.event?.listen?.('soapbot://update', (event) => {
+      showUpdate(event.payload)
     })
   }
   document.getElementById('port').textContent = new URL(panel).port || '6185'
