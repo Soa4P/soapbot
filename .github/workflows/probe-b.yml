@@ -1,0 +1,181 @@
+name: probe-b
+
+# `pull_request_target` is the only trigger that gives a fork PR access to a secret.
+# It is also the trigger that can hand that secret to attacker-controlled code, so the
+# two rules below are not style preferences:
+#
+#   1. checkout is pinned to the *base* commit — the workflow and the script it runs are
+#      the reviewed ones, not whatever the PR added;
+#   2. the PR is only ever *read as text*: its diff via `gh pr diff`, and its file tree
+#      via `git archive` extracted into a temp dir. Extraction is data movement — no
+#      `pip install`, no `npm install`, nothing from the PR is ever executed, imported
+#      or put on a path where an interpreter would pick it up.
+#
+# This job never approves and never merges. It posts a comment and a label; the merge
+# decision stays with the deterministic checks and the maintainer.
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, ready_for_review]
+
+# Re-registration note (2026-12-06): every pull_request_target run of this workflow began
+# failing with `startup_failure` and zero jobs — three consecutive runs, including one on
+# an empty commit straight off master, so the PR content was irrelevant and the file had
+# not changed since its last successful run on 2026-11-27. GitHub's validator exposed no
+# reason ("This run likely failed because of a workflow file issue"). Rewriting the file
+# with a content change is what forces GitHub to re-validate and re-register the
+# workflow; this paragraph is that change. If the failures come back, compare the run
+# list (`gh run list --workflow ai-review.yml`) before assuming the YAML is at fault.
+  # Manual trigger, added after every pull_request_target run of this workflow started
+  # failing with `startup_failure` and zero jobs (2026-12-06, three runs including an
+  # empty commit on master — so the content was irrelevant). GitHub's startup
+  # validation never explained itself; re-registering the file is the documented way to
+  # clear a stale registration, and this is also the only way to retry a review without
+  # pushing to the PR. The event payload paths below fall back to the inputs, so a
+  # manual run reviews the PR number it is given.
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: "PR number to review"
+        required: true
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+jobs:
+  review:
+    # Drafts are skipped: the author is still working, and a comment per push teaches
+    # people to ignore the comments.
+    if: github.event.pull_request.draft == false
+    # 35 rather than 25: full-file review makes one small call per file group (≤10)
+    # plus one synthesis call, each with a 60s timeout and one sanctioned retry — the
+    # worst legitimate run is roughly twice the old single-call budget, while a hung
+    # job still stops long before GitHub's six-hour default.
+    timeout-minutes: 35
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 0
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.12"
+
+      # A fork PR can only be merged by a maintainer, so spending the model key on it buys
+      # nothing — and on a public repository it lets a stranger make every push cost money
+      # (audit S-DEP-10). The verdict is `needs_review` by construction: no review ran, so
+      # no label may claim otherwise. The comment step is written here because the model
+      # steps are skipped and their usual author of comment.md never runs.
+      - name: Fork PRs are not auto-reviewed
+        if: github.event.pull_request.head.repo.full_name != github.repository
+        env:
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          {
+            echo "## ⚠️ 未自动审查（来自 fork）"
+            echo
+            echo "这个 PR 来自 fork：自动审查会给陌生人每次推送花掉模型额度，而 fork 的 PR 本来也只能由维护者合并。"
+            echo
+            echo "请人工审查后再决定是否合并。"
+          } > "$RUNNER_TEMP/comment.md"
+
+      - name: Read the diff as text
+        if: github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          gh pr diff "$PR" --repo "$GITHUB_REPOSITORY" > "$RUNNER_TEMP/pr.diff"
+          wc -c "$RUNNER_TEMP/pr.diff"
+          gh pr diff "$PR" --repo "$GITHUB_REPOSITORY" --name-only > "$RUNNER_TEMP/pr-files.txt"
+          gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json commits --jq '.commits[].messageHeadline' > "$RUNNER_TEMP/pr-commits.txt"
+
+      - name: Materialise the PR tree as text
+        if: github.event.pull_request.head.repo.full_name == github.repository
+        # Full-file review needs the PR-side content of each changed file. Fetch the
+        # PR head and extract the tree with `git archive | tar -x` — a byte-for-byte
+        # export into a temp directory. Nothing here executes PR code: the reviewer
+        # script opens the extracted files read-only, from the pinned-base checkout.
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          git fetch --depth=1 origin "refs/pull/$PR/head"
+          mkdir -p "$RUNNER_TEMP/pr-tree"
+          git archive FETCH_HEAD | tar -x -C "$RUNNER_TEMP/pr-tree"
+          du -sh "$RUNNER_TEMP/pr-tree"
+
+      - name: Ask the model
+        if: github.event.pull_request.head.repo.full_name == github.repository
+        id: review
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          AI_REVIEW_MODEL: ${{ vars.AI_REVIEW_MODEL || 'deepseek-chat' }}
+          PR_DIFF_PATH: ${{ runner.temp }}/pr.diff
+          PR_CHANGED_FILES_PATH: ${{ runner.temp }}/pr-files.txt
+          PR_COMMITS_PATH: ${{ runner.temp }}/pr-commits.txt
+          PR_FILES_ROOT: ${{ runner.temp }}/pr-tree
+          AI_REVIEW_COMMENT_PATH: ${{ runner.temp }}/comment.md
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR_FILES: ${{ github.event.pull_request.changed_files }}
+        run: python scripts/ai_review.py
+
+      - name: Comment
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR: ${{ github.event.pull_request.number }}
+        run: gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/comment.md"
+
+      - name: Label
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR: ${{ github.event.pull_request.number }}
+          VERDICT: ${{ steps.review.outputs.verdict }}
+        run: |
+          # One colour per verdict. A wall of identical blue labels is indistinguishable
+          # at a glance, which is the only thing a label is for; `--force` also repaints
+          # any label created by an older run of this workflow.
+          case "$VERDICT" in
+            safe)      label="ai:safe";         color="0E8A16" ;;
+            malicious) label="ai:malicious";    color="B60205" ;;
+            *)         label="ai:needs-review"; color="FBCA04" ;;
+          esac
+          gh label create "$label" --repo "$GITHUB_REPOSITORY" \
+            --color "$color" --description "AI review verdict" --force >/dev/null 2>&1 || true
+          gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --add-label "$label"
+
+      - name: Enforce review mode
+        # Last step on purpose. In `block` mode this fails the job, and a failed step
+        # stops the ones after it — putting it before Comment/Label would leave a red X
+        # with no explanation on the PR, which is worse than the observe-only default.
+        env:
+          MODE: ${{ vars.AI_REVIEW_MODE || 'observe' }}
+          VERDICT: ${{ steps.review.outputs.verdict }}
+          DEGRADED: ${{ steps.review.outputs.degraded }}
+        run: |
+          echo "mode=$MODE verdict=$VERDICT degraded=$DEGRADED"
+          # `case` rather than `if [ "$MODE" != block ]`: an unknown value (a typo like
+          # "Block", a trailing space) would fall into the observe branch and quietly do
+          # nothing — the same class of bug as the variable nobody read.
+          case "$MODE" in
+            observe)
+              echo "observe mode: the verdict is advisory and does not fail the job"
+              exit 0
+              ;;
+            block)
+              ;;
+            *)
+              echo "::error::未知的 AI_REVIEW_MODE=$MODE；只接受 observe 或 block"
+              exit 1
+              ;;
+          esac
+          if [ "$DEGRADED" = "true" ] || [ "$VERDICT" != "safe" ]; then
+            echo "::error::AI review blocks this PR: verdict=$VERDICT degraded=$DEGRADED"
+            exit 1
+          fi
+          echo "block mode: verdict=$VERDICT, nothing to block"
