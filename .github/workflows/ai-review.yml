@@ -1,8 +1,21 @@
 name: ai-review
 
-# `pull_request_target` is the only trigger that gives a fork PR access to a secret.
-# It is also the trigger that can hand that secret to attacker-controlled code, so the
-# two rules below are not style preferences:
+# Why `pull_request` and not `pull_request_target`
+# ------------------------------------------------
+# Until 2026-12-06 this ran on `pull_request_target`. GitHub began blocking that event
+# by default in public repositories on 2026-12-02 (after two brownouts), and the only
+# symptom is `startup_failure` with **zero jobs** — no logs, no annotations, nothing in
+# the API. It was isolated with a four-way probe on this repository: the same file
+# triggered by `pull_request` starts normally, while copies with `permissions`,
+# `concurrency` or the draft `if` removed all still fail. So the event was the cause,
+# not the content.
+#
+# Switching to `pull_request` is the least-privilege fix and is also what the event
+# gives us: forks get **no secrets at all** (GitHub withholds them), so only PRs from
+# this repository are reviewed — which is the same population the S-DEP-10 rule already
+# excluded forks from, just enforced by the platform instead of by an `if`.
+#
+# The two rules below are still not style preferences:
 #
 #   1. checkout is pinned to the *base* commit — the workflow and the script it runs are
 #      the reviewed ones, not whatever the PR added;
@@ -13,30 +26,14 @@ name: ai-review
 #
 # This job never approves and never merges. It posts a comment and a label; the merge
 # decision stays with the deterministic checks and the maintainer.
+#
+# If `pull_request_target` is ever needed again (e.g. to comment on fork PRs), the
+# supported path is a scoped Actions event policy
+# (Settings → Actions → Policies, `POST /repos/{owner}/{repo}/actions/policies`) that
+# re-enables it for this workflow path only — not a blanket unblock.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, reopened, synchronize, ready_for_review]
-
-# Re-registration note (2026-12-06): every pull_request_target run of this workflow began
-# failing with `startup_failure` and zero jobs — three consecutive runs, including one on
-# an empty commit straight off master, so the PR content was irrelevant and the file had
-# not changed since its last successful run on 2026-11-27. GitHub's validator exposed no
-# reason ("This run likely failed because of a workflow file issue"). Rewriting the file
-# with a content change is what forces GitHub to re-validate and re-register the
-# workflow; this paragraph is that change. If the failures come back, compare the run
-# list (`gh run list --workflow ai-review.yml`) before assuming the YAML is at fault.
-  # Manual trigger, added after every pull_request_target run of this workflow started
-  # failing with `startup_failure` and zero jobs (2026-12-06, three runs including an
-  # empty commit on master — so the content was irrelevant). GitHub's startup
-  # validation never explained itself; re-registering the file is the documented way to
-  # clear a stale registration, and this is also the only way to retry a review without
-  # pushing to the PR. The event payload paths below fall back to the inputs, so a
-  # manual run reviews the PR number it is given.
-  workflow_dispatch:
-    inputs:
-      pr:
-        description: "PR number to review"
-        required: true
 
 permissions:
   contents: read
@@ -70,21 +67,15 @@ jobs:
 
       # A fork PR can only be merged by a maintainer, so spending the model key on it buys
       # nothing — and on a public repository it lets a stranger make every push cost money
-      # (audit S-DEP-10). The verdict is `needs_review` by construction: no review ran, so
-      # no label may claim otherwise. The comment step is written here because the model
-      # steps are skipped and their usual author of comment.md never runs.
+      # (audit S-DEP-10). With the `pull_request` trigger GitHub does not hand this job the
+      # repository secrets at all, so the model steps below are skipped by absence rather
+      # than by policy. The note is emitted as an annotation instead of a PR comment
+      # because a fork PR's token is read-only and `gh pr comment` would fail — a red X
+      # with no explanation is the outcome this step exists to avoid.
       - name: Fork PRs are not auto-reviewed
         if: github.event.pull_request.head.repo.full_name != github.repository
-        env:
-          PR: ${{ github.event.pull_request.number }}
         run: |
-          {
-            echo "## ⚠️ 未自动审查（来自 fork）"
-            echo
-            echo "这个 PR 来自 fork：自动审查会给陌生人每次推送花掉模型额度，而 fork 的 PR 本来也只能由维护者合并。"
-            echo
-            echo "请人工审查后再决定是否合并。"
-          } > "$RUNNER_TEMP/comment.md"
+          echo "::notice title=未自动审查::来自 fork 的 PR 不会自动审查（模型密钥不会下发给 fork）；请人工审查。"
 
       - name: Read the diff as text
         if: github.event.pull_request.head.repo.full_name == github.repository
@@ -130,12 +121,16 @@ jobs:
         run: python scripts/ai_review.py
 
       - name: Comment
+        # Same-repo only: on a fork PR the token is read-only and there is no comment.md
+        # (the model step is skipped when secrets are withheld).
+        if: github.event.pull_request.head.repo.full_name == github.repository
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR: ${{ github.event.pull_request.number }}
         run: gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/comment.md"
 
       - name: Label
+        if: github.event.pull_request.head.repo.full_name == github.repository
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR: ${{ github.event.pull_request.number }}
