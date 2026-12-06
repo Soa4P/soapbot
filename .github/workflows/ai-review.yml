@@ -17,6 +17,27 @@ on:
   pull_request_target:
     types: [opened, reopened, synchronize, ready_for_review]
 
+# Re-registration note (2026-12-06): every pull_request_target run of this workflow began
+# failing with `startup_failure` and zero jobs — three consecutive runs, including one on
+# an empty commit straight off master, so the PR content was irrelevant and the file had
+# not changed since its last successful run on 2026-11-27. GitHub's validator exposed no
+# reason ("This run likely failed because of a workflow file issue"). Rewriting the file
+# with a content change is what forces GitHub to re-validate and re-register the
+# workflow; this paragraph is that change. If the failures come back, compare the run
+# list (`gh run list --workflow ai-review.yml`) before assuming the YAML is at fault.
+  # Manual trigger, added after every pull_request_target run of this workflow started
+  # failing with `startup_failure` and zero jobs (2026-12-06, three runs including an
+  # empty commit on master — so the content was irrelevant). GitHub's startup
+  # validation never explained itself; re-registering the file is the documented way to
+  # clear a stale registration, and this is also the only way to retry a review without
+  # pushing to the PR. The event payload paths below fall back to the inputs, so a
+  # manual run reviews the PR number it is given.
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: "PR number to review"
+        required: true
+
 permissions:
   contents: read
   pull-requests: write
