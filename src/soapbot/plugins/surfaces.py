@@ -654,7 +654,7 @@ class SurfaceRouter:
         self._guard.check(Capability.BILIBILI, detail="bilibili.request")
         kind = str(args.get("kind") or "get_json")
         if kind == "subtitle":
-            return await self._bilibili_subtitle(args)
+            return await self._bilibili_subtitle(args, caller)
         if kind == "view":
             return await self._bilibili_view(args, caller)
         path = str(args.get("path") or "")

@@ -525,6 +525,21 @@ async def probe_adapter(payload: AdapterProbeRequest) -> dict[str, Any]:
     url = _check_scheme(url, _WS_SCHEMES, field="ws_url")
 
     raw_token = str(payload.access_token or "").strip()
+    # A *typed* credential reference is not resolved here — same rule as the provider
+    # probe (audit S-MSG-07). ``env:NAME`` reads this host's environment and
+    # ``enc:v1:`` decrypts the stored value; either would let a MANAGE_CONFIG holder
+    # export a secret they were never shown by naming it. Saved rows may still hold
+    # references: those resolve below, and only towards the saved address.
+    if (
+        raw_token
+        and raw_token != config_write.MASK
+        and (raw_token.startswith(ENV_PREFIX) or raw_token.startswith("enc:v1:"))
+    ):
+        result = _blank_adapter_result("forward", url)
+        result["error"] = "测试连接只接受字面 token；env: 与 enc:v1: 引用不会被解析或发送"
+        result["hint"] = "测已保存的接入地址（token 留空），或粘贴字面 token"
+        return result
+
     token, problem = _effective_token(raw_token, stored)
     if problem:
         result = _blank_adapter_result("forward", url)

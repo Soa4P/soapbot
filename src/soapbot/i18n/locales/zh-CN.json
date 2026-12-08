@@ -24,7 +24,7 @@
     "api.unknown_stage": "未知的 Stage 名称：{names}",
     "api.personaBindingFormat": "「{pair}」不是 群号:人格ID 的格式。",
     "api.personaBindingGroup": "「{pair}」里的群号不是纯数字。",
-    "api.personaBindingId": "人格 ID「{id}」不合法：只能用字母、数字与 . _ -，且以字母或数字开头。",
+    "api.personaBindingId": "人格 ID「{id}」不合法：不能含换行、空白、逗号、分号、冒号、斜杠或控制字符（最长 64 字符）。",
     "api.personaBindingUnknown": "没有 id 为「{id}」的人格卡，请先在 personas 目录里创建。",
     "pipeline.stage.dedup": "去重",
     "pipeline.stage.guard": "入口守卫",

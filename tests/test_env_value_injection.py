@@ -42,6 +42,15 @@ def test_valid_pairs_are_normalised() -> None:
     ]
 
 
+def test_a_chinese_id_still_binds() -> None:
+    """The docs call Chinese ids "technically possible, discouraged" — keep it true.
+
+    The injection fix only has to reject what breaks the line/pair format; rejecting
+    non-ASCII would silently break existing cards whose id is Chinese.
+    """
+    assert _parse_persona_pairs("123:默认人格", set(), "zh-CN") == ["123:默认人格"]
+
+
 @pytest.mark.parametrize(
     "raw",
     [
@@ -51,7 +60,7 @@ def test_valid_pairs_are_normalised() -> None:
         "123:a b",
         "123:",
         "123:" + "x" * 65,
-        "123:没有中文",
+        "123:a\tb",
     ],
 )
 def test_an_id_that_cannot_be_one_env_token_is_refused(raw: str) -> None:

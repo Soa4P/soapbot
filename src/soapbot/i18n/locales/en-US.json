@@ -24,7 +24,7 @@
     "api.unknown_stage": "unknown stage name: {names}",
   "api.personaBindingFormat": "\"{pair}\" is not in the form group:persona.",
   "api.personaBindingGroup": "The group id in \"{pair}\" is not numeric.",
-  "api.personaBindingId": "Persona id \"{id}\" is not valid: letters, digits and . _ - only, starting with a letter or digit.",
+  "api.personaBindingId": "Persona id \"{id}\" is not valid: no line breaks, whitespace, commas, semicolons, colons, slashes or control characters (max 64 characters).",
   "api.personaBindingUnknown": "No persona card with id \"{id}\" — create one in the personas directory first.",
     "pipeline.stage.dedup": "Dedup",
     "pipeline.stage.guard": "Ingress guard",

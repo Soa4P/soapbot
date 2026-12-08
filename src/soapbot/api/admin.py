@@ -401,11 +401,12 @@ class PersonaBindingPatch(BaseModel):
 
 
 #: What a persona id may look like on this write path (audit S-AIM-06). Cards are files,
-#: so the loader accepts whatever the filename said; the API is the one place that must
-#: not forward arbitrary text into a line-oriented ``.env``. ``known`` can be empty (no
-#: cards yet), and that used to make the membership check the *only* check — a newline
-#: in ``persona_id`` then appended an attacker-chosen ``SOAPBOT_*`` line.
-_PERSONA_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+#: so the loader accepts whatever the id says; the API is the one place that must not
+#: forward arbitrary text into a line-oriented ``.env``. What actually breaks the format
+#: is a line break (a new line = a new setting) and the pair separators (`,`/`;` split
+#: pairs, `:` splits group from id). Everything else — including Chinese ids the docs
+#: allow as "technically possible" — stays accepted so existing cards keep binding.
+_PERSONA_ID_RE = re.compile(r"^[^\s,;:/\\\x00-\x1f\x7f]{1,64}$")
 
 
 def _parse_persona_pairs(raw: str, known: set[str], locale: str) -> list[str]:

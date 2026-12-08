@@ -501,3 +501,32 @@ async def test_testing_the_saved_row_still_uses_the_saved_token(monkeypatch) -> 
 
     assert seen["token"] == "sekret"
 
+
+@pytest.mark.asyncio
+async def test_a_typed_credential_reference_is_not_resolved(monkeypatch) -> None:
+    """``env:NAME`` / ``enc:v1:`` typed into the token box must not be resolved.
+
+    Same rule as the provider probe: resolving either turns "test connection" into
+    "read this host's secret and send it to the address in this request". Saved rows
+    keep working — their references resolve only towards the saved address.
+    """
+    from soapbot.api.config_probe import AdapterProbeRequest, probe_adapter
+
+    monkeypatch.setattr(config_probe, "_stored_adapter", lambda kind: {})
+    dials = {"n": 0}
+
+    async def _no_dial(*args, **kwargs):
+        dials["n"] += 1
+        raise AssertionError("dialled before refusing a credential reference")
+
+    monkeypatch.setattr(config_probe, "probe_forward", _no_dial)
+
+    for reference in ("env:OPENAI_API_KEY", "enc:v1:gAAAAABnot-a-real-ciphertext"):
+        result = await probe_adapter(
+            AdapterProbeRequest(mode="forward", ws_url="ws://x:1", access_token=reference)
+        )
+        assert result["ok"] is False
+        assert "字面" in result["error"]
+
+    assert dials["n"] == 0
+
