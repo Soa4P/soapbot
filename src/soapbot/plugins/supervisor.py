@@ -495,12 +495,18 @@ class _RemoteCtx:
 
         return deco
 
-    def tool(self, name, *, description="", parameters=None):
+    def tool(self, name, *, description="", parameters=None, min_role=None):
         """Tools are registered as commands too, with a marker.
 
         In isolated mode there is no separate tool table to maintain: the host asks
         the worker for a name and a JSON schema, and dispatch is identical to a
         command. That is one less surface to keep consistent between the two modes.
+
+        ``min_role`` is part of the in-process signature (``ctx.tool``), and its
+        absence here made any plugin that used it fail at *setup* with TypeError in
+        the default isolated mode (audit S-PLUG-12). It crosses as a plain string;
+        the host re-parses it against its own ``Role`` and escalates unknown values
+        to ADMIN, so declaring anything here can only make a tool stricter.
         """
 
         def deco(fn):
@@ -510,6 +516,7 @@ class _RemoteCtx:
                 "usage": "",
                 "kind": "tool",
                 "parameters": parameters or {},
+                "min_role": str(min_role) if min_role is not None else "",
             }
             return fn
 

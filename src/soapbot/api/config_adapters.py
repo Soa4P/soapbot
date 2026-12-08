@@ -162,7 +162,16 @@ async def apply_adapters(
     if result.empty:
         return {"written": False, "reason": "no changes", "changed_fields": []}
 
-    if payload.approved_hash and payload.approved_hash != result.new_hash:
+    # Mandatory, like MCP and providers (audit S-AUTH-05): an optional approval hash
+    # means a caller can skip "show the diff" entirely and still write.
+    if not payload.approved_hash:
+        _audit(actor, "deny", "adapters_missing_approval", result.changed_fields)
+        raise HTTPException(
+            status_code=409,
+            detail="请先预览并确认适配器改动后再写入。",
+        )
+
+    if payload.approved_hash != result.new_hash:
         _audit(actor, "deny", "unapproved_diff", result.changed_fields)
         raise HTTPException(
             status_code=409,

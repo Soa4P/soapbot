@@ -146,6 +146,24 @@ def test_apply_writes_the_approved_diff(tmp_path: Path, monkeypatch) -> None:
     assert "ws://new" in (tmp_path / "adapters.yaml").read_text(encoding="utf-8")
 
 
+def test_apply_without_an_approval_hash_is_refused(tmp_path: Path, monkeypatch) -> None:
+    """Audit S-AUTH-05: skipping the preview must not be possible.
+
+    ``approved_hash`` used to be optional — omitting it skipped the comparison
+    entirely, so a caller could write a change the operator never saw.
+    """
+    original = "adapters:\n  - kind: onebot\n    ws_url: ws://old\n"
+    client = _client(tmp_path, monkeypatch, original)
+
+    response = client.post(
+        "/api/config/adapters/apply",
+        json={"adapters": [{"kind": "onebot", "ws_url": "ws://unreviewed"}]},
+    )
+
+    assert response.status_code == 409
+    assert (tmp_path / "adapters.yaml").read_text(encoding="utf-8") == original
+
+
 def test_masking_hides_a_literal_token(tmp_path: Path) -> None:
     from soapbot.core.config_write import MASK, mask_document
 

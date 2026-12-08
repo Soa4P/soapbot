@@ -221,7 +221,21 @@ async def apply_providers(
         # or a no-op save would invalidate another admin's open editor.
         return {"written": False, "reason": "no changes", "changed_fields": []}
 
-    if payload.approved_hash and payload.approved_hash != result.new_hash:
+    # Mandatory, like MCP (audit S-AUTH-05). An optional approval hash is not an
+    # approval step: a caller that simply omits it writes without ever showing the
+    # operator what changed. The diff endpoint is one extra request and it is what
+    # makes "read → review → write" a property of the API rather than a UI habit.
+    if not payload.approved_hash:
+        _audit(actor, "deny", "providers_missing_approval", result.changed_fields)
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "message": "请先预览并确认 provider 改动后再写入。",
+                "expected_hash": result.new_hash,
+            },
+        )
+
+    if payload.approved_hash != result.new_hash:
         _audit(actor, "deny", "unapproved_diff", result.changed_fields)
         raise HTTPException(
             status_code=409,

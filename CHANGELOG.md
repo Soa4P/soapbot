@@ -10,6 +10,25 @@
 
 ## [Unreleased]
 
+### 审计 Low 第十批：配置写入的审批哈希变成强制，隔离开放面两处签名 bug
+
+原来错在哪：provider / adapter 的 apply 把 `approved_hash` 当可选——传了就比对，没传
+就完全跳过，于是「读过 diff 再写」只是面板的习惯，不是 API 的性质（MCP 早已强制，
+S-AUTH-05）。隔离模式（默认部署）还有两处可证签名错误：`_bilibili_subtitle` 定义成
+`(self, args)`，而 surface 表统一按 `(args, caller)` 调用，每次调用都 TypeError；
+子进程 `ctx.tool` 不接受 `min_role`，用这个公开参数的插件在隔离模式下 **setup 直接
+TypeError → 加载失败**（S-PLUG-12）。
+
+现在：providers / adapters 在结果非空时要求 `approved_hash`，缺失即 409 并记
+`providers_missing_approval` / `adapters_missing_approval`（空 patch 仍返回
+`written:false`，不打扰无改动保存）；`_bilibili_subtitle` 补上 `caller`；子进程
+`ctx.tool(..., min_role=...)` 接受并随 ready 帧转发，宿主继续按自己的 Role 解析、
+未知值升级为 ADMIN（声明只会更严）。新增 providers/adapters「不带审批哈希被拒」各
+一条、`bilibili.subtitle` 经 router 的真实派发用例、子进程 tool 门面形状断言。
+**S-PLUG-12 余下部分仍开放**：`http.request` 在隔离模式未接线（需要先把子端 kwargs
+从「一律字符串化」改成可结构化，再把 SafeHttpClient 接进 SurfaceRouter），
+`ctx.http`/`ctx.bilibili` 的 property-vs-方法差异也未统一。
+
 ### 审计 Low 第九批：人格绑定写 .env 的换行注入、适配器探测的令牌外带、移动端登出撤销
 
 原来错在哪：`POST /api/admin/personas/binding` 把「群号:人格ID」拼进

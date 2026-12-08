@@ -553,6 +553,24 @@ def test_i6_known_fts_tables_pass_validation() -> None:
     assert {"messages_fts", "memories_fts", "knowledge_fts"} <= _FTS_TABLES
 
 
+def test_the_child_tool_facade_accepts_min_role() -> None:
+    """Audit S-PLUG-12: the isolated ``ctx.tool`` signature drifted from in-process.
+
+    ``ctx.tool(..., min_role=...)`` is part of the documented plugin API; the child
+    façade did not accept it, so such a plugin failed at *setup* with TypeError in the
+    default isolated mode. The child source is a string (it runs in a fresh ``-I``
+    interpreter), so the shape is pinned here rather than by importing it.
+    """
+    from soapbot.plugins.supervisor import _CHILD_WORKER
+
+    assert 'def tool(self, name, *, description="", parameters=None, min_role=None)' in (
+        _CHILD_WORKER
+    )
+    # The value must cross to the host, which re-parses it and escalates unknown
+    # values to ADMIN; dropping it silently would make the parameter decorative.
+    assert '"min_role": str(min_role) if min_role is not None else ""' in _CHILD_WORKER
+
+
 # ============================================ capability model intact
 
 

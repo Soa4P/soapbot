@@ -367,6 +367,34 @@ async def test_view_without_the_capability_is_refused() -> None:
     assert "bilibili" in str(caught.value).lower() or "capability" in str(caught.value).lower()
 
 
+async def test_subtitle_surface_dispatches_through_the_router() -> None:
+    """Audit S-PLUG-12: the table calls every handler as ``(args, caller)``.
+
+    ``_bilibili_subtitle`` was defined as ``(self, args)``, so every isolated plugin
+    call — which is the default mode — died with TypeError. The capability was
+    approved and unusable at the same time.
+    """
+    from soapbot.plugins.sandbox import CapabilityGrant, CapabilityGuard
+    from soapbot.plugins.surfaces import SurfaceRouter
+
+    class _HostClient:
+        async def subtitle_text(self, bvid: str) -> str:
+            return f"text:{bvid}"
+
+    grant = CapabilityGrant(
+        plugin="bili",
+        declared=frozenset({Capability.BILIBILI}),
+        approved=frozenset({Capability.BILIBILI}),
+    )
+    router = SurfaceRouter(
+        guard=CapabilityGuard(grant, audit=None),
+        plugin="bili",
+        bilibili_host_client=_HostClient(),
+    )
+
+    assert await router.dispatch("bilibili.subtitle", {"bvid": "BV1abc"}, None) == "text:BV1abc"
+
+
 def test_the_view_surface_is_wired_for_both_modes() -> None:
     from soapbot.plugins.surfaces import _SURFACE_TABLE
 

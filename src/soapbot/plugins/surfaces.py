@@ -674,10 +674,14 @@ class SurfaceRouter:
         # enters a detail string, a log line or an error message.
         return await client.get_json(path, params=raw_params)
 
-    async def _bilibili_subtitle(self, args: dict[str, Any]) -> Any:
+    async def _bilibili_subtitle(self, args: dict[str, Any], caller) -> Any:
         """字幕正文：wbi 签名与 hdslb.com 抓取都在宿主侧完成（#52 的 L2 client）。
 
         插件拿到的只有文本——播放地址、账号状态等 player 包内容照旧不过边界。
+
+        ``caller`` is unused but required: the table calls every handler as
+        ``(args, caller)``, and this one was defined without it, so every isolated
+        ``bilibili.subtitle`` call raised TypeError (audit S-PLUG-12).
         """
         bvid = str(args.get("bvid") or "")
         if not bvid:
