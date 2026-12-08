@@ -180,12 +180,19 @@ def _price_from(parser: _PageParser, text: str) -> tuple[int | None, str, str]:
     if raw:
         try:
             value = round(float(raw.replace(",", "")) * 100)
-        except ValueError:
+        except (ValueError, OverflowError):
             # A malformed meta price is not an error: fall through to the visible
-            # text instead of letting one bad tag suppress a real price.
+            # text instead of letting one bad tag suppress a real price. OverflowError
+            # is in the tuple because ``float("inf")`` parses and ``round(inf)`` raises
+            # it — one meta tag could otherwise abort the whole page read.
             logger.debug("ignoring malformed product:price:amount")
         else:
-            return value, "meta:product:price:amount", f"product:price:amount={raw[:60]}"
+            # Normalise before the evidence leaves this module: the value is page text,
+            # and the purpose string it ends up in is read by an approver and written to
+            # logs — a newline there is log/notification injection. ``_clean`` strips
+            # control characters but deliberately keeps ``\n``/``\r`` for body text.
+            evidence = re.sub(r"\s+", " ", _clean(raw, limit=200)).strip()[:60]
+            return value, "meta:product:price:amount", f"product:price:amount={evidence}"
     match = _PRICE_RE.search(text)
     if match is None:
         return None, "", ""

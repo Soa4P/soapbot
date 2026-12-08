@@ -109,6 +109,31 @@ def test_a_meta_price_records_its_tag_as_the_source() -> None:
     assert "19.90" in page.price_evidence
 
 
+def test_a_meta_price_with_a_newline_is_normalised_for_the_approver() -> None:
+    """The evidence string reaches notifications and logs; newlines must not survive."""
+    html = (
+        b"<html><head>"
+        b'<meta property="product:price:amount" content="1.0&#10;">'
+        b"</head><body></body></html>"
+    )
+    page = parse_page(URL, html, status=200)
+    assert page.price_minor == 100
+    assert "\n" not in page.price_evidence
+    assert "\r" not in page.price_evidence
+
+
+def test_an_infinite_meta_price_falls_through_instead_of_aborting_the_read() -> None:
+    """``float("inf")`` parses; ``round(inf)`` raises OverflowError (not ValueError)."""
+    html = (
+        b"<html><head>"
+        b'<meta property="product:price:amount" content="inf">'
+        b"</head><body><p>Price &#165;25.50</p></body></html>"
+    )
+    page = parse_page(URL, html, status=200)
+    assert page.price_minor == 2550
+    assert page.price_source == "text"
+
+
 def test_parse_page_bounds_the_text() -> None:
     page = parse_page(URL, b"<html><body>" + b"word " * 5000 + b"</body></html>", status=200)
     assert len(page.text) <= 4000
