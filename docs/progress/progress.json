@@ -1,7 +1,7 @@
 {
   "title": "soapbot 完整化路线",
   "subtitle": "从「单链路可跑」到「可交付 + 对标 AstrBot」",
-  "updated_at": "2026-12-08T12:38:18+08:00",
+  "updated_at": "2026-12-08T12:49:25+08:00",
   "current": null,
   "phases": [
     {
@@ -4002,6 +4002,18 @@
           "name": "Low 第八批：索引/发布包体积帽边读边挡（S-SUP-11）+ stop-panel.bat 命令行不进 cmd 解析（S-DEP-26）+ 启动任务 shell 全路径（S-DEP-22）+ bootstrap --unit 校验与 --host 警告（S-DEP-24）",
           "status": "done",
           "note": "S-SUP-11：IndexClient 四处与 _download_release 全改 client.stream + read_capped（索引 4 MiB / 签名独立帽 / 发布包 50 MiB），帽子在读取循环里生效——原来 response.content 先全量进内存再比较 len()，对故意发大包的主机没有约束；redirect 单跳校验保留。S-DEP-26：stop-panel.bat 不再 echo 进程命令行，匹配搬进 PowerShell 只回固定 token。S-DEP-22：harden-windows.ps1 用 Join-Path $env:SystemRoot 'System32\\cmd.exe'。S-DEP-24：validate_unit_name 只收 [A-Za-z0-9][A-Za-z0-9_.@-]{0,63}，warn_host 对非回环地址在 stderr 提示。新增 test_bootstrap_args.py（11 例）与 test_windows_task_helpers.py（2 例），索引/发布包各补一条猴补丁调小上限的读取期用例；targeted 71 + 插件/索引面 130 全绿"
+        },
+        {
+          "id": "a24-t18",
+          "name": "审计 Low 剩余 31 项 + Info 5 项：分批修复（第九批起）",
+          "status": "todo",
+          "note": "主仓后端面：S-AIM-06/10/11、S-AUTH-05、S-MSG-07/12、S-PLUG-10/12/13/14、S-DEP-21/25、S-DOC-03；前端/桌面/移动：S-FE-06/07/08/09/10、S-SEC-03/04；插件仓：S-SUP-13/14/15/16/17/19；updatepilot：S-UP-08/09/10/11/12/13、S-SEC-05。Info 5（S-AUTH-13/14、S-MSG-13、S-PLUG-15、S-SEC-05）一并登记。优先顺序建议：S-MSG-07（适配器测试端点把存储 token 发往调用者指定 ws）、S-PLUG-12（隔离开放面签名不匹配的真实 bug）、S-FE-09（移动端登出不撤销会话）先做"
+        },
+        {
+          "id": "a24-t19",
+          "name": "Low 第九批：人格绑定 .env 换行注入（S-AIM-06）+ 适配器探测令牌外带（S-MSG-07）+ 移动端登出撤销与 Bearer 残留（S-FE-09）",
+          "status": "done",
+          "note": "S-AIM-06：rewrite_env 拒绝含 \\n/\\r/NUL 的值（所有写入口共用，未来写入者 fail closed），人格 ID 加形状校验（known 为空时的注入路径关闭），新增 api.personaBindingId 双语提示。S-MSG-07：保存的令牌只发往已保存地址（scheme+host+port），测试新目标必须显式填 token；保存配置后改地址仍属 MANAGE_CONFIG（可见、入审计、需重启），但「一键导出隐藏密钥」没了。S-FE-09：ChatApi.logout() 调 /api/auth/logout，失败也继续本地登出；/me 恢复失败时连 Bearer 一起删。测试：test_env_value_injection.py 9 例、config_probe 3 条令牌保管用例、Flutter ChatApi.logout 用例；Python 53 + i18n/admin 60 全绿，Flutter 23 项 + analyze 干净"
         }
       ],
       "goal": "把外部审计的结论变成可追溯的修复与登记，而不是一份报告"

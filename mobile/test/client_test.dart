@@ -119,4 +119,27 @@ void main() {
       expect(api.csrf, 'tok123');
     });
   });
+
+  group('ChatApi.logout', () {
+    test('revokes the session server-side with the bearer header', () async {
+      // 审计 S-FE-09：退出登录曾经只删本地副本，JWT 与会话 Cookie 到过期前一直
+      // 有效——被复制的凭据能活过「已退出」的手机。撤销请求是修复的本体。
+      final captured = <http.Request>[];
+      final api = ChatApi(
+        baseUrl: 'http://test',
+        client: MockClient((request) async {
+          captured.add(request);
+          return http.Response('{}', 200,
+              headers: {'content-type': 'application/json'});
+        }),
+      )..restoreToken('jwt-token');
+
+      await api.logout();
+
+      expect(captured, hasLength(1));
+      expect(captured.single.method, 'POST');
+      expect(captured.single.url.path, '/api/auth/logout');
+      expect(captured.single.headers['Authorization'], 'Bearer jwt-token');
+    });
+  });
 }

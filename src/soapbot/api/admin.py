@@ -400,6 +400,49 @@ class PersonaBindingPatch(BaseModel):
     group_personas: str = ""
 
 
+#: What a persona id may look like on this write path (audit S-AIM-06). Cards are files,
+#: so the loader accepts whatever the filename said; the API is the one place that must
+#: not forward arbitrary text into a line-oriented ``.env``. ``known`` can be empty (no
+#: cards yet), and that used to make the membership check the *only* check — a newline
+#: in ``persona_id`` then appended an attacker-chosen ``SOAPBOT_*`` line.
+_PERSONA_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+
+
+def _parse_persona_pairs(raw: str, known: set[str], locale: str) -> list[str]:
+    """Parse ``群号:人格ID`` pairs, refusing anything that cannot be one .env token.
+
+    Separated from the route so the validation is testable without a runtime: the
+    dangerous case (a newline in ``persona_id`` appending an arbitrary ``SOAPBOT_*``
+    line) has nothing to do with the bot's object graph.
+    """
+    pairs: list[str] = []
+    for pair in raw.replace("；", ";").replace(",", ";").split(";"):
+        pair = pair.strip()
+        if not pair:
+            continue
+        if ":" not in pair:
+            raise HTTPException(
+                status_code=400, detail=t("api.personaBindingFormat", locale, pair=pair)
+            )
+        group_id, _, persona_id = pair.partition(":")
+        group_id = group_id.strip()
+        persona_id = persona_id.strip()
+        if not group_id.isdigit():
+            raise HTTPException(
+                status_code=400, detail=t("api.personaBindingGroup", locale, pair=pair)
+            )
+        if not _PERSONA_ID_RE.match(persona_id):
+            raise HTTPException(
+                status_code=400, detail=t("api.personaBindingId", locale, id=persona_id[:64])
+            )
+        if known and persona_id not in known:
+            raise HTTPException(
+                status_code=400, detail=t("api.personaBindingUnknown", locale, id=persona_id)
+            )
+        pairs.append(f"{group_id}:{persona_id}")
+    return pairs
+
+
 @router.post("/personas/binding")
 async def write_persona_binding(
     payload: PersonaBindingPatch, request: Request, auth: dict[str, Any] = Depends(require_api_auth)
@@ -423,27 +466,7 @@ async def write_persona_binding(
     runtime = _runtime()
     known = {p.id for p in runtime.personas.all()} if runtime.personas else set()
 
-    pairs: list[str] = []
-    for pair in raw.replace("；", ";").replace(",", ";").split(";"):
-        pair = pair.strip()
-        if not pair:
-            continue
-        if ":" not in pair:
-            raise HTTPException(
-                status_code=400, detail=t("api.personaBindingFormat", locale, pair=pair)
-            )
-        group_id, _, persona_id = pair.partition(":")
-        group_id = group_id.strip()
-        persona_id = persona_id.strip()
-        if not group_id.isdigit():
-            raise HTTPException(
-                status_code=400, detail=t("api.personaBindingGroup", locale, pair=pair)
-            )
-        if known and persona_id not in known:
-            raise HTTPException(
-                status_code=400, detail=t("api.personaBindingUnknown", locale, id=persona_id)
-            )
-        pairs.append(f"{group_id}:{persona_id}")
+    pairs = _parse_persona_pairs(raw, known, locale)
 
     value = ",".join(pairs)
     path = _env_path()

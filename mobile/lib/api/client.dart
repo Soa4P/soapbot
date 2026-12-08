@@ -221,6 +221,16 @@ class ChatApi {
 
   Future<Account> me() async => Account.fromJson(await _send('GET', '/api/accounts/me'));
 
+  /// Revoke this session on the server (audit S-FE-09).
+  ///
+  /// Signing out used to only delete the local copies; the JWT and the session
+  /// cookie stayed valid until they expired, so a copied credential outlived the
+  /// "signed out" phone. The caller clears local storage either way — this request
+  /// is what makes revocation real.
+  Future<void> logout() async {
+    await _send('POST', '/api/auth/logout');
+  }
+
   /// Which client surfaces the deployment has on. `talk` gates the send box.
   Future<bool> talkEnabled() async {
     final body = await _send('GET', '/api/chat/surfaces');

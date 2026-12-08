@@ -491,6 +491,24 @@ def probe_bind(host: str, port: int) -> dict[str, Any]:
     return result
 
 
+def _endpoint_key(url: str) -> tuple[str, str, int] | None:
+    """``(scheme, host, port)`` for a ws/wss URL, with the default port filled in.
+
+    Path and query are ignored on purpose: the bearer token travels in the handshake
+    header, so the host that receives it is what matters.
+    """
+    try:
+        parts = urlsplit(str(url or "").strip())
+        port = parts.port
+    except ValueError:
+        return None
+    scheme = parts.scheme.lower()
+    default = {"ws": 80, "wss": 443}.get(scheme)
+    if not default or not parts.hostname:
+        return None
+    return (scheme, parts.hostname.lower().strip("."), port if port is not None else default)
+
+
 async def probe_adapter(payload: AdapterProbeRequest) -> dict[str, Any]:
     """Dispatch on ``mode`` and normalise the outcome."""
     mode = str(payload.mode or "forward").strip().lower()
@@ -506,12 +524,30 @@ async def probe_adapter(payload: AdapterProbeRequest) -> dict[str, Any]:
         url = str(stored.get("ws_url") or "").strip()
     url = _check_scheme(url, _WS_SCHEMES, field="ws_url")
 
-    token, problem = _effective_token(payload.access_token, stored)
+    raw_token = str(payload.access_token or "").strip()
+    token, problem = _effective_token(raw_token, stored)
     if problem:
         result = _blank_adapter_result("forward", url)
         result["error"] = problem
         result["hint"] = "令牌引用无法解析：确认环境变量已设置或密文可解密"
         return result
+
+    # The saved token is a secret the form never shows (it comes back as ``********``).
+    # Sending it to whatever address is in this request would give any MANAGE_CONFIG
+    # holder a one-click way to read it out (audit S-MSG-07). It therefore only travels
+    # to the address it was saved with; testing a different target requires typing the
+    # token, which is an explicit act rather than a side effect of pressing "test".
+    from_storage = not raw_token or raw_token == config_write.MASK
+    if token and from_storage:
+        saved_key = _endpoint_key(str(stored.get("ws_url") or ""))
+        if saved_key is None or _endpoint_key(url) != saved_key:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "保存的访问令牌只发往已保存的接入地址；"
+                    "要测试新地址，请先在 token 栏显式填写令牌"
+                ),
+            )
     return await probe_forward(url, token=token)
 
 

@@ -10,6 +10,26 @@
 
 ## [Unreleased]
 
+### 审计 Low 第九批：人格绑定写 .env 的换行注入、适配器探测的令牌外带、移动端登出撤销
+
+原来错在哪：`POST /api/admin/personas/binding` 把「群号:人格ID」拼进
+`SOAPBOT_GROUP_PERSONAS`，而人格 ID 只有在**有卡可查**时才做成员校验——一张卡都没有
+时任何字符串都写进 `.env`，包括 `x\nSOAPBOT_OWNER_IDS=<攻击者>`：行式格式里换行就是
+新的一行设置（S-AIM-06）。适配器「测试连接」会把已保存的令牌（面板只以 `********`
+显示）发往请求里填的任意 `ws_url`，于是任何 MANAGE_CONFIG 持有者一键就能把看不见的
+密钥导出到自己的服务器（S-MSG-07）。移动端「退出登录」只删本地副本，JWT 与会话 Cookie
+到过期前一直有效；`/me` 校验失败时也只清 Cookie、把 Bearer 留在安全存储里（S-FE-09）。
+
+现在：写侧 `rewrite_env` 拒绝任何含 `\n`/`\r`/NUL 的值（所有运行时写入口共用这一
+choke point，未来新增写入者默认 fail closed）；读取侧人格 ID 只接受
+`[A-Za-z0-9][A-Za-z0-9_.-]{0,63}`，不合法给 400 并新增双语提示。适配器探测：保存的
+令牌只发往已保存的地址（scheme+host+port 比对），测试新地址必须在 token 栏显式填写
+——探测不再能当凭据导出器用（保存配置后改地址仍属 MANAGE_CONFIG 权限，但那是可见、
+入审计、需重启的显式变更）。移动端 `ChatApi.logout()` 先向 `/api/auth/logout` 撤销
+（失败也继续本地登出），`/me` 恢复失败时连 Bearer 一起清掉。新增
+`test_env_value_injection.py`（9 例）、`test_config_probe.py` 三条令牌保管用例、
+Flutter `ChatApi.logout` 用例；Flutter 23 项测试 + analyze 干净。
+
 ### 审计 Low 第八批：下载/索引的体积帽改成边读边挡，安装器的两个参数面补闸
 
 原来错在哪：索引、签名、撤回清单、版本元数据与发布包都是 `response.content` 拿全量

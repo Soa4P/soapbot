@@ -648,7 +648,18 @@ def rewrite_env(existing: str, updates: Mapping[str, str]) -> str:
 
     This is the pure string half of :func:`write_env_updates`, kept separate so it can
     be tested without touching the filesystem or a lock.
+
+    Values must be single-line (audit S-AIM-06). ``KEY=value`` is a line-oriented
+    format: a value containing ``\\n`` appends a line of its own, so any caller that
+    forwards an unvalidated string here can write arbitrary ``SOAPBOT_*`` settings —
+    the persona-binding endpoint did exactly that when no persona cards existed to
+    check the id against. Raising here makes every current and future writer fail
+    closed; the API layer still validates its own fields for a clean 400.
     """
+    for key, value in updates.items():
+        text = str(value)
+        if any(ch in text for ch in "\r\n\x00"):
+            raise ValueError(f"env value for {key!r} must be a single line")
     lines = existing.splitlines()
     remaining = dict(updates)
     out: list[str] = []
