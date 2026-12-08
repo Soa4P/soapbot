@@ -122,3 +122,43 @@ def test_readme_leads_with_the_three_paths() -> None:
     assert "docker compose -f deploy/docker-compose.yml up -d" in deployment
     assert "docker compose up -d" not in deployment
     assert "docs/deploy-quickstart.md" in text
+
+
+def test_the_linux_installer_runs_the_panel_as_a_dedicated_user() -> None:
+    """S-DEP-05 residual: bootstrap.py had `User=`, this installer did not.
+
+    A unit without `User=` runs the whole bot as root. The installer is the path the
+    deployment docs recommend, so the hardening has to be here too — including the
+    ownership handover, or the service account cannot write the data it was given.
+    """
+    sh = SH.read_text(encoding="utf-8")
+    assert "useradd --system" in sh
+    assert 'echo "User=$SERVICE_USER"' in sh
+    assert 'echo "Group=$SERVICE_USER"' in sh
+    assert 'chown -R "$SERVICE_USER:$SERVICE_USER" "$DATA"' in sh
+
+
+def test_the_linux_installer_hands_the_env_file_to_systemd() -> None:
+    """The installer wrote data/.env but the unit never read it.
+
+    Defaults matched (127.0.0.1:6185), so only a non-default --port install failed to
+    listen where the operator asked. `EnvironmentFile` is the missing wire.
+    """
+    sh = SH.read_text(encoding="utf-8")
+    assert "EnvironmentFile=$ENV_FILE" in sh
+    # systemd reads it as root; the service re-reads it as soapbot, so 0640 not 0600.
+    assert 'chmod 640 "$ENV_FILE"' in sh
+
+
+def test_the_linux_installer_carries_the_service_sandbox() -> None:
+    """The conservative directive set from bootstrap.py, not just `User=`."""
+    sh = SH.read_text(encoding="utf-8")
+    for directive in (
+        "NoNewPrivileges=true",
+        "PrivateTmp=true",
+        "ProtectSystem=strict",
+        "ProtectHome=true",
+        "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6",
+        "UMask=0077",
+    ):
+        assert directive in sh, directive

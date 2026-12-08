@@ -201,31 +201,92 @@ else
   ok "keeping existing $ENV_FILE"
 fi
 
+SERVICE_USER="soapbot"
+SERVICE_ACCOUNT=0
+# The service account is created *before* the unit is written: the data directory
+# above was created by root, and a unit that runs as a user who cannot write it fails
+# on the first panel save. Audit S-DEP-05 was marked fixed in bootstrap.py while this
+# installer still wrote a unit without User= -- so the one-command Linux install kept
+# running the panel as root.
+if [ "$NO_SERVICE" -eq 0 ] && [ "$(id -u)" -eq 0 ] && command -v systemctl >/dev/null 2>&1; then
+  if command -v useradd >/dev/null 2>&1; then
+    if ! id "$SERVICE_USER" >/dev/null 2>&1; then
+      useradd --system --no-create-home --shell /usr/sbin/nologin "$SERVICE_USER" 2>/dev/null || true
+    fi
+    if id "$SERVICE_USER" >/dev/null 2>&1; then
+      chown -R "$SERVICE_USER:$SERVICE_USER" "$DATA" 2>/dev/null || true
+      [ -d "$DIR/config" ] && chown -R "$SERVICE_USER:$SERVICE_USER" "$DIR/config" 2>/dev/null || true
+      if [ -f "$ENV_FILE" ]; then
+        chown "$SERVICE_USER:$SERVICE_USER" "$ENV_FILE"
+        # systemd reads EnvironmentFile as root before dropping privileges; the service
+        # itself also reads it through SOAPBOT_ENV_FILE, so it must stay readable by
+        # the service account -- 0640, not 0600.
+        chmod 640 "$ENV_FILE"
+      fi
+      SERVICE_ACCOUNT=1
+      ok "service account $SERVICE_USER owns $DATA"
+    fi
+  fi
+  if [ "$SERVICE_ACCOUNT" -eq 0 ]; then
+    echo "note: could not create $SERVICE_USER; the unit will run as root" >&2
+  fi
+fi
+
 if [ "$NO_SERVICE" -eq 0 ] && [ "$(id -u)" -eq 0 ] && command -v systemctl >/dev/null 2>&1; then
   UNIT="/etc/systemd/system/$SERVICE.service"
   step "installing $UNIT"
-  cat > "$UNIT" <<EOF
-[Unit]
-Description=soapbot
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=simple
-WorkingDirectory=$DIR
-ExecStart=$VENV/bin/python -m soapbot.cli start
-Restart=always
-RestartSec=5
-KillSignal=SIGTERM
-TimeoutStopSec=20
-# Files the process creates -- the SQLite database and its WAL/SHM siblings, the JWT
-# key, the secret box, backups -- are operator-only by default (S-DEP-19). Without this
-# a 0644 database is readable by every local account on the host.
-UMask=0077
-
-[Install]
-WantedBy=multi-user.target
-EOF
+  {
+    echo "[Unit]"
+    echo "Description=soapbot"
+    echo "After=network-online.target"
+    echo "Wants=network-online.target"
+    echo ""
+    echo "[Service]"
+    echo "Type=simple"
+    echo "WorkingDirectory=$DIR"
+    echo "Environment=PYTHONUNBUFFERED=1"
+    # The installer has always written data/.env; without EnvironmentFile the service
+    # never read it. Defaults happened to match (127.0.0.1:6185), which is why a
+    # non-default --port install was the only visible symptom.
+    echo "EnvironmentFile=$ENV_FILE"
+    echo "ExecStart=$VENV/bin/python -m soapbot.cli start"
+    echo "Restart=always"
+    echo "RestartSec=5"
+    echo "KillSignal=SIGTERM"
+    echo "TimeoutStopSec=20"
+    if [ "$SERVICE_ACCOUNT" -eq 1 ]; then
+      echo "User=$SERVICE_USER"
+      echo "Group=$SERVICE_USER"
+    fi
+    echo ""
+    echo "# Sandboxing (audit S-DEP-05 residual): the same conservative set bootstrap.py"
+    echo "# writes. No SystemCallFilter / MemoryDenyWriteExecute -- a Python service"
+    echo "# loads its own code pages through numpy/openssl."
+    echo "NoNewPrivileges=true"
+    echo "PrivateTmp=true"
+    echo "PrivateDevices=true"
+    echo "ProtectSystem=strict"
+    echo "ProtectHome=true"
+    echo "ProtectKernelTunables=true"
+    echo "ProtectKernelModules=true"
+    echo "ProtectControlGroups=true"
+    echo "ProtectClock=true"
+    echo "ProtectHostname=true"
+    echo "RestrictSUIDSGID=true"
+    echo "RestrictRealtime=true"
+    echo "RestrictNamespaces=true"
+    echo "LockPersonality=true"
+    echo "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6"
+    echo "# Files the process creates -- SQLite and its WAL/SHM siblings, the JWT key,"
+    echo "# the secret box, backups -- are operator-only by default (S-DEP-19)."
+    echo "UMask=0077"
+    echo "# The config directory may not exist yet on a fresh install; '-' makes systemd"
+    echo "# tolerate that instead of failing the mount namespace."
+    echo "ReadWritePaths=$DATA -$DIR/config"
+    echo ""
+    echo "[Install]"
+    echo "WantedBy=multi-user.target"
+  } > "$UNIT"
   systemctl daemon-reload
   systemctl enable "$SERVICE" >/dev/null 2>&1 || true
   systemctl restart "$SERVICE"
