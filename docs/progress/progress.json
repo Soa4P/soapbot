@@ -1,7 +1,7 @@
 {
   "title": "soapbot 完整化路线",
   "subtitle": "从「单链路可跑」到「可交付 + 对标 AstrBot」",
-  "updated_at": "2026-12-08T12:57:22+08:00",
+  "updated_at": "2026-12-08T13:07:25+08:00",
   "current": null,
   "phases": [
     {
@@ -4026,6 +4026,12 @@
           "name": "Low 第十一批：release APK 缺 INTERNET 权限与网络安全策略（S-FE-08）+ 存档草稿按键按账号隔离（S-FE-06）",
           "status": "done",
           "note": "S-FE-08：Flutter 模板只在 debug/profile 声明 INTERNET，release 包没有任何网络权限——开发能连、发版全挂。主清单补权限并指向 res/xml/network_security_config.xml；策略把「允许明文」写成显式取舍（自建 LAN 面板无证书可配），信任锚仍只认系统集。S-FE-06：草稿键从 soapbot.draft.<session> 改为 soapbot.draft.<account-id>.<session>，登出仍清全部前缀键。测试：test_mobile_manifest.py 3 项（读取封装拒绝 DTD/实体扩展）、ChatView 草稿键用例；webui 63 项 + typecheck/lint/build 全绿，dist 已重建"
+        },
+        {
+          "id": "a24-t22",
+          "name": "Low 第十二批：单轮工具调用与单消息图片上限（S-AIM-11）",
+          "status": "done",
+          "note": "工具循环原对 calls 不计数：被注入的模型/中继可返回数百调用，每个都有 handler 超时与 1200 字符进 system prompt，压缩器不裁 system 消息 → 撑爆上下文。图片路径单消息 64 段 × 10MB、每张未缓存图片一次视觉调用而配额只计一次；Pillow MAX_IMAGE_PIXELS 只告警（~178MP），高压缩比 PNG 可解出数百 MB RGB。现在：MAX_TOOL_CALLS_PER_TURN=8（超出在 note 明说未执行）、MAX_IMAGES_PER_MESSAGE=8（其余附注）、解码前按头部拒绝 >40MP（ImageTooLargeError），单图超限降级为跳过+附注而非整轮失败。新增 test_ai_resource_limits.py 4 项；engine/tool-loop 相关 73 项全绿。另：本机 venv 已按 requirements+.[dev] 对齐，pip check 干净，mypy 71/80"
         }
       ],
       "goal": "把外部审计的结论变成可追溯的修复与登记，而不是一份报告"
