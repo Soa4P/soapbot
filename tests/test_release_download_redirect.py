@@ -101,3 +101,40 @@ async def test_download_refuses_non_allowlisted_redirect(monkeypatch) -> None:
     monkeypatch.setattr("httpx.AsyncClient", _FakeClient)
     with pytest.raises(RuntimeError, match="non-allowlisted"):
         await _download_release("https://github.com/Soa4P/soapbot-plugins/releases/download/x/x.zip")
+
+
+@pytest.mark.asyncio
+async def test_an_oversized_package_is_refused_while_reading(monkeypatch) -> None:
+    """Audit S-SUP-11: the archive cap has to bound memory during the download.
+
+    ``http.get`` used to buffer the whole body and the caller compared ``len()``
+    afterwards — a hostile index could make the process allocate an arbitrarily
+    large download before the limit was ever consulted. The cap is now part of the
+    read loop; shrinking it proves the reader enforces it.
+    """
+    import httpx
+
+    import soapbot.plugins.installer as installer
+    from soapbot.api.plugins import _download_release
+
+    monkeypatch.setattr(installer, "MAX_ARCHIVE_BYTES", 1024)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=b"z" * 4096)
+
+    transport = httpx.MockTransport(handler)
+    real_client = httpx.AsyncClient
+
+    class _FakeClient:
+        def __init__(self, *a, **k):
+            self._client = real_client(transport=transport)
+
+        async def __aenter__(self):
+            return self._client
+
+        async def __aexit__(self, *exc):
+            await self._client.aclose()
+
+    monkeypatch.setattr("httpx.AsyncClient", _FakeClient)
+    with pytest.raises(RuntimeError, match="size limit"):
+        await _download_release("https://github.com/Soa4P/soapbot-plugins/releases/download/x/x.zip")

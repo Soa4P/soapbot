@@ -322,6 +322,10 @@ async def _download_release(url: str) -> bytes:
     pooling, and a shared pool would bind its transport into whatever test double or
     event loop the caller brought — measured, not hypothetical.
 
+    The size cap is enforced **while reading** (audit S-SUP-11). ``http.get`` buffers
+    the whole body first, so the earlier ``len(payload)`` check only ran after a
+    hostile index had already made the process allocate an arbitrarily large download.
+
     Non-200 raises, so the caller's single ``except`` covers both transport and
     status failures — "下载失败" is one error shape for the operator, not two.
     Redirects: one validated hop only — the start URL comes from the host-written
@@ -330,22 +334,36 @@ async def _download_release(url: str) -> bytes:
     """
     import httpx
 
-    from soapbot.net.client import build_timeout
+    from soapbot.net.client import ResponseTooLargeError, build_timeout, read_capped
+    from soapbot.plugins.installer import MAX_ARCHIVE_BYTES
 
-    url = str(url)
+    headers = {"user-agent": "soapbot-plugin-install"}
+
+    async def _once(
+        http: httpx.AsyncClient, target: str
+    ) -> tuple[int, str, bytes | None]:
+        """One GET. ``(status, location, payload)``; ``payload is None`` = over the cap."""
+        async with http.stream("GET", target, headers=headers) as response:
+            if response.status_code != 200:
+                return response.status_code, response.headers.get("location", ""), b""
+            try:
+                return 200, "", await read_capped(response, limit=MAX_ARCHIVE_BYTES)
+            except ResponseTooLargeError:
+                return 200, "", None
+
     async with httpx.AsyncClient(
         timeout=build_timeout(15.0), follow_redirects=False, trust_env=False
     ) as http:
-        response = await http.get(url, headers={"user-agent": "soapbot-plugin-install"})
-        if response.status_code in (301, 302, 307, 308):
-            location = response.headers.get("location", "")
+        status, location, payload = await _once(http, str(url))
+        if status in (301, 302, 307, 308):
             if not location or not _redirect_target_allowed(location):
                 raise RuntimeError("release download redirect to a non-allowlisted host")
-            response = await http.get(
-                location, headers={"user-agent": "soapbot-plugin-install"})
-    if response.status_code != 200:
-        raise RuntimeError(f"release download returned {response.status_code}")
-    return response.content
+            status, _, payload = await _once(http, location)
+    if status != 200:
+        raise RuntimeError(f"release download returned {status}")
+    if payload is None:
+        raise RuntimeError("release package exceeds the installer size limit")
+    return payload
 
 
 def _version_tuple(version: str) -> tuple[int, ...] | None:

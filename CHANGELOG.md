@@ -10,6 +10,27 @@
 
 ## [Unreleased]
 
+### 审计 Low 第八批：下载/索引的体积帽改成边读边挡，安装器的两个参数面补闸
+
+原来错在哪：索引、签名、撤回清单、版本元数据与发布包都是 `response.content` 拿全量
+再比较 `len()`——帽子的检查发生在整份响应已经进内存之后，对一个故意发 500 MB 的主机
+没有约束（S-SUP-11）。Windows 侧还有两处「名字直接进命令解析」：`stop-panel.bat`
+把每个 python 进程的命令行 `echo` 给 cmd 再 `findstr`，命令行里带 `&`/`|` 时后半段
+会作为第二条命令执行（S-DEP-26）；`harden-windows.ps1` 注册的启动任务用裸
+`cmd.exe`，解析成哪个二进制取决于服务账户的 PATH（S-DEP-22）。`bootstrap.py` 的
+`--unit` 原样拼进 `/etc/systemd/system/<name>.service`，`--host` 绑非回环地址时不吭声
+（S-DEP-24）。
+
+现在：`IndexClient` 与 `_download_release` 一律走 `client.stream` + `read_capped`，
+超限在读取循环里抛出（索引 4 MiB、签名独立上限、发布包 50 MiB），各调用方保留原有
+的中文错误措辞；`stop-panel.bat` 的匹配搬进 PowerShell，只回固定 token 给 bat 比较，
+命令行正文不再过 cmd 解析；启动任务改用
+`Join-Path $env:SystemRoot 'System32\cmd.exe'`；`--unit` 只接受
+`[A-Za-z0-9][A-Za-z0-9_.@-]{0,63}`（`../`、路径分隔符一律拒绝），`--host` 非回环
+时在 stderr 提示 TLS/反代与令牌保管。新增 `test_bootstrap_args.py`（11 例）与
+`test_windows_task_helpers.py`（2 例），索引/发布包各补一条「帽子在读取时生效」的
+用例（把上限猴补丁调小后仍被拒）。
+
 ### 审计 Low 第七批：授权名单写入门槛升到 OWNER（admin 自升 owner 的通道封死）
 
 原来错在哪：`POST /api/security/authority` 的门槛是 ADMIN。这不是「改配置顺带改访问

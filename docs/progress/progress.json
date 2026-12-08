@@ -1,7 +1,7 @@
 {
   "title": "soapbot 完整化路线",
   "subtitle": "从「单链路可跑」到「可交付 + 对标 AstrBot」",
-  "updated_at": "2026-12-08T12:28:36+08:00",
+  "updated_at": "2026-12-08T12:38:18+08:00",
   "current": null,
   "phases": [
     {
@@ -3996,6 +3996,12 @@
           "name": "Low 第七批：授权名单写入 OWNER（S-AUTH-11）+ 名单/角色探测收紧 ADMIN（S-AIM-07）+ MCP 错误对 MEMBER 脱敏（S-AIM-08）+ 播种文件 0600（S-AIM-09）+ B 站客户端禁代理（S-MSG-08）",
           "status": "done",
           "note": "S-AUTH-11 不是 Low 而是真提权：/authority 原为 ADMIN 门槛，admin 可把自己写进 owners 重启成 owner；新增 Permission.MANAGE_AUTHORITY（OWNER），docs/security-model.md 的 OWNER_IDS 口径终于与代码一致。S-AIM-07：/api/access 三份 QQ 名单在 ADMIN 以下返回空 + lists_restricted，/whoami 收紧 ADMIN（两者都是角色枚举面）。S-AIM-08：MCP last_error 带子进程 stderr 尾部，对 ADMIN 以下置空并标 error_restricted（坏了可见、为什么不可见）。S-AIM-09：config_seed 播种 0600（chmod 失败只告警）。S-MSG-08：BilibiliClient trust_env=False，与其他出站路径一致。面板 canEditAuthority 改 owner、新增 canReadAuthority（admin+）。新增 4 条测试（MCP 脱敏 / 播种权限 / B 站 trust_env / access 名单限制），whoami 与 authority 用例改为断言拒绝路径。本地验：ruff 全绿、mypy 69<80 基线、全量 pytest 见本轮结果"
+        },
+        {
+          "id": "a24-t17",
+          "name": "Low 第八批：索引/发布包体积帽边读边挡（S-SUP-11）+ stop-panel.bat 命令行不进 cmd 解析（S-DEP-26）+ 启动任务 shell 全路径（S-DEP-22）+ bootstrap --unit 校验与 --host 警告（S-DEP-24）",
+          "status": "done",
+          "note": "S-SUP-11：IndexClient 四处与 _download_release 全改 client.stream + read_capped（索引 4 MiB / 签名独立帽 / 发布包 50 MiB），帽子在读取循环里生效——原来 response.content 先全量进内存再比较 len()，对故意发大包的主机没有约束；redirect 单跳校验保留。S-DEP-26：stop-panel.bat 不再 echo 进程命令行，匹配搬进 PowerShell 只回固定 token。S-DEP-22：harden-windows.ps1 用 Join-Path $env:SystemRoot 'System32\\cmd.exe'。S-DEP-24：validate_unit_name 只收 [A-Za-z0-9][A-Za-z0-9_.@-]{0,63}，warn_host 对非回环地址在 stderr 提示。新增 test_bootstrap_args.py（11 例）与 test_windows_task_helpers.py（2 例），索引/发布包各补一条猴补丁调小上限的读取期用例；targeted 71 + 插件/索引面 130 全绿"
         }
       ],
       "goal": "把外部审计的结论变成可追溯的修复与登记，而不是一份报告"
