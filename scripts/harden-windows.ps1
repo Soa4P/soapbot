@@ -186,8 +186,11 @@ if (-not $NoTask) {
     }
 
     # Same action, trigger and settings as both installers, kept in one place so an
-    # upgrade cannot end up with two tasks racing for the port.
-    $action = New-ScheduledTaskAction -Execute 'cmd.exe' `
+    # upgrade cannot end up with two tasks racing for the port. The shell is named by
+    # full path (audit S-DEP-22): a bare `cmd.exe` resolves through the service
+    # account's PATH, and a task that runs at startup must not depend on whose PATH
+    # that is.
+    $action = New-ScheduledTaskAction -Execute (Join-Path $env:SystemRoot 'System32\cmd.exe') `
         -Argument "/c cd /d `"$Dir`" && `"$python`" -m soapbot.cli start >> `"$logPath`" 2>&1"
     $trigger = New-ScheduledTaskTrigger -AtStartup
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `

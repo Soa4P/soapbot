@@ -8,7 +8,10 @@ that safe: an existing file is never overwritten, and a missing template is not 
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
+
+import pytest
 
 from soapbot.config import Settings
 from soapbot.core.config_seed import seed_config_dir
@@ -68,3 +71,23 @@ def test_never_overwrites_an_edited_file(tmp_path: Path) -> None:
 def test_missing_template_is_not_an_error(tmp_path: Path) -> None:
     assert seed_config_dir(tmp_path / "runtime", tmp_path / "nope") == []
     assert (tmp_path / "runtime").is_dir()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits; Windows has no 0600")
+def test_seeded_files_are_not_group_or_world_readable(tmp_path: Path) -> None:
+    """``mcp.yaml`` can carry env secrets for a child process (audit S-AIM-09).
+
+    ``shutil.copyfile`` creates the destination with ``0666 & ~umask`` — 0644 on a
+    default host. Inside a 0700 data directory that is not reachable by other
+    accounts, but the directory mode is a separate deployment decision and this file
+    should not depend on it.
+    """
+    template = tmp_path / "template"
+    template.mkdir()
+    (template / "mcp.yaml").write_text("servers: []\n", encoding="utf-8")
+    target = tmp_path / "runtime"
+
+    assert seed_config_dir(target, template) == ["mcp.yaml"]
+
+    mode = (target / "mcp.yaml").stat().st_mode & 0o777
+    assert mode & 0o077 == 0, f"seeded file is {oct(mode)}, expected 0600"

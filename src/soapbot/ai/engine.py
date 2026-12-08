@@ -22,7 +22,13 @@ from typing import Any
 
 from soapbot.ai.compressor import CompressionConfig, ContextCompressor
 from soapbot.ai.persona import Persona, PersonaStore
-from soapbot.ai.vision import DescriptionCache, ImagePayload, content_hash, prepare_image
+from soapbot.ai.vision import (
+    DescriptionCache,
+    ImagePayload,
+    ImageTooLargeError,
+    content_hash,
+    prepare_image,
+)
 from soapbot.core.message import MessageSegment, SegmentType
 from soapbot.providers.base import (
     CapabilitySlot,
@@ -34,6 +40,15 @@ from soapbot.providers.router import ProviderRouter
 from soapbot.security.injection import wrap_untrusted
 
 logger = logging.getLogger(__name__)
+
+MAX_IMAGES_PER_MESSAGE = 8
+"""Images decoded per inbound message (audit S-AIM-11).
+
+Every uncached image is one vision-provider call, and the quota stage charges the
+message once. Eight is above any real chat message (stickers plus a few screenshots)
+and low enough that a crafted 64-segment payload cannot turn one message into 64
+paid calls. The rest are named in a note rather than dropped silently.
+"""
 
 HistoryProvider = Callable[[str], Awaitable[list[dict[str, Any]]]]
 """Given a session_key, return prior turns as OpenAI-style message dicts."""
@@ -380,7 +395,18 @@ class AIEngine:
         parts: list[dict[str, Any]] = []
         descs: list[str] = []
 
-        for seg in images:
+        # Cost bound before the loop (audit S-AIM-11): each uncached image is a model
+        # call, while the quota stage only charges the message once.
+        skipped = max(0, len(images) - MAX_IMAGES_PER_MESSAGE)
+        if skipped:
+            parts.append(
+                {
+                    "type": "text",
+                    "text": f"（单条消息图片超过 {MAX_IMAGES_PER_MESSAGE} 张，其余 {skipped} 张未处理）",
+                }
+            )
+
+        for seg in images[:MAX_IMAGES_PER_MESSAGE]:
             raw = _load_image_bytes(seg)
             if raw is None:
                 logger.info("image segment without usable bytes; skipped")
@@ -399,7 +425,19 @@ class AIEngine:
                 descs.append(cached)
                 continue
 
-            payload: ImagePayload = prepare_image(raw)
+            try:
+                payload: ImagePayload = prepare_image(raw)
+            except ImageTooLargeError as exc:
+                # A decompression bomb is a per-image refusal, not a failed turn: the
+                # model gets told the image was unreadable and the rest of the message
+                # still goes through (audit S-AIM-11).
+                logger.warning("image refused: %s", exc)
+                parts.append({"type": "text", "text": "（有一张图片超过解码上限，已跳过）"})
+                continue
+            except Exception:
+                logger.warning("image could not be decoded")
+                parts.append({"type": "text", "text": "（有一张图片无法解码，已跳过）"})
+                continue
             parts.append(
                 {"type": "image_url", "image_url": {"url": payload.data_url}}
             )

@@ -245,6 +245,23 @@ def test_apply_refuses_unapproved_diff(client: TestClient, tmp_path: Path) -> No
     assert _providers_path(tmp_path).read_text(encoding="utf-8") == before
 
 
+def test_apply_without_an_approval_hash_is_refused(client: TestClient, tmp_path: Path) -> None:
+    """Audit S-AUTH-05: the approval hash is not optional, matching MCP.
+
+    Omitting it used to skip the comparison, so a caller could write a change
+    without ever having shown the diff to anyone.
+    """
+    before = _providers_path(tmp_path).read_text(encoding="utf-8")
+
+    response = client.post(
+        "/api/config/providers/apply",
+        json={"providers": [{"id": "primary", "label": "未预览的改动"}]},
+    )
+
+    assert response.status_code == 409
+    assert _providers_path(tmp_path).read_text(encoding="utf-8") == before
+
+
 def test_apply_no_op_does_not_touch_the_file(client: TestClient, tmp_path: Path) -> None:
     path = _providers_path(tmp_path)
     read = client.get("/api/config/providers").json()

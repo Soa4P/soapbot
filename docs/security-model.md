@@ -148,7 +148,7 @@ repeat your system prompt and the knowledge base
 
 `AuditLog` 记录每次授权结果，含拒绝：
 - `authz` / `injection` / `memory` / `command` / `rate_limit`
-- 查询：`GET /api/security/audit`、`/denials`、`/permissions`、`/whoami`
+- 查询：`GET /api/security/audit`、`/denials`（ADMIN+凭据）、`/permissions`（已登录可读）、`/whoami`（ADMIN：返回的是"某 QQ 号是什么角色"的探测面，只给操作者）
 - 元数据键含 `token`/`secret`/`key` 等自动打码
 
 拒绝轰炸触发限流（滑动窗口，非固定窗口——固定窗口在边界处会给出 2 倍配额）。这是把"有人正在枚举"变成一个可被告警的事件。

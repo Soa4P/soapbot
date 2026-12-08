@@ -70,7 +70,19 @@ async def propose_purchase(
     if price > snapshot.available_minor:
         return ProposalResult(False, "over_period_cap", **context)
 
-    purpose = f"{page.title[:80]} | {page.url}"[:200]
+    # The amount is either typed by the operator or read off an untrusted page
+    # (audit S-MSG-12). Saying which, in the text the approver reads, is the whole
+    # difference between "a fact" and "the page claims" — a low-balled price cannot
+    # look verified if the notification never presents it as verified.
+    provenance = (
+        "操作者确认价"
+        if amount_override_minor is not None
+        else "站点声明价（未验证）"
+    )
+    purpose = f"{page.title[:60]} | {page.url} | {provenance}"
+    if amount_override_minor is None and page.price_evidence:
+        purpose += f"：{page.price_evidence[:40]}"
+    purpose = purpose[:200]
     req, created = await store.create(
         session_key=session_key,
         requester_id=requester_id,

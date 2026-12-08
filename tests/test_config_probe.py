@@ -429,3 +429,104 @@ def test_model_probe_refuses_to_resolve_a_credential_reference(
     assert body["models"] == []
     assert "字面" in body["error"]
 
+
+# ------------------------------------------------- adapter probe token custody
+def _stored_with_token(kind: str) -> dict[str, Any]:
+    return {"ws_url": "ws://saved:3001", "access_token": "sekret"}
+
+
+@pytest.mark.asyncio
+async def test_the_saved_token_is_not_sent_to_a_different_target(monkeypatch) -> None:
+    """Audit S-MSG-07: a stored secret must not follow a caller-chosen address.
+
+    The form reads the token as ``********``; the probe knows the real value. Passing
+    that value to whatever ``ws_url`` this request names turns "test connection" into
+    a one-click credential export for any MANAGE_CONFIG holder.
+    """
+    from soapbot.api.config_probe import AdapterProbeRequest, probe_adapter
+
+    monkeypatch.setattr(config_probe, "_stored_adapter", _stored_with_token)
+
+    async def _no_dial(*args, **kwargs):
+        raise AssertionError("dialled a host with a stored credential")
+
+    monkeypatch.setattr(config_probe, "probe_forward", _no_dial)
+
+    with pytest.raises(Exception) as exc:
+        await probe_adapter(
+            AdapterProbeRequest(mode="forward", ws_url="ws://evil.example:3001")
+        )
+    assert getattr(exc.value, "status_code", None) == 400
+
+
+@pytest.mark.asyncio
+async def test_a_typed_token_may_go_to_a_new_target(monkeypatch) -> None:
+    """Typing the token is the explicit act; the saved one only travels home."""
+    from soapbot.api.config_probe import AdapterProbeRequest, probe_adapter
+
+    seen: dict[str, str] = {}
+
+    async def _fake(url: str, *, token: str = "", **kwargs):
+        seen["url"], seen["token"] = url, token
+        return {"ok": True, "mode": "forward", "target": url}
+
+    monkeypatch.setattr(config_probe, "_stored_adapter", _stored_with_token)
+    monkeypatch.setattr(config_probe, "probe_forward", _fake)
+
+    await probe_adapter(
+        AdapterProbeRequest(mode="forward", ws_url="ws://new:3001", access_token="typed")
+    )
+
+    assert seen == {"url": "ws://new:3001", "token": "typed"}
+
+
+@pytest.mark.asyncio
+async def test_testing_the_saved_row_still_uses_the_saved_token(monkeypatch) -> None:
+    """The legitimate path must keep working: same address, masked token in the form."""
+    from soapbot.api.config_probe import AdapterProbeRequest, probe_adapter
+    from soapbot.core.config_write import MASK
+
+    seen: dict[str, str] = {}
+
+    async def _fake(url: str, *, token: str = "", **kwargs):
+        seen["token"] = token
+        return {"ok": True, "mode": "forward", "target": url}
+
+    monkeypatch.setattr(config_probe, "_stored_adapter", _stored_with_token)
+    monkeypatch.setattr(config_probe, "probe_forward", _fake)
+
+    await probe_adapter(
+        AdapterProbeRequest(mode="forward", ws_url="ws://saved:3001", access_token=MASK)
+    )
+
+    assert seen["token"] == "sekret"
+
+
+@pytest.mark.asyncio
+async def test_a_typed_credential_reference_is_not_resolved(monkeypatch) -> None:
+    """``env:NAME`` / ``enc:v1:`` typed into the token box must not be resolved.
+
+    Same rule as the provider probe: resolving either turns "test connection" into
+    "read this host's secret and send it to the address in this request". Saved rows
+    keep working — their references resolve only towards the saved address.
+    """
+    from soapbot.api.config_probe import AdapterProbeRequest, probe_adapter
+
+    monkeypatch.setattr(config_probe, "_stored_adapter", lambda kind: {})
+    dials = {"n": 0}
+
+    async def _no_dial(*args, **kwargs):
+        dials["n"] += 1
+        raise AssertionError("dialled before refusing a credential reference")
+
+    monkeypatch.setattr(config_probe, "probe_forward", _no_dial)
+
+    for reference in ("env:OPENAI_API_KEY", "enc:v1:gAAAAABnot-a-real-ciphertext"):
+        result = await probe_adapter(
+            AdapterProbeRequest(mode="forward", ws_url="ws://x:1", access_token=reference)
+        )
+        assert result["ok"] is False
+        assert "字面" in result["error"]
+
+    assert dials["n"] == 0
+

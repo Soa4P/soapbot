@@ -124,6 +124,27 @@ async def test_oversized_index_is_refused() -> None:
 
 
 @pytest.mark.asyncio
+async def test_the_size_cap_is_applied_while_reading(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Audit S-SUP-11: the cap must bound memory, not just reject afterwards.
+
+    The old code called ``client.get`` and compared ``len(response.content)`` — the
+    whole body was already allocated by then. The cap now lives in the read loop
+    (``read_capped``); shrinking the module constant to a few bytes proves that is
+    the value the reader enforces rather than a number checked after the fact.
+    """
+    import soapbot.plugins.index_client as module
+
+    monkeypatch.setattr(module, "MAX_INDEX_BYTES", 64)
+
+    snapshot = await _client(_index()).snapshot()
+
+    assert not snapshot.available
+    assert "体积" in snapshot.error
+
+
+@pytest.mark.asyncio
 async def test_malformed_entries_are_skipped_not_fatal() -> None:
     payload = json.dumps(
         {

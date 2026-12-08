@@ -136,8 +136,35 @@ def _tts_available() -> bool:
     return True
 
 
+def _redact_mcp_errors_for_reader(
+    status: dict[str, Any], auth: dict[str, Any]
+) -> dict[str, Any]:
+    """Drop MCP failure text for readers below ADMIN (audit S-AIM-08).
+
+    ``McpClient.last_error`` ends with the child process's stderr tail. A server that
+    fails to start can print whatever its environment contained — including a
+    configured secret — so the text is operator material, not member material. The
+    flags stay: "this server is broken" is useful to everyone; "here is why,
+    verbatim" is not.
+    """
+    from soapbot.api.admin import _role_of
+
+    if _role_of(auth).rank >= Role.ADMIN.rank:
+        return status
+    servers = []
+    for row in status.get("servers") or []:
+        clean = dict(row)
+        if clean.get("error"):
+            clean["error"] = ""
+            clean["error_restricted"] = True
+        servers.append(clean)
+    out = dict(status)
+    out["servers"] = servers
+    return out
+
+
 @router.get("")
-async def read_settings(_: dict = Depends(require_api_auth)) -> dict[str, Any]:
+async def read_settings(auth: dict = Depends(require_api_auth)) -> dict[str, Any]:
     """Everything the settings page renders, in one call.
 
     One request rather than four: the page shows language, voice, MCP status and
@@ -169,7 +196,7 @@ async def read_settings(_: dict = Depends(require_api_auth)) -> dict[str, Any]:
     if runtime is not None:
         manager = getattr(runtime, "mcp", None)
         if isinstance(manager, McpManager):
-            mcp_status = manager.status()
+            mcp_status = _redact_mcp_errors_for_reader(manager.status(), auth)
 
     tts_ready = _tts_available()
 

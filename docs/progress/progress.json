@@ -1,7 +1,7 @@
 {
   "title": "soapbot 完整化路线",
   "subtitle": "从「单链路可跑」到「可交付 + 对标 AstrBot」",
-  "updated_at": "2026-12-06T23:40:00+08:00",
+  "updated_at": "2026-12-08T13:22:40+08:00",
   "current": null,
   "phases": [
     {
@@ -3990,6 +3990,54 @@
           "name": "batch14 市场增量：bilibili.view surface + bili-card 仿写（参照 analysis_bilibili 机制）",
           "status": "done",
           "note": "增量 82 条对齐 batch12b；新判例三条（备份内置上传=硬规则、隐私侵害面、欺骗面）；宿主只加一个只读 surface（白名单字段、无封面无播放地址），插件四层限流 TTL 去重失败静默；#150 教训生效——断言钉形态不钉存在"
+        },
+        {
+          "id": "a24-t16",
+          "name": "Low 第七批：授权名单写入 OWNER（S-AUTH-11）+ 名单/角色探测收紧 ADMIN（S-AIM-07）+ MCP 错误对 MEMBER 脱敏（S-AIM-08）+ 播种文件 0600（S-AIM-09）+ B 站客户端禁代理（S-MSG-08）",
+          "status": "done",
+          "note": "S-AUTH-11 不是 Low 而是真提权：/authority 原为 ADMIN 门槛，admin 可把自己写进 owners 重启成 owner；新增 Permission.MANAGE_AUTHORITY（OWNER），docs/security-model.md 的 OWNER_IDS 口径终于与代码一致。S-AIM-07：/api/access 三份 QQ 名单在 ADMIN 以下返回空 + lists_restricted，/whoami 收紧 ADMIN（两者都是角色枚举面）。S-AIM-08：MCP last_error 带子进程 stderr 尾部，对 ADMIN 以下置空并标 error_restricted（坏了可见、为什么不可见）。S-AIM-09：config_seed 播种 0600（chmod 失败只告警）。S-MSG-08：BilibiliClient trust_env=False，与其他出站路径一致。面板 canEditAuthority 改 owner、新增 canReadAuthority（admin+）。新增 4 条测试（MCP 脱敏 / 播种权限 / B 站 trust_env / access 名单限制），whoami 与 authority 用例改为断言拒绝路径。本地验：ruff 全绿、mypy 69<80 基线、全量 pytest 见本轮结果"
+        },
+        {
+          "id": "a24-t17",
+          "name": "Low 第八批：索引/发布包体积帽边读边挡（S-SUP-11）+ stop-panel.bat 命令行不进 cmd 解析（S-DEP-26）+ 启动任务 shell 全路径（S-DEP-22）+ bootstrap --unit 校验与 --host 警告（S-DEP-24）",
+          "status": "done",
+          "note": "S-SUP-11：IndexClient 四处与 _download_release 全改 client.stream + read_capped（索引 4 MiB / 签名独立帽 / 发布包 50 MiB），帽子在读取循环里生效——原来 response.content 先全量进内存再比较 len()，对故意发大包的主机没有约束；redirect 单跳校验保留。S-DEP-26：stop-panel.bat 不再 echo 进程命令行，匹配搬进 PowerShell 只回固定 token。S-DEP-22：harden-windows.ps1 用 Join-Path $env:SystemRoot 'System32\\cmd.exe'。S-DEP-24：validate_unit_name 只收 [A-Za-z0-9][A-Za-z0-9_.@-]{0,63}，warn_host 对非回环地址在 stderr 提示。新增 test_bootstrap_args.py（11 例）与 test_windows_task_helpers.py（2 例），索引/发布包各补一条猴补丁调小上限的读取期用例；targeted 71 + 插件/索引面 130 全绿"
+        },
+        {
+          "id": "a24-t18",
+          "name": "审计 Low 剩余 31 项 + Info 5 项：分批修复（第九批起）",
+          "status": "todo",
+          "note": "主仓后端面：S-AIM-10/11、S-MSG-12、S-PLUG-10/13/14、S-DEP-21/25、S-DOC-03、S-PLUG-12 余下（http.request 接线 + ctx.http/ctx.bilibili property-vs-方法统一）；前端/桌面/移动：S-FE-06/07/08/10、S-SEC-03/04；插件仓：S-SUP-13/14/15/16/17/19；updatepilot：S-UP-08/09/10/11/12/13、S-SEC-05。Info 5（S-AUTH-13/14、S-MSG-13、S-PLUG-15、S-SEC-05）一并登记。优先顺序建议：S-PLUG-13（崩溃自动重启未接线，可用性）、S-MSG-12（购买建议价格取自不可信页面）、S-FE-08（移动端清单缺 INTERNET/明文 HTTP）先做"
+        },
+        {
+          "id": "a24-t19",
+          "name": "Low 第九批：人格绑定 .env 换行注入（S-AIM-06）+ 适配器探测令牌外带（S-MSG-07）+ 移动端登出撤销与 Bearer 残留（S-FE-09）",
+          "status": "done",
+          "note": "S-AIM-06：rewrite_env 拒绝含 \\n/\\r/NUL 的值（所有写入口共用，未来写入者 fail closed），人格 ID 加形状校验（known 为空时的注入路径关闭），新增 api.personaBindingId 双语提示。S-MSG-07：保存的令牌只发往已保存地址（scheme+host+port），测试新目标必须显式填 token；保存配置后改地址仍属 MANAGE_CONFIG（可见、入审计、需重启），但「一键导出隐藏密钥」没了。S-FE-09：ChatApi.logout() 调 /api/auth/logout，失败也继续本地登出；/me 恢复失败时连 Bearer 一起删。测试：test_env_value_injection.py 9 例、config_probe 3 条令牌保管用例、Flutter ChatApi.logout 用例；Python 53 + i18n/admin 60 全绿，Flutter 23 项 + analyze 干净"
+        },
+        {
+          "id": "a24-t20",
+          "name": "Low 第十批：配置写入审批哈希强制（S-AUTH-05）+ 隔离开放面签名 bug（S-PLUG-12 部分：bilibili.subtitle / ctx.tool min_role）",
+          "status": "done",
+          "note": "S-AUTH-05：providers/adapters apply 的 approved_hash 原为可选，不传即跳过比对——「读→预览→写」只是面板习惯。现在结果非空时缺失即 409 + 入审计（空 patch 仍 written:false 不打扰）。S-PLUG-12：_bilibili_subtitle 原本只有 (self, args)，而 surface 表统一 (args, caller) 三参调用，隔离模式每次 TypeError；子进程 ctx.tool 不接受 min_role，用该公开参数的插件 setup 即失败——两处均已修，min_role 随 ready 帧转发、宿主继续 fail-closed 解析。余下 http.request 接线（需先改子端 kwargs 结构化）与 property-vs-方法统一仍归 a24-t18。测试：providers/adapters 缺审批哈希各一条、subtitle 经 router 真派发一条、子进程 tool 门面形状一条；74 passed"
+        },
+        {
+          "id": "a24-t21",
+          "name": "Low 第十一批：release APK 缺 INTERNET 权限与网络安全策略（S-FE-08）+ 存档草稿按键按账号隔离（S-FE-06）",
+          "status": "done",
+          "note": "S-FE-08：Flutter 模板只在 debug/profile 声明 INTERNET，release 包没有任何网络权限——开发能连、发版全挂。主清单补权限并指向 res/xml/network_security_config.xml；策略把「允许明文」写成显式取舍（自建 LAN 面板无证书可配），信任锚仍只认系统集。S-FE-06：草稿键从 soapbot.draft.<session> 改为 soapbot.draft.<account-id>.<session>，登出仍清全部前缀键。测试：test_mobile_manifest.py 3 项（读取封装拒绝 DTD/实体扩展）、ChatView 草稿键用例；webui 63 项 + typecheck/lint/build 全绿，dist 已重建"
+        },
+        {
+          "id": "a24-t22",
+          "name": "Low 第十二批：单轮工具调用与单消息图片上限（S-AIM-11）",
+          "status": "done",
+          "note": "工具循环原对 calls 不计数：被注入的模型/中继可返回数百调用，每个都有 handler 超时与 1200 字符进 system prompt，压缩器不裁 system 消息 → 撑爆上下文。图片路径单消息 64 段 × 10MB、每张未缓存图片一次视觉调用而配额只计一次；Pillow MAX_IMAGE_PIXELS 只告警（~178MP），高压缩比 PNG 可解出数百 MB RGB。现在：MAX_TOOL_CALLS_PER_TURN=8（超出在 note 明说未执行）、MAX_IMAGES_PER_MESSAGE=8（其余附注）、解码前按头部拒绝 >40MP（ImageTooLargeError），单图超限降级为跳过+附注而非整轮失败。新增 test_ai_resource_limits.py 4 项；engine/tool-loop 相关 73 项全绿。另：本机 venv 已按 requirements+.[dev] 对齐，pip check 干净，mypy 71/80"
+        },
+        {
+          "id": "a24-t23",
+          "name": "Low 第十三批：购买建议价格标出来源（S-MSG-12）",
+          "status": "done",
+          "note": "价格原取自页面 meta product:price:amount 或可见文本首个 ¥数字，直接参与上限判断并写进审批 purpose——允许抓取域名下的第三方页面把价格标成 ¥0.01 就能让超限消费看起来合规，审批人只看到 title|url 与数字。现在 PageSnapshot 记录 price_source 与 price_evidence（≤80 字符），purpose 显式写「站点声明价（未验证）」+证据，amount_minor 覆盖时写「操作者确认价」；限额判断不变（页面仍可能低报），但审批通知不再把页面声明呈现为事实。新增 4 条测试；browse 面 24 项全绿"
         }
       ],
       "goal": "把外部审计的结论变成可追溯的修复与登记，而不是一份报告"
@@ -4121,7 +4169,7 @@
     }
   ],
   "verification": {
-    "pytest": "2769 passed, 21 skipped",
+    "pytest": "2823 passed, 22 skipped",
     "ruff": "All checks passed",
     "contrast": "PASS（14 组色对）",
     "deploy_check": "静态 0 阻断 / 1 告警 / 16 通过（共 17 条 finding）；真机容器部署 2026-10-30 实测通过（deploy-layer.md §8.1）",

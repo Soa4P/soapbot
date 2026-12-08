@@ -149,7 +149,7 @@
 - 评论接口失败不影响视频信息返回。
 - 提示词中平台文本被"不可信数据"边界包裹（复用 `security.injection`）。
 
-**证据**：`bilibili/{wbi,client,watcher,commands,models}.py`、`tests/test_wave8_bilibili.py`（38 个用例）、
+**证据**：`bilibili/{wbi,client,watcher,commands,models}.py`、`tests/test_wave8_bilibili.py`（40 个用例，含 S-MSG-08 的 trust_env=False 断言）、
 `api/bilibili.py`。
 
 **为什么不做 UA 轮换**：指纹随机化的用途是规避平台的检测。README 的免责声明写的是

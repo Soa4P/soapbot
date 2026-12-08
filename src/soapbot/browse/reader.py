@@ -60,6 +60,15 @@ class PageSnapshot:
     images: tuple[str, ...]
     bytes_read: int
     static_only: bool = True
+    price_source: str = ""
+    """Where ``price_minor`` came from: ``meta:product:price:amount`` or ``text``.
+
+    The value is untrusted either way (audit S-MSG-12); the *source* is what lets the
+    approval screen say "this page claims" instead of presenting it as a fact.
+    """
+
+    price_evidence: str = ""
+    """The tag or visible-text fragment the price was parsed from, bounded to 80 chars."""
 
     def to_dict(self) -> dict[str, Any]:
         """Explicit whitelist: a proposal must not smuggle raw HTML into an event."""
@@ -75,6 +84,8 @@ class PageSnapshot:
             "images": list(self.images),
             "bytes_read": self.bytes_read,
             "static_only": self.static_only,
+            "price_source": self.price_source,
+            "price_evidence": self.price_evidence,
         }
 
 
@@ -158,22 +169,41 @@ def _clean(value: str, *, limit: int) -> str:
     return _CONTROL_RE.sub("", value)[:limit]
 
 
-def _price_from(parser: _PageParser, text: str) -> int | None:
+def _price_from(parser: _PageParser, text: str) -> tuple[int | None, str, str]:
+    """``(minor, source, evidence)`` — the price plus where it was read.
+
+    The caller stores the source because a page-declared price is data, not a fact
+    (audit S-MSG-12): approval screens must be able to show what the page claimed and
+    where, instead of presenting the number as verified.
+    """
     raw = parser.meta.get("product:price:amount") or ""
     if raw:
         try:
-            return round(float(raw.replace(",", "")) * 100)
-        except ValueError:
+            value = round(float(raw.replace(",", "")) * 100)
+        except (ValueError, OverflowError):
             # A malformed meta price is not an error: fall through to the visible
-            # text instead of letting one bad tag suppress a real price.
+            # text instead of letting one bad tag suppress a real price. OverflowError
+            # is in the tuple because ``float("inf")`` parses and ``round(inf)`` raises
+            # it — one meta tag could otherwise abort the whole page read.
             logger.debug("ignoring malformed product:price:amount")
+        else:
+            # Normalise before the evidence leaves this module: the value is page text,
+            # and the purpose string it ends up in is read by an approver and written to
+            # logs — a newline there is log/notification injection. ``_clean`` strips
+            # control characters but deliberately keeps ``\n``/``\r`` for body text.
+            evidence = re.sub(r"\s+", " ", _clean(raw, limit=200)).strip()[:60]
+            return value, "meta:product:price:amount", f"product:price:amount={evidence}"
     match = _PRICE_RE.search(text)
     if match is None:
-        return None
+        return None, "", ""
     try:
-        return round(float(match.group(1).replace(",", ".")) * 100)
+        return (
+            round(float(match.group(1).replace(",", ".")) * 100),
+            "text",
+            match.group(0)[:80],
+        )
     except ValueError:  # pragma: no cover - the regex already bounds the shape
-        return None
+        return None, "", ""
 
 
 def parse_page(url: str, body: bytes, *, status: int) -> PageSnapshot:
@@ -196,6 +226,7 @@ def parse_page(url: str, body: bytes, *, status: int) -> PageSnapshot:
         parser.meta.get("description") or parser.meta.get("og:description", ""), limit=500
     )
     images = tuple(urljoin(url, src) for src in parser.images)[:MAX_IMAGES]
+    price_minor, price_source, price_evidence = _price_from(parser, visible)
     return PageSnapshot(
         url=url,
         host=parts.hostname or "",
@@ -203,10 +234,12 @@ def parse_page(url: str, body: bytes, *, status: int) -> PageSnapshot:
         title=title,
         description=description,
         text=visible,
-        price_minor=_price_from(parser, visible),
+        price_minor=price_minor,
         currency="CNY",
         images=images,
         bytes_read=len(body),
+        price_source=price_source,
+        price_evidence=price_evidence,
     )
 
 

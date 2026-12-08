@@ -769,7 +769,7 @@ async function revokeEveryToken(): Promise<void> {
           </tbody>
         </table>
 
-        <div class="stack">
+        <div v-if="auth.canReadAuthority" class="stack">
           <div v-for="role in (['owner', 'admin', 'member'] as const)" :key="role" class="row">
             <span class="eyebrow" style="width: 66px">{{ role }}</span>
             <span
@@ -794,10 +794,14 @@ async function revokeEveryToken(): Promise<void> {
             </span>
           </div>
         </div>
+        <p v-else class="hint" style="margin: 0">
+          {{ t('security.listsRestricted', { role: auth.role }) }}
+        </p>
 
         <!-- The edit affordance lives next to the list it edits: a separate "权限管理"
-             page would separate the decision from the state it changes. Everyone can
-             read the lists; only admin and above get the controls, because a form that
+             page would separate the decision from the state it changes. Reading the
+             lists needs ADMIN and editing needs OWNER (audit S-AIM-07 / S-AUTH-11);
+             the server enforces both, this only decides what to render. A form that
              always answers 403 looks broken rather than forbidden. -->
         <div v-if="auth.canEditAuthority" class="row" style="flex-wrap: wrap; gap: 8px">
           <select v-model="addRole" class="field" style="width: 110px" :aria-label="t('security.roleAria')">

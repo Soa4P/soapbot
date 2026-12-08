@@ -50,7 +50,12 @@ class _SoapbotArchiveAppState extends State<SoapbotArchiveApp> {
     } catch (_) {
       await _storage.delete(key: _cookieKey);
       await _storage.delete(key: _csrfKey);
+      // A rejected /me means the session is dead; the Bearer token is dead with it
+      // (audit S-FE-09). Leaving it in secure storage let the next launch retry with
+      // a credential that is already invalid, and any backup of the phone kept it.
+      await _storage.delete(key: _tokenKey);
       _api.restoreCookie(null);
+      _api.restoreToken(null);
     } finally {
       if (mounted) setState(() => _restoring = false);
     }
@@ -75,6 +80,14 @@ class _SoapbotArchiveAppState extends State<SoapbotArchiveApp> {
   }
 
   Future<void> _signOut() async {
+    // Revoke first, then forget locally (audit S-FE-09). Best effort: a phone with no
+    // network must still be able to sign out of this app — the local copies are gone
+    // either way, and the token expires on its own.
+    try {
+      await _api.logout();
+    } catch (_) {
+      // degraded: the server may be unreachable; local sign-out continues.
+    }
     await _storage.delete(key: _cookieKey);
     await _storage.delete(key: _csrfKey);
     await _storage.delete(key: _tokenKey);

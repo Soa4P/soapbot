@@ -4,7 +4,7 @@
 > 它记录的是「内核扎实但仓库为零提交」那一刻的状态，删掉会让之后的人无法判断
 > 哪些问题是曾经存在过的。
 
-**当前状态**：可 clone、可安装、可运行、可升级；本地 `2769 passed, 21 skipped`；CI 六个
+**当前状态**：可 clone、可安装、可运行、可升级；本地 `2823 passed, 22 skipped`；CI 六个
 必需检查全绿（`backend` 两个平台、`frontend`、`desktop`、`package`、`review`），另有两个
 按需 job：`desktop-bundle` 出 Windows 安装包、`release` 在 tag 上发布。
 
@@ -206,14 +206,14 @@ DNS 解析走 `loop.getaddrinfo`，不是同步的 `socket.getaddrinfo`：后者
 | **面板内编辑 MCP 服务器** | **本轮新增** | `tests/test_mcp_write.py`（18 项）+ `test_mcp_config_api.py`（14 项）；浏览器实测「新增→diff→确认→写入→落盘」 |
 | **语音（转写 + 合成）** | **本轮新增（后端）** | `tests/test_voice.py`（33 项） |
 | **多语言（对外文案 + 面板全 13 页）** | **已完成** | 后端 `tests/test_i18n.py`（20 项）、面板 `test_webui_i18n.py`（8 项）；12 个管理页浏览器逐页实测中英双向切换，第 13 页存档由 `test_webui_i18n.py` 保证键齐全与「模板无中文残留」，**未做浏览器实测** |
-| **系统设置页（12 页）** | **已完成** | `tests/test_settings_api.py`（19 项）；浏览器实测保存→重启→生效 |
+| **系统设置页（12 页）** | **已完成** | `tests/test_settings_api.py`（20 项，含 S-AIM-08 的 MCP 错误脱敏）；浏览器实测保存→重启→生效 |
 | **多用户账号 + 只读聊天存档（13 页）** | **本轮新增（后端 + 网页 + 手机骨架）** | `tests/test_accounts.py`（17 项）、`test_accounts_api.py`（13 项）、`test_chat_api.py`（12 项）；`npm run verify` 全绿并重建 `dist`；**未做浏览器实测与 Flutter 真机构建**，见 [chat-archive.md](chat-archive.md) |
 | **外部仓库分析与去 AI 味规范** | **本轮新增（文档 / 工具）** | `tests/test_ai_flavor_check.py`（7 项）；两处链接拼写纠正由 GitHub API 核实，`dsh-longing` 适配为只读 `warmth-observer` 示例插件。**`Fangi8` 仍 404，待用户提供正确地址**；`ai_flavor_scan.py` 是可选自查工具，不进 CI |
 | **人格卡自主字段 / 温度 / WBI 字幕** | **本轮新增** | `tests/test_persona_autonomy_warmth.py`（17 项）；修好回滚丢 `extra` 的旧缺陷。挑音色管线已实现（voice/picker.py，候选表+缓存+回退，#55）；字幕已做六条真实视频实测（aid/cid 修复，#59） |
 | **QQ 空间读写能力面** | **本轮新增（默认完全关闭）** | `tests/test_qzone_surface.py`（15 项）；读写分开审批、四个白名单协议动作、写三重确认、审计零正文。**未做真实协议端联调**，官方机器人无此接口，个人号风控/冻结风险由操作者承担 |
 | **手机审批页 + 可下载 debug APK** | **本轮新增（客户端 / CI）** | `mobile/test/approval_test.dart`（5 项）；CI `mobile` job 现构建 debug APK 并上传 artifact（14 天）。owner 账号可在手机上批准/驳回，member 收 403。**未做真机 / 模拟器端到端实测**；release 签名与上架仍不做 |
 | **审批通知：QQ / Webhook / 手机 feed** | **本轮新增（服务端）** | `tests/test_approval_notifications.py`（13 项）；单一订阅点 + `(request_id, kind)` 幂等 + HMAC 签名 + 密钥零泄漏。三条通道默认全关，需运维逐项配置；**未做真实通道实测**，Flutter 审批页在下一阶段 |
-| **公开网页浏览 + 消费提案** | **本轮新增（静态渲染）** | `tests/test_browse_proposal.py`（21 项）；`npm run verify` 全绿。**未做**无头浏览器 / 模拟手机 JS 渲染与真机网页实测；白名单默认空，未点名域名时能力不可用 |
+| **公开网页浏览 + 消费提案** | **本轮新增（静态渲染）** | `tests/test_browse_proposal.py`（26 项，含 S-MSG-12 的价格来源/证据标注）；`npm run verify` 全绿。**未做**无头浏览器 / 模拟手机 JS 渲染与真机网页实测；白名单默认空，未点名域名时能力不可用 |
 | **额度审批：面板决策 + 事件总线** | **本轮新增** | `tests/test_budget_events.py`（9 项）、`tests/test_budget_approval_api.py`（11 项）；`npm run verify` 全绿并重建 `dist`。默认开启、单 owner 需显式降级且事件标 `degraded`；QQ / Webhook / 手机三条通知通道**本阶段尚未接线**，见下一段 |
 | **消息图片段按需能力面** | **本轮新增（宿主）** | `tests/test_plugin_media_observe.py`（16 项，含消息钩子→inbox→插件接线）；`npm run verify` 全绿并重建 `dist`。进程内与隔离形态各有路径，但**未做真实插件包（sticker-album）联调**，插件仓库不在本仓库内 |
 | **面板流式观察（09 页）** | **已完成** | 三段耗时阶梯（首 token / 首句送达 / 整条回复）、分句序列、中断与截断角标；中英双语浏览器实测 |
@@ -258,7 +258,7 @@ DNS 解析走 `loop.getaddrinfo`，不是同步的 `socket.getaddrinfo`：后者
 ## 五、如何自行验证
 
 ```bash
-python -m pytest -q                 # 2769 passed, 21 skipped
+python -m pytest -q                 # 2823 passed, 22 skipped
 python -m ruff check src tests
 python scripts/check_deploy.py      # 静态检查，0 阻断
 python scripts/check_contrast.py    # 配色对比度

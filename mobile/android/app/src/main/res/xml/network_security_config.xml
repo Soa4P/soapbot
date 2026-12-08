@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Network policy for a client that talks to an operator-run panel (audit S-FE-08).
+
+  Android 9+ blocks cleartext HTTP by default. A self-hosted panel on a LAN is
+  usually served as plain http:// (no certificate, no DNS name), so the stock policy
+  makes the app unusable against the deployments it exists for. Permitting cleartext
+  here is a deliberate trade-off, not a default left unexamined:
+
+  * the traffic is the operator's own; the alternative is "buy a certificate for a
+    private address", which is not something a phone panel can honestly require;
+  * anything the operator can do about it is on the server side (TLS + reverse
+    proxy), and the app keeps working when they do.
+
+  Trust anchors stay at the system set: the app never pins or adds a private CA, so
+  HTTPS connections keep normal Android verification.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system"/>
+        </trust-anchors>
+    </base-config>
+</network-security-config>

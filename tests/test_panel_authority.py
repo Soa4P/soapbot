@@ -54,10 +54,28 @@ async def test_access_matrix_carries_the_hint(monkeypatch) -> None:
     # not affect the already-bound reference.
     monkeypatch.setattr("soapbot.api.admin.restart_hint", lambda: "systemctl restart demo")
 
-    payload = await access_matrix({})
+    payload = await access_matrix({"role": "owner"})
 
     assert payload["restart_hint"] == "systemctl restart demo"
     assert "trust_protocol_roles" in payload
+
+
+async def test_authority_lists_need_admin_but_the_floors_do_not(monkeypatch) -> None:
+    """Audit S-AIM-07: the lists are a directory of which QQ numbers hold power.
+
+    Below ADMIN they come back empty with ``lists_restricted`` set, so the page can
+    say "needs admin" rather than render "not configured" — the floors stay readable
+    because that is what explains an unexpected 403.
+    """
+    from soapbot.api.admin import access_matrix
+
+    member = await access_matrix({"role": "member"})
+    assert member["lists_restricted"] is True
+    assert member["owners"] == [] and member["admins"] == [] and member["members"] == []
+    assert any(row["name"] == "approve_payment" for row in member["permissions"])
+
+    admin = await access_matrix({"role": "admin"})
+    assert admin["lists_restricted"] is False
 
 
 def test_shell_metacharacters_in_a_task_name_are_never_emitted_as_a_command(

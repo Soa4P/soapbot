@@ -32,8 +32,30 @@ logger = logging.getLogger(__name__)
 MAX_EDGE = 1024
 """Downscale so a single request stays reasonable."""
 
+MAX_PIXELS = 40_000_000
+"""Refuse to decode an image above this many pixels (audit S-AIM-11).
+
+Pillow's default ``MAX_IMAGE_PIXELS`` only *warns* (and its threshold is ~178 MP), so
+a highly compressed PNG can still expand to hundreds of megabytes of RGB inside this
+process. 40 MP is an order of magnitude above any real screenshot or sticker and is
+checked on the header before ``convert("RGB")`` allocates the buffer.
+"""
+
 GRID_COLUMNS = 3
 DEFAULT_FRAMES = 6
+
+
+class ImageTooLargeError(ValueError):
+    """The image header claims more pixels than this process will decode."""
+
+
+def _refuse_oversized(img: Image.Image) -> None:
+    width, height = img.size
+    if width * height > MAX_PIXELS:
+        raise ImageTooLargeError(
+            f"image is {width}x{height} ({(width * height) / 1_000_000:.1f} MP), "
+            f"above the {MAX_PIXELS // 1_000_000} MP decode limit"
+        )
 
 
 @dataclass(slots=True)
@@ -90,6 +112,7 @@ def frame_signature(img: Image.Image) -> bytes:
 def prepare_image(data: bytes, *, max_frames: int = DEFAULT_FRAMES, label_frames: bool = True) -> ImagePayload:
     """Turn raw bytes into a single image payload, tiling animated images."""
     img = Image.open(io.BytesIO(data))
+    _refuse_oversized(img)
     frame_count = int(getattr(img, "n_frames", 1) or 1)
 
     if frame_count <= 1:

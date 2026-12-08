@@ -10,6 +10,146 @@
 
 ## [Unreleased]
 
+### 审计 Low 第十三批：购买建议的价格标出来源（S-MSG-12）
+
+原来错在哪：`browse.propose` 的价格优先取页面 meta `product:price:amount`，否则取可见
+文本里第一个 `¥数字`；这个值直接参与单笔/周期上限判断，并写进审批 purpose。允许抓取
+的域名下若有第三方可影响的页面（商城用户页、UGC 商品页、被篡改的店铺页），把价格标成
+`¥0.01` 就能让一笔超限消费看起来「合规」，而审批人只看到 `title | url` 和一个数字。
+
+现在：`PageSnapshot` 记录 `price_source`（meta 标签 / 可见文本）与 `price_evidence`
+（≤80 字符的原文片段，随快照白名单一起序列化）；提案 purpose 显式写「站点声明价
+（未验证）」并附证据片段，操作者用 `amount_minor` 覆盖时写「操作者确认价」。限额
+判断不变（仍是同一个数字，页面仍可能低报），但审批通知不再把一个页面声明呈现成事实。
+新增 4 条测试：meta 来源、文本来源、两种标注、白名单键集。
+
+### 审计 Low 第十二批：单轮工具调用与单消息图片的上限（S-AIM-11）
+
+原来错在哪：工具循环对模型返回的 `calls` 不计数——被注入的模型或恶意中继可以一次返回
+数百个调用，每个都是「最多 8 秒 handler + 一条 1200 字符的 note 进 system prompt」，
+而压缩器从不裁 system 消息，最终把请求撑过上下文、该会话直接 400（S-AIM-11）。图片
+路径同样无界：单条消息最多 64 段、每段 base64 10MB，每张未缓存图片一次视觉模型调用，
+而配额只按消息计一次；Pillow 的 `MAX_IMAGE_PIXELS` 默认只**告警**（阈值约 178 MP），
+高压缩比 PNG 仍可解出数百 MB 的 RGB 缓冲。
+
+现在：单轮最多执行 **8** 个工具调用（`MAX_TOOL_CALLS_PER_TURN`），超出部分在工具
+note 里明说「其余 N 个未执行」——不告诉模型，它就会汇报自己从未拿到过的结果；单条
+消息最多处理 **8** 张图片（`MAX_IMAGES_PER_MESSAGE`），其余在 parts 里附注；解码前按
+头部像素数拒绝 **>40 MP**（`ImageTooLargeError`），单图超限/解码失败降级为「跳过 +
+附注」，不再让整轮回复失败。新增 `test_ai_resource_limits.py` 4 项：工具上限、像素
+上限（猴补丁调小）、图片数量上限、超大图跳过。
+
+### 交叉审查修复：适配器探测的引用旁路、内部 surface 调用、人格 ID 兼容性
+
+交叉审查（攻击者/建设者双视角）在已提交的七–十一批上又抓出三处：
+
+1. **S-MSG-07 的旁路**：上一批只挡住了「保存的令牌发往新地址」，手输 `env:NAME` /
+   `enc:v1:` 仍会被 `resolve_secret` 解析成宿主真实密钥并发往请求里的任意地址——
+   provider 探测从第一版就拒绝这种引用，适配器探测没有。现在两侧规则一致：手输引用
+   不解析、不发送，已保存行的引用只向已保存地址解析。
+2. **第十批自己引入的回归**：`_bilibili_subtitle` 增加 `caller` 参数后，`bilibili.request`
+   里 `kind=subtitle` 的内部两参调用点没有同步——直接 surface 修好了，聚合面仍
+   TypeError。补了经 `bilibili.request` 的派发用例，两条入口都被钉住。
+3. **兼容性**：人格 ID 校验上一批收成了 ASCII slug，会把文档允许「技术上可行」的中文
+   ID 一并拒掉。规则改为只禁真正破坏行/对格式的字符（换行、空白、`,` `;` `:` `/`
+   `\`、控制字符，≤64），中文 ID 继续可绑定。
+
+### 审计 Low 第十一批：release APK 没有网络权限，存档草稿按会话而不是账号隔离
+
+原来错在哪：Flutter 模板把 `INTERNET` 权限只放在 `src/debug` 与 `src/profile`——开发
+时热重载能连，**release 包没有任何网络权限**，所有请求以 socket 错误失败（S-FE-08）。
+同一份清单也没有网络安全策略，Android 9+ 默认禁止明文 HTTP，而自建面板在局域网上
+通常就是 `http://`。存档页的草稿键是 `soapbot.draft.<session>`，同一个浏览器配置下
+两个账号互相读得到未发送的文字（S-FE-06）。
+
+现在：主清单声明 `INTERNET` 并指向 `res/xml/network_security_config.xml`；策略文件把
+「允许明文」写成显式取舍（自建 LAN 面板没有证书可配；信任锚仍只认系统集，不静默加
+私有 CA）。草稿键改为 `soapbot.draft.<account-id>.<session>`，登出仍清掉全部
+`soapbot.draft.*`（共享配置下这是正确行为）。新增 `test_mobile_manifest.py` 三项
+（含拒绝 DTD/实体扩展的读取封装）与 ChatView 一条「草稿键含账号 id」用例。
+
+### 审计 Low 第十批：配置写入的审批哈希变成强制，隔离开放面两处签名 bug
+
+原来错在哪：provider / adapter 的 apply 把 `approved_hash` 当可选——传了就比对，没传
+就完全跳过，于是「读过 diff 再写」只是面板的习惯，不是 API 的性质（MCP 早已强制，
+S-AUTH-05）。隔离模式（默认部署）还有两处可证签名错误：`_bilibili_subtitle` 定义成
+`(self, args)`，而 surface 表统一按 `(args, caller)` 调用，每次调用都 TypeError；
+子进程 `ctx.tool` 不接受 `min_role`，用这个公开参数的插件在隔离模式下 **setup 直接
+TypeError → 加载失败**（S-PLUG-12）。
+
+现在：providers / adapters 在结果非空时要求 `approved_hash`，缺失即 409 并记
+`providers_missing_approval` / `adapters_missing_approval`（空 patch 仍返回
+`written:false`，不打扰无改动保存）；`_bilibili_subtitle` 补上 `caller`；子进程
+`ctx.tool(..., min_role=...)` 接受并随 ready 帧转发，宿主继续按自己的 Role 解析、
+未知值升级为 ADMIN（声明只会更严）。新增 providers/adapters「不带审批哈希被拒」各
+一条、`bilibili.subtitle` 经 router 的真实派发用例、子进程 tool 门面形状断言。
+**S-PLUG-12 余下部分仍开放**：`http.request` 在隔离模式未接线（需要先把子端 kwargs
+从「一律字符串化」改成可结构化，再把 SafeHttpClient 接进 SurfaceRouter），
+`ctx.http`/`ctx.bilibili` 的 property-vs-方法差异也未统一。
+
+### 审计 Low 第九批：人格绑定写 .env 的换行注入、适配器探测的令牌外带、移动端登出撤销
+
+原来错在哪：`POST /api/admin/personas/binding` 把「群号:人格ID」拼进
+`SOAPBOT_GROUP_PERSONAS`，而人格 ID 只有在**有卡可查**时才做成员校验——一张卡都没有
+时任何字符串都写进 `.env`，包括 `x\nSOAPBOT_OWNER_IDS=<攻击者>`：行式格式里换行就是
+新的一行设置（S-AIM-06）。适配器「测试连接」会把已保存的令牌（面板只以 `********`
+显示）发往请求里填的任意 `ws_url`，于是任何 MANAGE_CONFIG 持有者一键就能把看不见的
+密钥导出到自己的服务器（S-MSG-07）。移动端「退出登录」只删本地副本，JWT 与会话 Cookie
+到过期前一直有效；`/me` 校验失败时也只清 Cookie、把 Bearer 留在安全存储里（S-FE-09）。
+
+现在：写侧 `rewrite_env` 拒绝任何含 `\n`/`\r`/NUL 的值（所有运行时写入口共用这一
+choke point，未来新增写入者默认 fail closed）；读取侧人格 ID 只接受
+`[A-Za-z0-9][A-Za-z0-9_.-]{0,63}`，不合法给 400 并新增双语提示。适配器探测：保存的
+令牌只发往已保存的地址（scheme+host+port 比对），测试新地址必须在 token 栏显式填写
+——探测不再能当凭据导出器用（保存配置后改地址仍属 MANAGE_CONFIG 权限，但那是可见、
+入审计、需重启的显式变更）。移动端 `ChatApi.logout()` 先向 `/api/auth/logout` 撤销
+（失败也继续本地登出），`/me` 恢复失败时连 Bearer 一起清掉。新增
+`test_env_value_injection.py`（9 例）、`test_config_probe.py` 三条令牌保管用例、
+Flutter `ChatApi.logout` 用例；Flutter 23 项测试 + analyze 干净。
+
+### 审计 Low 第八批：下载/索引的体积帽改成边读边挡，安装器的两个参数面补闸
+
+原来错在哪：索引、签名、撤回清单、版本元数据与发布包都是 `response.content` 拿全量
+再比较 `len()`——帽子的检查发生在整份响应已经进内存之后，对一个故意发 500 MB 的主机
+没有约束（S-SUP-11）。Windows 侧还有两处「名字直接进命令解析」：`stop-panel.bat`
+把每个 python 进程的命令行 `echo` 给 cmd 再 `findstr`，命令行里带 `&`/`|` 时后半段
+会作为第二条命令执行（S-DEP-26）；`harden-windows.ps1` 注册的启动任务用裸
+`cmd.exe`，解析成哪个二进制取决于服务账户的 PATH（S-DEP-22）。`bootstrap.py` 的
+`--unit` 原样拼进 `/etc/systemd/system/<name>.service`，`--host` 绑非回环地址时不吭声
+（S-DEP-24）。
+
+现在：`IndexClient` 与 `_download_release` 一律走 `client.stream` + `read_capped`，
+超限在读取循环里抛出（索引 4 MiB、签名独立上限、发布包 50 MiB），各调用方保留原有
+的中文错误措辞；`stop-panel.bat` 的匹配搬进 PowerShell，只回固定 token 给 bat 比较，
+命令行正文不再过 cmd 解析；启动任务改用
+`Join-Path $env:SystemRoot 'System32\cmd.exe'`；`--unit` 只接受
+`[A-Za-z0-9][A-Za-z0-9_.@-]{0,63}`（`../`、路径分隔符一律拒绝），`--host` 非回环
+时在 stderr 提示 TLS/反代与令牌保管。新增 `test_bootstrap_args.py`（11 例）与
+`test_windows_task_helpers.py`（2 例），索引/发布包各补一条「帽子在读取时生效」的
+用例（把上限猴补丁调小后仍被拒）。
+
+### 审计 Low 第七批：授权名单写入门槛升到 OWNER（admin 自升 owner 的通道封死）
+
+原来错在哪：`POST /api/security/authority` 的门槛是 ADMIN。这不是「改配置顺带改访问
+控制」，而是访问控制本身——一个 admin 可以把自己的 QQ 号写进 `owners`，重启后就是
+owner。`docs/security-model.md` 一直写着 OWNER_IDS 是「唯一可改访问控制」的角色，
+代码与文档分叉（审计 S-AUTH-11）。同一块页面上的两条读面也过宽：`GET /api/access`
+把 owner/admin/member 的 QQ 号名单发给任何已登录成员，`/api/security/whoami` 让任何
+成员拿任意号码做角色探测（S-AIM-07）——名单就是「谁能掌权」的目录，两者是定向社工
+前的枚举步骤。`/api/settings` 里的 MCP `last_error` 带着子进程 stderr 尾部，握手失败
+的服务端可能把环境里的密钥打印出来，同一份状态发给了 MEMBER（S-AIM-08）。另外
+`config_seed` 用 `copyfile` 播种 `mcp.yaml`，默认 0644（S-AIM-09）；BilibiliClient 的
+httpx 客户端没关 `trust_env`，代理环境变量会让它成为 B 站元数据的中间人（S-MSG-08）。
+
+现在：新增 `Permission.MANAGE_AUTHORITY`（OWNER），`/authority` 写入按其执行，拒绝
+入审计；`/whoami` 收紧到 ADMIN；`/api/access` 的权限地板仍对所有已登录者可见，但三份
+名单在 ADMIN 以下返回空并带 `lists_restricted`，面板据此显示「需要 admin」而不是
+「未配置」；`/api/settings` 的 MCP 错误文本对 ADMIN 以下置空并标 `error_restricted`
+（「坏了」这件事仍然可见，「为什么」不再外泄）；播种文件一律 0600（chmod 失败只
+告警，不为一个低危项换停机）；B 站客户端与其他出站路径统一 `trust_env=False`。
+面板的 `canEditAuthority` 同步改为 owner，新增 `canReadAuthority`（admin+）。
+`docs/security-model.md` 的审计查询清单标明各端点地板。
+
 ### 移除 Dependabot：依赖升级回归人工（钉版本 + pip-audit 门禁不变）
 
 原来错在哪：四个 ecosystem × 每周 × 每项上限 5 的配置，每周最多产生 20 条

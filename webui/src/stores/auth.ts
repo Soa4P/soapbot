@@ -24,15 +24,26 @@ export const useAuthStore = defineStore('auth', () => {
   const canLogin = computed(() => Boolean(status.value?.login_available))
   const role = computed(() => status.value?.role ?? 'anonymous')
   /**
-   * Whether this session may change who holds which role.
+   * Whether this session may read the authority lists (who is owner/admin/member).
    *
-   * The server enforces it; this only decides whether to show an editable form. A
-   * member who sees a working form that answers 403 reads the page as broken rather
-   * than as a permission boundary.
+   * ADMIN floor, matching ``/api/access`` (audit S-AIM-07). Members used to see the
+   * lists; a directory of which QQ numbers hold power is an enumeration target, so
+   * below admin the server sends empty lists plus ``lists_restricted`` and the page
+   * says so instead of rendering "not configured".
    */
-  const canEditAuthority = computed(
+  const canReadAuthority = computed(
     () => role.value === 'admin' || role.value === 'owner',
   )
+  /**
+   * Whether this session may change who holds which role.
+   *
+   * OWNER only (audit S-AUTH-11). At an ADMIN floor an admin could add their own
+   * number to ``owners`` and restart into the owner role. The server enforces it;
+   * this only decides whether to show an editable form. A member or admin who sees a
+   * working form that answers 403 reads the page as broken rather than as a
+   * permission boundary.
+   */
+  const canEditAuthority = computed(() => role.value === 'owner')
   /** Admin and above may delete a single memory row; the server enforces the same floor. */
   const canManageMemory = computed(
     () => role.value === 'admin' || role.value === 'owner',
@@ -152,6 +163,7 @@ export const useAuthStore = defineStore('auth', () => {
     authenticated,
     canLogin,
     role,
+    canReadAuthority,
     canEditAuthority,
     canManageMemory,
     refresh,

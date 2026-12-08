@@ -481,7 +481,9 @@ export default {
     'Written to .env. It takes effect after a restart; the command is shown below.',
   'security.nothingToSave': 'No changes to save.',
   'security.authorityReadOnly':
-    'Signed in as {role}: the lists are readable but only admin or owner can change them.',
+    'Signed in as {role}: the lists are readable but only an owner can change them.',
+  'security.listsRestricted':
+    'Signed in as {role}: the authority lists are visible to admin and above only — the list itself is a directory of which QQ numbers hold power.',
   'security.restarting': 'Restarting the service, about 5 seconds…',
   'security.restartDone': 'Applied.',
   'security.restartFailed': 'It did not come back within 60s. Run the command above manually.',

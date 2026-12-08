@@ -27,6 +27,7 @@ import argparse
 import asyncio
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -73,6 +74,48 @@ def say(step: str, message: str) -> None:
 def die(message: str) -> NoReturn:
     print(f"\n  FAILED: {message}", file=sys.stderr)
     raise SystemExit(1)
+
+
+#: What a systemd unit / Windows task name may contain. Deliberately narrow: the name
+#: is interpolated into ``/etc/systemd/system/<name>.service`` and passed to
+#: ``schtasks``, so ``../`` or a path separator would let a typo (or a wrapper script
+#: forwarding an untrusted argument) write outside the unit directory.
+_UNIT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.@-]{0,63}$")
+
+
+def validate_unit_name(unit: str) -> str:
+    """Reject names that cannot safely become a unit-file path (audit S-DEP-24).
+
+    ``--unit`` used to be interpolated as-is. A name with ``/`` or ``..`` writes (or
+    overwrites) a file outside ``/etc/systemd/system``; systemd's own escaping rules
+    are broader than this installer needs, so the installer accepts less rather than
+    forwarding something it cannot reason about.
+    """
+    name = str(unit or "")
+    if not _UNIT_RE.match(name) or ".." in name:
+        die(
+            f"invalid --unit {unit!r}: use letters, digits and . _ @ - only "
+            "(no path separators, no '..')"
+        )
+    return name
+
+
+def warn_host(host: str) -> None:
+    """Say out loud when the panel will listen beyond this machine (audit S-DEP-24).
+
+    The default is loopback. A non-loopback bind is a legitimate deployment (a LAN
+    panel, a container), but it turns "who can reach a login form" into a network
+    question, and the install summary used to show the address with no comment at
+    all. A warning is not a gate: the operator asked for it, and refusing would
+    break every documented LAN setup.
+    """
+    if (host or "").strip() in {"127.0.0.1", "localhost", "::1", ""}:
+        return
+    print(
+        f"  warning: --host {host} binds the panel beyond this machine. \
+Put it behind TLS/a reverse proxy and keep the bootstrap token private.",
+        file=sys.stderr,
+    )
 
 
 def run(
@@ -563,6 +606,9 @@ def main(argv: list[str] | None = None) -> int:
         help="optional extras to install, e.g. --extra voice (repeatable)",
     )
     args = parser.parse_args(argv)
+
+    args.unit = validate_unit_name(args.unit)
+    warn_host(args.host)
 
     if sys.version_info < MIN_PYTHON:
         die(

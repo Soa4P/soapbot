@@ -36,9 +36,11 @@ from typing import Any
 import httpx
 
 from soapbot.core.jsonguard import JsonTooDeepError, check_depth
+from soapbot.net.client import ResponseTooLargeError, read_capped
 from soapbot.plugins.index_signature import (
     MARKET_KEY_ID,
     MARKET_PUBLIC_KEY_B64,
+    MAX_SIGNATURE_BYTES,
     SIGNATURE_FILENAME,
     SignatureVerdict,
     verify_documents,
@@ -323,6 +325,30 @@ class IndexClient:
         ) as client:
             yield client
 
+    async def _get_capped(
+        self, client: httpx.AsyncClient, url: str, *, limit: int | None = None
+    ) -> tuple[int, bytes | None]:
+        """One GET with the body cap enforced *while reading* (audit S-SUP-11).
+
+        ``client.get`` buffers the whole body before anyone can compare its length to
+        ``MAX_INDEX_BYTES``; against a hostile or broken host the cap therefore bounded
+        nothing — the process had already allocated the response. ``read_capped`` walks
+        decoded chunks and refuses to grow past the limit.
+
+        Returns ``(status, body)``. A body refused for size comes back as ``None`` with
+        status 200, so each caller keeps its own user-facing wording (the index is a
+        hard failure; the archived list is a warning). Non-200 responses are not read.
+        """
+        cap = MAX_INDEX_BYTES if limit is None else limit
+        headers = {"accept": "application/json", "user-agent": "soapbot-plugin-index"}
+        async with client.stream("GET", url, headers=headers) as response:
+            if response.status_code != 200:
+                return response.status_code, b""
+            try:
+                return response.status_code, await read_capped(response, limit=cap)
+            except ResponseTooLargeError:
+                return response.status_code, None
+
     @property
     def local_blocked(self) -> dict[str, str]:
         """Local blocks, read once per process.
@@ -391,10 +417,7 @@ class IndexClient:
         blocked = dict(self.local_blocked)
         try:
             async with self._client() as client:
-                response = await client.get(
-                    self.url,
-                    headers={"accept": "application/json", "user-agent": "soapbot-plugin-index"},
-                )
+                status, body = await self._get_capped(client, self.url)
         except httpx.TimeoutException:
             logger.warning("plugin index timed out after %.1fs", self.timeout)
             return IndexSnapshot(available=False, blocked=blocked, source=self.url, error="索引请求超时")
@@ -404,18 +427,17 @@ class IndexClient:
                 available=False, blocked=blocked, source=self.url, error="索引不可达"
             )
 
-        if response.status_code != 200:
-            logger.warning("plugin index returned %d", response.status_code)
+        if status != 200:
+            logger.warning("plugin index returned %d", status)
             return IndexSnapshot(
                 available=False,
                 blocked=blocked,
                 source=self.url,
-                error=f"索引返回 {response.status_code}",
+                error=f"索引返回 {status}",
             )
 
-        body = response.content
-        if len(body) > MAX_INDEX_BYTES:
-            logger.warning("plugin index too large: %d bytes", len(body))
+        if body is None:
+            logger.warning("plugin index too large (cap %d bytes)", MAX_INDEX_BYTES)
             return IndexSnapshot(
                 available=False, blocked=blocked, source=self.url, error="索引体积超出上限"
             )
@@ -508,20 +530,21 @@ class IndexClient:
         """
         try:
             async with self._client() as client:
-                response = await client.get(
-                    self._signature_url(),
-                    headers={"accept": "application/json", "user-agent": "soapbot-plugin-index"},
+                status, body = await self._get_capped(
+                    client, self._signature_url(), limit=MAX_SIGNATURE_BYTES
                 )
         except httpx.TimeoutException:
             return SignatureVerdict(ok=False, reason="签名文件请求超时")
         except httpx.HTTPError:
             return SignatureVerdict(ok=False, reason="签名文件不可达")
-        if response.status_code == 404:
+        if status == 404:
             return SignatureVerdict(ok=False, reason="索引没有签名文件")
-        if response.status_code != 200:
-            return SignatureVerdict(ok=False, reason=f"签名文件返回 {response.status_code}")
+        if status != 200:
+            return SignatureVerdict(ok=False, reason=f"签名文件返回 {status}")
+        if body is None:
+            return SignatureVerdict(ok=False, reason="签名文件体积超出上限")
         verdict = verify_documents(
-            response.content,
+            body,
             documents,
             public_key_b64=self._public_key_b64,
             key_id=self._key_id,
@@ -553,17 +576,14 @@ class IndexClient:
         url = index_archived_url(self.url)
         try:
             async with self._client() as client:
-                response = await client.get(
-                    url, headers={"accept": "application/json", "user-agent": "soapbot-plugin-index"}
-                )
+                status, body = await self._get_capped(client, url)
         except httpx.HTTPError:
             return {}, "", None
-        if response.status_code == 404:
+        if status == 404:
             return {}, "", None
-        if response.status_code != 200:
-            return {}, f"撤回清单返回 {response.status_code}，已忽略", None
-        body = response.content
-        if len(body) > MAX_INDEX_BYTES:
+        if status != 200:
+            return {}, f"撤回清单返回 {status}，已忽略", None
+        if body is None:
             return {}, "撤回清单体积超出上限，已忽略", None
         try:
             check_depth(body, limit=MAX_INDEX_DEPTH)
@@ -586,15 +606,12 @@ class IndexClient:
         url = self._versions_url()
         try:
             async with self._client() as client:
-                response = await client.get(
-                    url, headers={"accept": "application/json", "user-agent": "soapbot-plugin-index"}
-                )
+                status, body = await self._get_capped(client, url)
         except httpx.HTTPError:
             return {}, "版本元数据不可达，一键安装暂不可用", None
-        if response.status_code != 200:
-            return {}, f"版本元数据返回 {response.status_code}，一键安装暂不可用", None
-        body = response.content
-        if len(body) > MAX_INDEX_BYTES:
+        if status != 200:
+            return {}, f"版本元数据返回 {status}，一键安装暂不可用", None
+        if body is None:
             return {}, "版本元数据体积超出上限，一键安装暂不可用", None
         try:
             check_depth(body, limit=MAX_INDEX_DEPTH)

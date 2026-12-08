@@ -34,6 +34,16 @@ from soapbot.voice.stt import render_prompt
 
 logger = logging.getLogger(__name__)
 
+MAX_TOOL_CALLS_PER_TURN = 8
+"""Executed tool calls per assistant turn (audit S-AIM-11).
+
+Nothing bounded this before: a model (or a relay) could return hundreds of calls, each
+running a handler with its own timeout and each appending a 1200-character note to the
+system prompt. Eight covers every real multi-tool turn and keeps one reply from turning
+into an unbounded spend and an oversized prompt. The excess is reported to the model so
+it can narrow the request instead of silently believing its calls ran.
+"""
+
 
 class PersonaStage(Stage):
     """Resolve which persona card applies, and record it on the context."""
@@ -459,7 +469,13 @@ class ModelStage(Stage):
         """
         lines: list[str] = []
         executed: list[str] = []
+        budget = MAX_TOOL_CALLS_PER_TURN
+        refused = 0
         for call in calls:
+            if budget <= 0:
+                refused += 1
+                continue
+            budget -= 1
             fn = call.get("function") if isinstance(call, dict) else None
             name = str((fn or {}).get("name") or "").strip()
             raw_args = (fn or {}).get("arguments")
@@ -505,6 +521,12 @@ class ModelStage(Stage):
             lines.append(f"工具 {name} 返回：{str(output)[:1200]}")
 
         ctx.extras["tools_used"] = executed
+        if refused:
+            # Say it in the note: a model told nothing assumes the rest ran, and may
+            # report results it never received.
+            lines.append(
+                f"单轮工具调用超过 {MAX_TOOL_CALLS_PER_TURN} 次上限，其余 {refused} 个未执行。"
+            )
         return "\n".join(lines)
 
 
