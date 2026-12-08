@@ -191,6 +191,15 @@
 
 做成可拖拽保存会让人以为这是一张流程图，而实际改一行就能让零宽字符绕过注入检测。
 
+## 6.3 协议端契约（soapbot.protocol v1）
+
+第三方个人号协议端（go-cqhttp、SnowLuma、NapCat）都已停更或被上游清空，所以接入
+层不再把某一家写死：`docs/protocol-contract.md` 定义了一个版本化、可自测的
+WebSocket 契约，`adapters/protocol_v1.py` 是客户端实现，`protocol/reference_end.py`
+是完整的内存参考端。谁提供能登录个人号的协议端由部署者自己决定；我们只保证契约与
+一致性套件。**仍然不做协议逆向**（见 §6 上表）——契约解决的是「换协议端不改代码」，
+不是「自己实现 QQ 登录」。
+
 ## 7. 阅读顺序建议
 
 1. `core/message.py` → 数据长什么样
@@ -214,7 +223,8 @@
 soapbot/
 ├── src/soapbot/
 │   ├── core/           # 编排层：消息模型、适配器契约、流水线、运行时、调度器
-│   ├── adapters/       # 接入层：OneBot v11、QQ 官方、mock（测试用协议端）
+│   ├── adapters/       # 接入层：OneBot v11、QQ 官方、soapbot.protocol v1、mock（测试用协议端）
+│   ├── protocol/       # 协议契约与工具：v1 模型/参考端/一致性套件；NapCat 容器管理（历史）
 │   ├── providers/      # 模型层：能力槽、OpenAI 兼容实现、故障转移路由
 │   ├── ai/             # 智能层：人格卡、上下文压缩、视觉、引擎、AI Stage
 │   ├── memory/         # 数据层：消息归档、三层记忆、知识库、检索、命令 Stage
@@ -233,7 +243,7 @@ soapbot/
 ├── deploy/             # install.sh（一键部署）、Dockerfile 与 docker-compose
 ├── docs/               # 设计记录、安全模型、交付评估
 ├── scripts/            # check_deps.py 等仓库工具
-└── tests/              # pytest（2823 项通过 / 22 项跳过）
+└── tests/              # pytest（2865 项通过 / 22 项跳过）
 ```
 
 ### 各模块的功能定位与实现要点

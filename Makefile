@@ -148,7 +148,7 @@ progress:
 # Contrast rides along with `check` because it is the one accessibility rule that can
 # be verified mechanically. Auditing focus order or ARIA still needs a human; a
 # palette regression does not, and a palette regression is what actually happens.
-check: lint version check-deps console-encoding deploy-check contrast a11y gaps doclinks orphan-docs ipc-audit boundary-audit desktop-check mypy-baseline test
+check: lint version check-deps console-encoding deploy-check contrast a11y gaps doclinks orphan-docs ipc-audit boundary-audit desktop-check protocol-check mypy-baseline test
 
 # `npm ci` when a lockfile exists so CI and a fresh clone resolve identically.
 webui:
@@ -171,6 +171,11 @@ doctor:
 # dependency set nobody tested.
 check-deps:
 	$(BIN)/python scripts/check_deps.py
+
+# The protocol contract is only real if the reference end still implements it. The
+# suite binds an ephemeral loopback port and makes no external connection.
+protocol-check:
+	$(BIN)/python scripts/check_protocol_conformance.py
 
 # A script that prints Chinese without forcing UTF-8 dies on the Windows runner and
 # nowhere else. That has cost two red builds; the rule is mechanical, so it is a gate.

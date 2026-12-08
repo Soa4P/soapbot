@@ -20,7 +20,7 @@ def register(name: str, factory: Callable[..., Adapter]) -> None:
 
 
 def available() -> list[str]:
-    return ["onebot11", "qq_official"]
+    return ["onebot11", "qq_official", "soapbot_protocol"]
 
 
 def create(kind: str, **kwargs: Any) -> Adapter:
@@ -32,6 +32,10 @@ def create(kind: str, **kwargs: Any) -> Adapter:
         from soapbot.adapters.qq_official import QQOfficialAdapter
 
         return QQOfficialAdapter(**kwargs)
+    if kind == "soapbot_protocol":
+        from soapbot.adapters.protocol_v1 import ProtocolV1Adapter
+
+        return ProtocolV1Adapter(**kwargs)
     if kind in _FACTORIES:
         return _FACTORIES[kind](**kwargs)
     raise ValueError(f"unknown adapter: {kind}")

@@ -1,7 +1,7 @@
 {
   "title": "soapbot 完整化路线",
   "subtitle": "从「单链路可跑」到「可交付 + 对标 AstrBot」",
-  "updated_at": "2026-12-08T13:22:40+08:00",
+  "updated_at": "2026-12-09T01:05:05+08:00",
   "current": null,
   "phases": [
     {
@@ -4166,10 +4166,49 @@
           "status": "done"
         }
       ]
+    },
+    {
+      "id": "a26",
+      "index": "A26",
+      "name": "协议端契约 soapbot.protocol v1（可替换协议端 + 一致性套件）",
+      "status": "done",
+      "goal": "第三方个人号协议端生态已崩塌（go-cqhttp 归档 / SnowLuma 消失 / NapCat 上游清空 / 社区镜像不可验证）。把接入边界从某一家实现挪到一份可版本化、可独立验证的契约上：换协议端不改 soapbot 代码，协议端由部署者自备，信任条件写进协议。",
+      "tasks": [
+        {
+          "id": "a26-t1",
+          "name": "契约规范与严格模型（帧/握手/事件/动作/段/上限）",
+          "status": "done",
+          "note": "docs/protocol-contract.md + src/soapbot/protocol/contract.py：WebSocket 文本帧、固定 /v1、强制 Bearer、封闭能力名/错误码/段格式、1 MiB 帧与深度 12、路径与 URL 凭据拒绝。tests/test_protocol_contract.py 24 项。"
+        },
+        {
+          "id": "a26-t2",
+          "name": "适配器 soapbot_protocol（forward WS / 鉴权 / 重连 / 去重）",
+          "status": "done",
+          "note": "src/soapbot/adapters/protocol_v1.py：令牌必填、仅回环、非回环需 allow_remote+wss、握手成功后才置 transport_authenticated、90 秒静默判死、退避重连、message_id 去重与 seq 单调。tests/test_protocol_adapter.py 11 项。"
+        },
+        {
+          "id": "a26-t3",
+          "name": "完整内存参考协议端（无登录、不出网）",
+          "status": "done",
+          "note": "src/soapbot/protocol/reference_end.py：握手/能力/动作/事件注入/心跳，单客户端、常量时间 token、路径校验；可作自研协议端骨架。"
+        },
+        {
+          "id": "a26-t4",
+          "name": "一致性套件 + CI/Makefile 接线",
+          "status": "done",
+          "note": "src/soapbot/protocol/conformance.py + scripts/check_protocol_conformance.py：错误令牌/路径/版本/未知动作/超长帧逐项检查；send/event 默认 skip 避免副作用。CI backend job 与 make check 均新增 protocol-check。tests/test_protocol_conformance.py 6 项（含四个坏端反例）。"
+        },
+        {
+          "id": "a26-t5",
+          "name": "文档挂链与门禁",
+          "status": "done",
+          "note": "docs/architecture.md §6.3 挂链；config/adapters.yaml 示例 D；CHANGELOG；verification-matrix 行；check_test_gaps/文档计数/孤立文档门禁通过。"
+        }
+      ]
     }
   ],
   "verification": {
-    "pytest": "2823 passed, 22 skipped",
+    "pytest": "2865 passed, 22 skipped",
     "ruff": "All checks passed",
     "contrast": "PASS（14 组色对）",
     "deploy_check": "静态 0 阻断 / 1 告警 / 16 通过（共 17 条 finding）；真机容器部署 2026-10-30 实测通过（deploy-layer.md §8.1）",

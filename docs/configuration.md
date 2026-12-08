@@ -177,6 +177,9 @@ OneBot 11 网关（阶段二）用四个变量：
 > 路线上不使用。官方机器人的 AppID/AppSecret 写在 `config/adapters.yaml` 的
 > `kind: qq_official` 条目里，AppSecret 建议引用环境变量（例如 `env:QQ_BOT_SECRET`），
 > 不要把明文写进 YAML。
+>
+> 自备协议端用 `kind: soapbot_protocol`：`ws_url` 默认必须指向回环、`access_token`
+> 必填；契约与一致性套件见 [protocol-contract.md](./protocol-contract.md)。
 
 > 列表型变量支持三种写法：`123,456`、`123;456`、`["123","456"]`。
 > 早期版本只接受 JSON，用逗号会以一条不说明正确语法的 `SettingsError` 启动失败。
