@@ -8,6 +8,7 @@ before anyone checked whether it could ever be approved.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -90,6 +91,22 @@ def test_parse_page_extracts_title_price_and_image_without_running_scripts() -> 
     assert page.images == ("https://shop.example.com/cup.png",)
     assert "999999" not in page.text
     assert page.static_only is True
+    # 审计 S-MSG-12：价格是页面声明值，来源与证据随快照一起走，审批页才能说
+    # 「站点声明」而不是把数字当成事实。
+    assert page.price_source == "text"
+    assert "25.50" in page.price_evidence
+
+
+def test_a_meta_price_records_its_tag_as_the_source() -> None:
+    html = (
+        b"<html><head>"
+        b'<meta property="product:price:amount" content="19.90">'
+        b"</head><body><p>Price &#165;25.50</p></body></html>"
+    )
+    page = parse_page(URL, html, status=200)
+    assert page.price_minor == 1990
+    assert page.price_source == "meta:product:price:amount"
+    assert "19.90" in page.price_evidence
 
 
 def test_parse_page_bounds_the_text() -> None:
@@ -103,6 +120,7 @@ def test_snapshot_to_dict_is_a_whitelist() -> None:
     assert set(page.to_dict()) == {
         "url", "host", "status", "title", "description", "text",
         "price_minor", "currency", "images", "bytes_read", "static_only",
+        "price_source", "price_evidence",
     }
 
 
@@ -298,6 +316,45 @@ async def test_a_proposal_creates_one_request_and_one_event(store) -> None:
     assert seen[0].kind == REQUESTED
     assert seen[0].amount_minor == 2550
     assert "shop.example.com" in seen[0].purpose
+
+
+async def test_the_purpose_says_when_the_price_is_the_pages_claim(store) -> None:
+    """审计 S-MSG-12：页面声明价必须在审批人读到的文本里标成未验证。"""
+    seen: list[ApprovalEvent] = []
+
+    async def capture(event):
+        seen.append(event)
+
+    APPROVAL_BUS.subscribe(capture)
+    page = _page()
+    # frozen+slots: build the variant instead of mutating the fixture.
+    page = replace(
+        page, price_source="meta:product:price:amount", price_evidence="product:price:amount=0.01"
+    )
+
+    await propose_purchase(store, page, session_key=SCOPE, requester_id="plugin:p")
+
+    assert "站点声明价（未验证）" in seen[0].purpose
+    assert "product:price:amount=0.01" in seen[0].purpose
+
+
+async def test_an_operator_override_is_labelled_as_confirmed(store) -> None:
+    seen: list[ApprovalEvent] = []
+
+    async def capture(event):
+        seen.append(event)
+
+    APPROVAL_BUS.subscribe(capture)
+
+    await propose_purchase(
+        store,
+        _page(),
+        session_key=SCOPE,
+        requester_id="plugin:p",
+        amount_override_minor=4800,
+    )
+
+    assert "操作者确认价" in seen[0].purpose
 
 
 async def test_no_price_means_no_request_and_no_event(store) -> None:
