@@ -156,6 +156,23 @@ describe('ChatView paging and talk', () => {
     wrapper.unmount()
   })
 
+  it('keys drafts by account, not by session alone', async () => {
+    // 审计 S-FE-06：同一浏览器配置下两个账号会互相读到未发送的草稿；键里加账号 id
+    // 之后，草稿属于账号而不是机器。
+    localStorage.clear()
+    const wrapper = await mountView()
+    await wrapper.find('textarea').setValue('half-typed')
+    const rows = wrapper.findAll('.sessions__row')
+    // Switching sessions is what flushes the current draft.
+    await rows[1]!.trigger('click')
+    await flushPromises()
+
+    const keys = Object.keys(localStorage).filter((k) => k.startsWith('soapbot.draft.'))
+    expect(keys).toEqual(['soapbot.draft.3.web:private:account-3'])
+    expect(localStorage.getItem('soapbot.draft.3.web:private:account-3')).toBe('half-typed')
+    wrapper.unmount()
+  })
+
   it('keeps the note composer for sessions that are not the talk session', async () => {
     chatApi.sessions.mockResolvedValueOnce({
       sessions: [{ session_key: 'qq:group:1', message_count: 5, last_at: 0 }],

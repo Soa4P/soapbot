@@ -10,6 +10,20 @@
 
 ## [Unreleased]
 
+### 审计 Low 第十一批：release APK 没有网络权限，存档草稿按会话而不是账号隔离
+
+原来错在哪：Flutter 模板把 `INTERNET` 权限只放在 `src/debug` 与 `src/profile`——开发
+时热重载能连，**release 包没有任何网络权限**，所有请求以 socket 错误失败（S-FE-08）。
+同一份清单也没有网络安全策略，Android 9+ 默认禁止明文 HTTP，而自建面板在局域网上
+通常就是 `http://`。存档页的草稿键是 `soapbot.draft.<session>`，同一个浏览器配置下
+两个账号互相读得到未发送的文字（S-FE-06）。
+
+现在：主清单声明 `INTERNET` 并指向 `res/xml/network_security_config.xml`；策略文件把
+「允许明文」写成显式取舍（自建 LAN 面板没有证书可配；信任锚仍只认系统集，不静默加
+私有 CA）。草稿键改为 `soapbot.draft.<account-id>.<session>`，登出仍清掉全部
+`soapbot.draft.*`（共享配置下这是正确行为）。新增 `test_mobile_manifest.py` 三项
+（含拒绝 DTD/实体扩展的读取封装）与 ChatView 一条「草稿键含账号 id」用例。
+
 ### 审计 Low 第十批：配置写入的审批哈希变成强制，隔离开放面两处签名 bug
 
 原来错在哪：provider / adapter 的 apply 把 `approved_hash` 当可选——传了就比对，没传

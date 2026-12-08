@@ -1,8 +1,14 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- The app is a client for an operator-run panel; without this a *release*
+         build has no network at all (audit S-FE-08). Flutter's template declares the
+         permission only in the debug/profile manifests, so debug worked and release
+         did not. -->
+    <uses-permission android:name="android.permission.INTERNET"/>
     <application
         android:label="Soapbot 存档"
         android:name="${applicationName}"
-        android:icon="@mipmap/ic_launcher">
+        android:icon="@mipmap/ic_launcher"
+        android:networkSecurityConfig="@xml/network_security_config">
         <activity
             android:name=".MainActivity"
             android:exported="true"

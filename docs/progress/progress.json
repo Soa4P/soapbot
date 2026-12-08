@@ -1,7 +1,7 @@
 {
   "title": "soapbot 完整化路线",
   "subtitle": "从「单链路可跑」到「可交付 + 对标 AstrBot」",
-  "updated_at": "2026-12-08T12:53:51+08:00",
+  "updated_at": "2026-12-08T12:57:22+08:00",
   "current": null,
   "phases": [
     {
@@ -4020,6 +4020,12 @@
           "name": "Low 第十批：配置写入审批哈希强制（S-AUTH-05）+ 隔离开放面签名 bug（S-PLUG-12 部分：bilibili.subtitle / ctx.tool min_role）",
           "status": "done",
           "note": "S-AUTH-05：providers/adapters apply 的 approved_hash 原为可选，不传即跳过比对——「读→预览→写」只是面板习惯。现在结果非空时缺失即 409 + 入审计（空 patch 仍 written:false 不打扰）。S-PLUG-12：_bilibili_subtitle 原本只有 (self, args)，而 surface 表统一 (args, caller) 三参调用，隔离模式每次 TypeError；子进程 ctx.tool 不接受 min_role，用该公开参数的插件 setup 即失败——两处均已修，min_role 随 ready 帧转发、宿主继续 fail-closed 解析。余下 http.request 接线（需先改子端 kwargs 结构化）与 property-vs-方法统一仍归 a24-t18。测试：providers/adapters 缺审批哈希各一条、subtitle 经 router 真派发一条、子进程 tool 门面形状一条；74 passed"
+        },
+        {
+          "id": "a24-t21",
+          "name": "Low 第十一批：release APK 缺 INTERNET 权限与网络安全策略（S-FE-08）+ 存档草稿按键按账号隔离（S-FE-06）",
+          "status": "done",
+          "note": "S-FE-08：Flutter 模板只在 debug/profile 声明 INTERNET，release 包没有任何网络权限——开发能连、发版全挂。主清单补权限并指向 res/xml/network_security_config.xml；策略把「允许明文」写成显式取舍（自建 LAN 面板无证书可配），信任锚仍只认系统集。S-FE-06：草稿键从 soapbot.draft.<session> 改为 soapbot.draft.<account-id>.<session>，登出仍清全部前缀键。测试：test_mobile_manifest.py 3 项（读取封装拒绝 DTD/实体扩展）、ChatView 草稿键用例；webui 63 项 + typecheck/lint/build 全绿，dist 已重建"
         }
       ],
       "goal": "把外部审计的结论变成可追溯的修复与登记，而不是一份报告"

@@ -37,9 +37,21 @@ let sessionsTimer: ReturnType<typeof setInterval> | null = null
 
 const DRAFT_PREFIX = 'soapbot.draft.'
 
+/**
+ * Account-scoped draft key (audit S-FE-06).
+ *
+ * Drafts used to be keyed by session alone, so two accounts sharing a browser
+ * profile read each other's unsent text, and a key outlived the account it belonged
+ * to. The account id is now part of the key; sign-out still clears every
+ * `soapbot.draft.*` entry because the browser profile is shared.
+ */
+function draftKey(session: string): string {
+  return `${DRAFT_PREFIX}${me.value?.id ?? 'anon'}.${session}`
+}
+
 function loadDraft(session: string): string {
   try {
-    return localStorage.getItem(DRAFT_PREFIX + session) ?? ''
+    return localStorage.getItem(draftKey(session)) ?? ''
   } catch {
     // degraded: storage 被禁/满时草稿不可用，空串继续——不影响消息读取。
     return ''
@@ -48,8 +60,8 @@ function loadDraft(session: string): string {
 
 function saveDraft(session: string, text: string): void {
   try {
-    if (text) localStorage.setItem(DRAFT_PREFIX + session, text)
-    else localStorage.removeItem(DRAFT_PREFIX + session)
+    if (text) localStorage.setItem(draftKey(session), text)
+    else localStorage.removeItem(draftKey(session))
   } catch {
     // degraded: storage 满或被禁时草稿不持久化，当前输入不受影响。
   }
