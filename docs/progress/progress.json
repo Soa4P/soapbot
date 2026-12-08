@@ -1,7 +1,7 @@
 {
   "title": "soapbot 完整化路线",
   "subtitle": "从「单链路可跑」到「可交付 + 对标 AstrBot」",
-  "updated_at": "2026-12-06T23:40:00+08:00",
+  "updated_at": "2026-12-08T12:28:36+08:00",
   "current": null,
   "phases": [
     {
@@ -3990,6 +3990,12 @@
           "name": "batch14 市场增量：bilibili.view surface + bili-card 仿写（参照 analysis_bilibili 机制）",
           "status": "done",
           "note": "增量 82 条对齐 batch12b；新判例三条（备份内置上传=硬规则、隐私侵害面、欺骗面）；宿主只加一个只读 surface（白名单字段、无封面无播放地址），插件四层限流 TTL 去重失败静默；#150 教训生效——断言钉形态不钉存在"
+        },
+        {
+          "id": "a24-t16",
+          "name": "Low 第七批：授权名单写入 OWNER（S-AUTH-11）+ 名单/角色探测收紧 ADMIN（S-AIM-07）+ MCP 错误对 MEMBER 脱敏（S-AIM-08）+ 播种文件 0600（S-AIM-09）+ B 站客户端禁代理（S-MSG-08）",
+          "status": "done",
+          "note": "S-AUTH-11 不是 Low 而是真提权：/authority 原为 ADMIN 门槛，admin 可把自己写进 owners 重启成 owner；新增 Permission.MANAGE_AUTHORITY（OWNER），docs/security-model.md 的 OWNER_IDS 口径终于与代码一致。S-AIM-07：/api/access 三份 QQ 名单在 ADMIN 以下返回空 + lists_restricted，/whoami 收紧 ADMIN（两者都是角色枚举面）。S-AIM-08：MCP last_error 带子进程 stderr 尾部，对 ADMIN 以下置空并标 error_restricted（坏了可见、为什么不可见）。S-AIM-09：config_seed 播种 0600（chmod 失败只告警）。S-MSG-08：BilibiliClient trust_env=False，与其他出站路径一致。面板 canEditAuthority 改 owner、新增 canReadAuthority（admin+）。新增 4 条测试（MCP 脱敏 / 播种权限 / B 站 trust_env / access 名单限制），whoami 与 authority 用例改为断言拒绝路径。本地验：ruff 全绿、mypy 69<80 基线、全量 pytest 见本轮结果"
         }
       ],
       "goal": "把外部审计的结论变成可追溯的修复与登记，而不是一份报告"

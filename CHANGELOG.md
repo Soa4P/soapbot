@@ -10,6 +10,28 @@
 
 ## [Unreleased]
 
+### 审计 Low 第七批：授权名单写入门槛升到 OWNER（admin 自升 owner 的通道封死）
+
+原来错在哪：`POST /api/security/authority` 的门槛是 ADMIN。这不是「改配置顺带改访问
+控制」，而是访问控制本身——一个 admin 可以把自己的 QQ 号写进 `owners`，重启后就是
+owner。`docs/security-model.md` 一直写着 OWNER_IDS 是「唯一可改访问控制」的角色，
+代码与文档分叉（审计 S-AUTH-11）。同一块页面上的两条读面也过宽：`GET /api/access`
+把 owner/admin/member 的 QQ 号名单发给任何已登录成员，`/api/security/whoami` 让任何
+成员拿任意号码做角色探测（S-AIM-07）——名单就是「谁能掌权」的目录，两者是定向社工
+前的枚举步骤。`/api/settings` 里的 MCP `last_error` 带着子进程 stderr 尾部，握手失败
+的服务端可能把环境里的密钥打印出来，同一份状态发给了 MEMBER（S-AIM-08）。另外
+`config_seed` 用 `copyfile` 播种 `mcp.yaml`，默认 0644（S-AIM-09）；BilibiliClient 的
+httpx 客户端没关 `trust_env`，代理环境变量会让它成为 B 站元数据的中间人（S-MSG-08）。
+
+现在：新增 `Permission.MANAGE_AUTHORITY`（OWNER），`/authority` 写入按其执行，拒绝
+入审计；`/whoami` 收紧到 ADMIN；`/api/access` 的权限地板仍对所有已登录者可见，但三份
+名单在 ADMIN 以下返回空并带 `lists_restricted`，面板据此显示「需要 admin」而不是
+「未配置」；`/api/settings` 的 MCP 错误文本对 ADMIN 以下置空并标 `error_restricted`
+（「坏了」这件事仍然可见，「为什么」不再外泄）；播种文件一律 0600（chmod 失败只
+告警，不为一个低危项换停机）；B 站客户端与其他出站路径统一 `trust_env=False`。
+面板的 `canEditAuthority` 同步改为 owner，新增 `canReadAuthority`（admin+）。
+`docs/security-model.md` 的审计查询清单标明各端点地板。
+
 ### 移除 Dependabot：依赖升级回归人工（钉版本 + pip-audit 门禁不变）
 
 原来错在哪：四个 ecosystem × 每周 × 每项上限 5 的配置，每周最多产生 20 条

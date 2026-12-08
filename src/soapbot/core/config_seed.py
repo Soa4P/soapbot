@@ -15,6 +15,7 @@ Copied, not linked, and only when missing. Two failure modes this avoids:
 from __future__ import annotations
 
 import logging
+import os
 import shutil
 from pathlib import Path
 
@@ -42,6 +43,15 @@ def seed_config_dir(target: Path, template: Path) -> list[str]:
         if not source.is_file() or destination.exists():
             continue
         shutil.copyfile(source, destination)
+        # 0600, not "whatever the umask says" (audit S-AIM-09): ``mcp.yaml`` can carry
+        # env secrets for a child process, and a default 0644 makes them readable by
+        # every local account on a host whose data directory is not itself 0700.
+        # Failure to tighten is a warning rather than a failed start: refusing to boot
+        # over a chmod would trade a low finding for an outage.
+        try:
+            os.chmod(destination, 0o600)
+        except OSError:
+            logger.warning("could not tighten permissions on seeded %s", destination)
         copied.append(name)
 
     if copied:

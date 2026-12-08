@@ -131,19 +131,25 @@ describe('auth store role gate', () => {
   })
 
   it.each([
-    ['owner', true],
-    ['admin', true],
-    ['member', false],
-    ['anonymous', false],
-  ])('treats %s as editable=%s', async (role, editable) => {
-    const store = useAuthStore()
-    mocked.authStatus.mockResolvedValue(status({ role }))
+    // canEditAuthority is OWNER (S-AUTH-11); reading the lists and managing memory
+    // stay ADMIN+. The two were one flag until an admin could grant itself owner.
+    ['owner', true, true, true],
+    ['admin', true, false, true],
+    ['member', false, false, false],
+    ['anonymous', false, false, false],
+  ])(
+    'treats %s as read=%s edit=%s memory=%s',
+    async (role, canRead, canEdit, canMemory) => {
+      const store = useAuthStore()
+      mocked.authStatus.mockResolvedValue(status({ role }))
 
-    await store.refresh()
+      await store.refresh()
 
-    expect(store.canEditAuthority).toBe(editable)
-    expect(store.canManageMemory).toBe(editable)
-  })
+      expect(store.canReadAuthority).toBe(canRead)
+      expect(store.canEditAuthority).toBe(canEdit)
+      expect(store.canManageMemory).toBe(canMemory)
+    },
+  )
 
   it('defaults to anonymous before the first status call', () => {
     const store = useAuthStore()

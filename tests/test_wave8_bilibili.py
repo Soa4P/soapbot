@@ -542,3 +542,19 @@ def test_render_report_says_when_no_model_was_used() -> None:
     )
     text = commands.render_report(report)
     assert "未配置模型" in text
+
+
+def test_the_client_ignores_proxy_environment_variables(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Audit S-MSG-08: every outbound path must build its client with ``trust_env=False``.
+
+    With the default, ``HTTP_PROXY``/``HTTPS_PROXY`` in the service environment turn
+    that proxy into a man-in-the-middle for Bilibili metadata — it can answer with
+    whatever body it likes, and the plugin sandbox rules about credentialed egress
+    do not apply to it. The attribute is asserted directly because an injected
+    transport would not show the difference.
+    """
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:9")
+    client = BilibiliClient()
+    assert client._client().trust_env is False

@@ -52,10 +52,16 @@ def _post(client: TestClient, payload: dict[str, Any], role: str = "owner"):
         client.app.dependency_overrides.update(original)  # type: ignore[attr-defined]
 
 
-def test_member_is_refused_but_admin_is_allowed(client: TestClient) -> None:
-    """The write floor is ADMIN: whoever can change config can change who holds a role."""
-    refused = _post(client, {"owners": ["123"], "admins": [], "members": []}, role="member")
-    assert refused.status_code == 403
+def test_only_an_owner_may_write_the_lists(client: TestClient) -> None:
+    """The write floor is OWNER (audit S-AUTH-11).
+
+    At ADMIN an admin could POST their own number into ``owners`` and restart into
+    the owner role — editing the lists *is* the access-control decision, so it sits
+    with the role that also approves payments and MCP servers.
+    """
+    for role in ("member", "admin"):
+        refused = _post(client, {"owners": ["123"], "admins": [], "members": []}, role=role)
+        assert refused.status_code == 403, role
     deny = [
         e
         for e in get_audit_log().recent(limit=50)
@@ -63,7 +69,7 @@ def test_member_is_refused_but_admin_is_allowed(client: TestClient) -> None:
     ]
     assert deny, "a refused escalation must land in the audit trail"
 
-    allowed = _post(client, {"owners": ["123"], "admins": [], "members": []}, role="admin")
+    allowed = _post(client, {"owners": ["123"], "admins": [], "members": []}, role="owner")
     assert allowed.status_code == 200
 
 

@@ -65,7 +65,22 @@ def test_audit_never_returns_raw_secrets(client: TestClient) -> None:
 
 
 def test_whoami_resolves_an_unlisted_user_to_member(client: TestClient) -> None:
-    data = client.get("/api/security/whoami", params={"user_id": "20001"}).json()
+    # A MEMBER token is refused now (S-AIM-07): the endpoint is a role oracle, and
+    # answering "is this QQ number an owner?" is the enumeration step before
+    # targeting one. The credentialless loopback reader is owner-equivalent only
+    # while strict_loopback_auth is off; the token path is the one that must close.
+    auth_state = client.app.state.soapbot_auth_state
+    member_token, _ = auth_state.token_service.issue(role="member")
+    refused = client.get(
+        "/api/security/whoami",
+        params={"user_id": "20001"},
+        headers={"Authorization": f"Bearer {member_token}"},
+    )
+    assert refused.status_code == 403
+
+    data = client.get(
+        "/api/security/whoami", params={"user_id": "20001"}, headers=_owner_headers(client)
+    ).json()
     assert data["role"] == "member"
     assert "chat" in data["permissions"]
     # The dangerous ones must not be present for an unlisted user.

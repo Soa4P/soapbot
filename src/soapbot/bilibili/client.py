@@ -163,6 +163,11 @@ class BilibiliClient:
             self._http = httpx.AsyncClient(
                 timeout=self.timeout,
                 follow_redirects=False,
+                # Ignore proxy environment variables (audit S-MSG-08). Every other
+                # outbound path in this process builds its client with trust_env=False;
+                # this one inherited whatever the shell had set, which lets a
+                # proxy/MITM answer Bilibili requests with bodies of its choosing.
+                trust_env=False,
                 headers={"User-Agent": USER_AGENT, "Referer": "https://www.bilibili.com/"},
             )
         return self._http

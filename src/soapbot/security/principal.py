@@ -116,7 +116,21 @@ class Permission(StrEnum):
     """Upload or delete knowledge documents."""
 
     MANAGE_CONFIG = "config"
-    """Change personas, providers, adapters, access control."""
+    """Change personas, providers, adapters, access control.
+
+    "Access control" here means group scopes and the *read* side of the authority
+    lists. Who holds which role is ``MANAGE_AUTHORITY`` — one rank higher.
+    """
+
+    MANAGE_AUTHORITY = "manage_authority"
+    """Replace the owner/admin/member QQ allow-lists.
+
+    Owner-only (audit S-AUTH-11). Editing the lists is not a config change with an
+    access-control side effect; it *is* the access-control decision. At an ADMIN
+    floor an admin could POST their own number into ``owners`` and restart into the
+    owner role — the exact privilege escalation the role ladder exists to prevent.
+    Read remains open to ADMIN (page 04 renders the lists); only the write is owner.
+    """
 
     MODERATE_GROUP = "moderate_group"
     """Mute, kick or recall messages through the bot.
@@ -183,6 +197,7 @@ PERMISSION_MIN_ROLE: dict[Permission, Role] = {
     Permission.READ_KNOWLEDGE: Role.ADMIN,
     Permission.MANAGE_KNOWLEDGE: Role.ADMIN,
     Permission.MANAGE_CONFIG: Role.ADMIN,
+    Permission.MANAGE_AUTHORITY: Role.OWNER,
     Permission.MODERATE_GROUP: Role.ADMIN,
     Permission.VIEW_SCREEN: Role.ADMIN,
     Permission.APPROVE_PAYMENT: Role.OWNER,

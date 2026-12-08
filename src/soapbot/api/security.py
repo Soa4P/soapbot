@@ -159,12 +159,17 @@ async def permission_matrix(_: dict = Depends(require_api_auth)) -> dict:
 @router.get("/whoami")
 async def whoami(
     user_id: str = Query(..., description="QQ number to resolve"),
-    _: dict = Depends(require_api_auth),
+    _: dict = Depends(require_role(Role.ADMIN)),
 ) -> dict:
     """Preview how a given id would be judged.
 
     Useful when an operator is debugging "why can't this user run /kb?" — they can
     check the resolved role without needing the user to send a message.
+
+    ADMIN floor (audit S-AIM-07): the response is a role oracle. Open to every
+    signed-in member it answers "is this QQ number an owner?" for any candidate,
+    which is the enumeration step before a social-engineering attempt. Operators
+    still reach it; members no longer can.
     """
     principal: Principal = PrincipalResolver().resolve(_StubEvent(user_id))
     return {
@@ -253,9 +258,13 @@ async def write_authority(
 ) -> dict:
     """Replace the owner/admin/member lists, then say ``restart_required``.
 
-    Admin-level: anyone who can already change configuration can change who holds
-    which role. Reading stays open to every signed-in operator, because "why can I
-    not see the list" was a recurring question.
+    Owner-level (audit S-AUTH-11). It used to be ADMIN with the reasoning "whoever
+    can change configuration can change who holds a role" — but that is not a
+    symmetric edit: at an ADMIN floor an admin can write their own number into
+    ``owners`` and restart into the owner role. The write is the access-control
+    decision itself (``MANAGE_AUTHORITY``), so it sits with the role that also
+    approves payments and MCP servers. Reading is ADMIN too (audit S-AIM-07):
+    the list is a directory of which QQ numbers hold power.
 
     Guarded against the classic self-lockout: the effective owner set after the write
     must not be empty. ``first_run_owner`` is a *fallback* only — used when the list
@@ -268,7 +277,7 @@ async def write_authority(
 
     role = _role_of(auth)
     locale = request_locale(request)
-    if role.rank < Role.ADMIN.rank:
+    if role.rank < Role.OWNER.rank:
         _get_audit_log().record(
             kind="authz",
             action="authority_write",
@@ -276,7 +285,7 @@ async def write_authority(
             role=role.value,
             detail=f"from={request.client.host if request.client else '-'}",
         )
-        raise HTTPException(status_code=403, detail=t("api.role_required", locale, role="admin"))
+        raise HTTPException(status_code=403, detail=t("api.role_required", locale, role="owner"))
 
     owners = _clean_ids(payload.owners)
     admins = _clean_ids(payload.admins)

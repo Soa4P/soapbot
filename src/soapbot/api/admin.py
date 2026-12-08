@@ -1611,14 +1611,23 @@ async def recent_logs(
 
 
 @router.get("/access")
-async def access_matrix(_: dict = Depends(require_api_auth)) -> dict:
+async def access_matrix(auth: dict = Depends(require_api_auth)) -> dict:
     """Effective permission floors and the configured authority lists.
 
     The WebUI shows this next to the login screen so an operator can see why "admin"
     cannot approve spending without reading the source.
+
+    The floors are public to every signed-in operator; the *lists* are not
+    (audit S-AIM-07). ``owners``/``admins``/``members`` are a directory of which QQ
+    numbers hold power — a MEMBER token reading them is the enumeration step before
+    targeting one of those numbers. Below ADMIN the three lists come back empty and
+    ``lists_restricted`` tells the page so it can say "needs admin" instead of
+    rendering "not configured".
     """
     from soapbot.core.builder import build_authority
 
+    role = _role_of(auth)
+    lists_restricted = role.rank < Role.ADMIN.rank
     authority = build_authority()
     return {
         "permissions": [
@@ -1626,9 +1635,10 @@ async def access_matrix(_: dict = Depends(require_api_auth)) -> dict:
             for p in Permission
         ],
         "roles": [{"name": r.value, "rank": r.rank} for r in sorted(Role, key=lambda r: r.rank)],
-        "owners": sorted(authority.owners),
-        "admins": sorted(authority.admins),
-        "members": sorted(authority.members),
+        "owners": [] if lists_restricted else sorted(authority.owners),
+        "admins": [] if lists_restricted else sorted(authority.admins),
+        "members": [] if lists_restricted else sorted(authority.members),
+        "lists_restricted": lists_restricted,
         "trust_protocol_roles": bool(authority.trust_protocol_roles),
         # Rendered by the panel instead of a hard-coded command: the Windows task
         # name is not "SoapbotPanel", and a wrong hint looks like a broken save.

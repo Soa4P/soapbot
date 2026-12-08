@@ -197,3 +197,30 @@ def test_values_are_written_as_the_operator_typed_them(client: TestClient, env_f
     """Voice names contain hyphens and title case; they must survive verbatim."""
     client.post("/api/settings", json={"changes": {"voice_tts_voice": "en-US-AriaNeural"}})
     assert "SOAPBOT_VOICE_TTS_VOICE=en-US-AriaNeural" in env_file.read_text(encoding="utf-8")
+
+
+def test_mcp_failure_text_is_not_member_visible() -> None:
+    """``last_error`` ends with the child's stderr tail (audit S-AIM-08).
+
+    A server that fails to start can print whatever its environment held — including
+    a configured secret. The *fact* of failure stays visible to everyone; the text is
+    ADMIN material. The helper is tested directly because building a runtime with a
+    broken MCP child is a different test's job.
+    """
+    from soapbot.api.settings import _redact_mcp_errors_for_reader
+
+    status = {
+        "servers": [{"name": "demo", "error": "boom: token=sk-secret", "tools": 0}],
+        "tools": 0,
+    }
+
+    member = _redact_mcp_errors_for_reader(status, {"role": "member"})
+    assert member["servers"][0]["error"] == ""
+    assert member["servers"][0]["error_restricted"] is True
+    assert member["servers"][0]["name"] == "demo", "identity and counts stay readable"
+
+    admin = _redact_mcp_errors_for_reader(status, {"role": "admin"})
+    assert admin["servers"][0]["error"] == "boom: token=sk-secret"
+
+    # The caller's dict is not mutated: the manager may hand out its own state.
+    assert status["servers"][0]["error"] == "boom: token=sk-secret"
