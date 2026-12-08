@@ -164,7 +164,9 @@ Windows 也可以双击 `start-panel.bat`：建 venv、装依赖、健康检查�
   [docs/qq-official-setup.md](docs/qq-official-setup.md) 配置。从零到收到第一条回复的
   15 分钟快速通道见 [docs/deploy-qq-quickstart.md](docs/deploy-qq-quickstart.md)。
   官方机器人审核、B 站数据合规、支付边界见 [SECURITY.md](SECURITY.md) 与
-  [docs/provenance.md](docs/provenance.md)。
+  [docs/provenance.md](docs/provenance.md)。自备个人号协议端可走
+  `kind: soapbot_protocol`——契约、参考端与一致性套件见
+  [docs/protocol-contract.md](docs/protocol-contract.md)。
 - `browse` 能力面只读取操作者点名域名的公开页面：遵守 robots.txt 与站点服务条款，
   使用可识别 UA，不绕登录、验证码或反爬，不带 Cookie / 登录态，不跟重定向，不执行
   JS，不提交表单、不点击购买。AI 只能提出消费申请，实际购买始终由人在官方渠道完成；

@@ -175,6 +175,12 @@ jobs:
         # one-off `pytest path::test` invocation.
         run: python -m pytest -q
 
+      - name: Protocol conformance
+        # The contract is only real if the reference end still implements it. Also
+        # runs on Windows on purpose: the adapter and the end are asyncio/websockets
+        # code, and the Windows event loop has produced different transport bugs.
+        run: python scripts/check_protocol_conformance.py
+
       - name: Hang dump
         # The conftest watchdog hard-exits the run when a single test exceeds its
         # deadline, and writes the stack to a file rather than stderr — pytest owns

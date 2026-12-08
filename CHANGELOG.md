@@ -10,6 +10,27 @@
 
 ## [Unreleased]
 
+### 新增: soapbot.protocol v1——可替换的协议端契约与一致性套件
+
+原来错在哪：QQ 接入被写死在第三方协议端上（go-cqhttp 归档、SnowLuma 消失、NapCat
+上游被清空、社区镜像无法验证），每一次上游变化都要改适配器，而"能不能信任某个协议端"
+只能靠读它的源码——项目自己没有一条可以独立验证的边界。
+
+现在：新增 `docs/protocol-contract.md` 定义版本化契约（WebSocket 文本帧、固定 `/v1`、
+强制 Bearer 令牌、握手版本校验、封闭的能力名/错误码/段格式），`protocol/contract.py`
+是严格的模型与解析层，`adapters/protocol_v1.py` 是客户端适配器（kind
+`soapbot_protocol`：仅回环、令牌必填、非回环必须显式 `allow_remote` 且 `wss://`、
+重连退避、按 `message_id` 去重、序列单调、90 秒静默判死），
+`protocol/reference_end.py` 是完整的内存参考端（不登录任何账号、不出网），
+`protocol/conformance.py` + `scripts/check_protocol_conformance.py` 是操作员与 CI
+共用的一致性套件（错误令牌/路径/版本/未知动作/超长帧逐项检查；发送与事件投递默认
+skip，避免对真实端产生副作用）。CI 的 backend job 与 `make check` 都加了这一步。
+新增 `tests/test_protocol_contract.py`（25 项）、`test_protocol_adapter.py`（11 项）、
+`test_protocol_conformance.py`（6 项，含四个故意坏掉的端，证明套件不是永远绿）。
+
+**非目标**：不做 QQ 协议逆向、不捆绑任何第三方协议端；个人号登录由部署者自备协议端，
+官方机器人仍走既有 OpenAPI 适配器。
+
 ### 审计 Low 第十三批：购买建议的价格标出来源（S-MSG-12）
 
 原来错在哪：`browse.propose` 的价格优先取页面 meta `product:price:amount`，否则取可见

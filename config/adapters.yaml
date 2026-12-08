@@ -42,3 +42,12 @@ adapters: []
 #     account_id: "appid"
 #     app_id: "102000000"
 #     app_secret: env:QQ_BOT_SECRET
+#
+# 示例 D：soapbot protocol v1（自研/自备协议端；契约见 docs/protocol-contract.md）
+# 只连回环、access_token 必填；协议端跑在别处时必须 allow_remote: true 且用 wss://。
+#
+# adapters:
+#   - kind: soapbot_protocol
+#     account_id: "10000"
+#     ws_url: ws://127.0.0.1:6701/v1
+#     access_token: env:SOAPBOT_PROTOCOL_TOKEN
