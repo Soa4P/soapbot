@@ -10,6 +10,22 @@
 
 ## [Unreleased]
 
+### 修复: Linux 一键安装的 systemd 单元——专用账户、EnvironmentFile 与沙箱（S-DEP-05 残留）
+
+原来错在哪：审计把 S-DEP-05 记为已修，但修复只落到 `bootstrap.py`；`install.sh`
+（Linux 一键安装、部署文档推荐路径）写的 unit **没有 `User=`**，面板照样以 root 运行，
+也没有沙箱指令。同一文件里还有一个更隐蔽的缺口：安装器写了 `data/.env`，unit 却
+**没有 `EnvironmentFile`**，服务根本不读它——默认 `127.0.0.1:6185` 恰好与内置默认相同，
+所以只有 `--port` 安装会表现为“起不来”。新机部署时两处都实测到。
+
+现在：安装器在写 unit 前创建 `soapbot` 系统账户并 `chown` 数据/配置目录、`.env` 收成
+0640（systemd 以 root 读、服务以 soapbot 读）；unit 增加 `User=`/`Group=`/
+`Environment=PYTHONUNBUFFERED=1`/`EnvironmentFile=$ENV_FILE` 与 `bootstrap.py` 同款
+沙箱（`NoNewPrivileges`/`ProtectSystem=strict` 等），`ReadWritePaths` 用 `-` 容忍
+首次安装时尚不存在的 `config/`；`useradd` 不可用时明确告警并回退 root。
+`tests/test_install_scripts.py` 新增 3 项（专用账户与属主交接、ENV 文件、沙箱指令），
+`bash -n` 通过。
+
 ### 新增: soapbot.protocol v1——可替换的协议端契约与一致性套件
 
 原来错在哪：QQ 接入被写死在第三方协议端上（go-cqhttp 归档、SnowLuma 消失、NapCat
