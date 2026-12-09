@@ -1153,8 +1153,17 @@ class Settings(BaseSettings):
 #: the shared secret consumed by ``soapbot.protocol`` (the end reads it; adapters use
 #: ``access_token: env:SOAPBOT_PROTOCOL_TOKEN``). It is deliberately *not* a Settings
 #: field: a field would land in ``settings`` and in anything that dumps the model,
-#: which is the opposite of what a bearer token needs.
-_NON_SETTING_KEYS = frozenset({"ENV_FILE", "PROTOCOL_TOKEN"})
+#: which is the opposite of what a bearer token needs. The ``ONEBOT_*`` trio is the
+#: same shape for the OneBot 11 bridge backend (URL, runtime token, remote opt-in).
+_NON_SETTING_KEYS = frozenset(
+    {
+        "ENV_FILE",
+        "PROTOCOL_TOKEN",
+        "ONEBOT_URL",
+        "ONEBOT_BRIDGE_TOKEN",
+        "ONEBOT_ALLOW_REMOTE",
+    }
+)
 
 
 def unknown_env_keys(path: Path) -> list[str]:

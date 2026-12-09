@@ -33,6 +33,27 @@ env-only（不是 Settings 字段，避免令牌随模型被 dump），`.env` �
 新增 `tests/test_protocol_end_service.py`（14 项）与 1 条配置回归。
 **仍不提供任何真实个人号后端**。
 
+### 新增: OneBot 11 桥接后端（外部运行时，不含 QQ 登录）
+
+原来协议端骨架只有 `reference` 假后端：想接真实账号只能自己写 `ProtocolBackend`。
+新增 `protocol/onebot_backend.py`——把本地安装的 OneBot 11 运行时（forward WS）桥接
+到 soapbot.protocol v1：
+
+- 事件/动作双向翻译（text/at/image/record/reply/face/file；本地路径与未知段类型
+  丢弃，不硬塞给契约）；`send_group_msg`/`send_private_msg`/`get_login_info`/
+  `get_group_info`/`get_group_member_info`；
+- 凭据：`SOAPBOT_ONEBOT_BRIDGE_TOKEN` 必填（无"回环免鉴权"模式），URL 默认回环，
+  非回环必须 `wss://` 且显式 `SOAPBOT_ONEBOT_ALLOW_REMOTE=1`；
+- 启动先 `get_login_info`（失败即启动失败，不出现"能握手但永远答不了"的状态），
+  断线指数退避重连，动作按 echo 关联、20s 超时，帧深度/大小受契约上限；
+- 日志只记场景与段数量；正文/媒体 URL/目标 id 不进日志；
+- CLI：`--backend onebot11`。**不包含任何 QQ 登录**——登录、风控与媒体上传都在
+  外部运行时；本仓库不捆绑、不下载、不启动它。
+
+`docs/protocol-end.md` 增加该后端的配置与"自研 WS 要解决的问题"清单。新增
+`tests/test_protocol_onebot_backend.py`（7 项：段翻译双向、路径/未知段丢弃、
+token 必填、非回环规则、端到端事件、动作往返）。
+
 ### 依赖与决策：Tauri 升级到 2.13，安装包保持未签名（S-SEC-03、S-FE-10）
 
 - **Tauri 依赖升级**：`cargo update` 把 tauri 2.12.5 → 2.13.0、wry 0.57.1 → 0.58.2、
