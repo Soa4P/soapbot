@@ -231,3 +231,33 @@ async def test_send_facade_matches_in_process_signature(host_env) -> None:
         assert out == "PermissionError"
     finally:
         await host_env.supervisor.stop_all()
+
+
+async def test_a_crashed_worker_is_replaced_when_the_command_runs_again(host_env) -> None:
+    """S-PLUG-13 wiring: the registered forwarder holds a restarting proxy.
+
+    Before this, ``ensure_running`` had no production caller: after a crash every
+    command kept forwarding into the dead pipe until the bot restarted. The first
+    call here proves normal operation; the second runs through the *same* registered
+    handler after killing the process, so a pass means the wiring works.
+    """
+    manifest = next(m for m in host_env.discover().found)
+    host_env.approve_from_manifest(manifest)
+    loaded = await host_env.load(manifest.name, force=True)
+    try:
+        handler = loaded.context._commands[CMD]["handler"]
+        first = await handler(_caller(), [])
+        assert first["session"] == "qq:group:42"
+
+        proc = loaded.worker._proc
+        assert proc is not None
+        proc.kill()
+        await proc.wait()
+
+        second = await handler(_caller(), [])
+        assert second["session"] == "qq:group:42"
+        relaunched = host_env.supervisor.worker(manifest.name)
+        assert relaunched is not None and relaunched.alive
+        assert relaunched is not loaded.worker
+    finally:
+        await host_env.supervisor.stop_all()

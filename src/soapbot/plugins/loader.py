@@ -1125,7 +1125,7 @@ class PluginLoader:
         keeping registration host-side and only *accepting* a list of names, the
         existing reserved-name and duplicate checks still apply unchanged.
         """
-        from soapbot.plugins.supervisor import WorkerConfig
+        from soapbot.plugins.supervisor import RestartingWorker, WorkerConfig
 
         config = WorkerConfig(
             plugin=name,
@@ -1135,6 +1135,10 @@ class PluginLoader:
             memory_bytes=self.worker_memory_bytes,
         )
         self.supervisor.register(config)
+        # Every load is an explicit (re)load, which is the documented recovery action
+        # for an open circuit ("reload it explicitly to retry"). Without this the
+        # breaker could only be cleared by editing supervisor state in-process.
+        self.supervisor.reset_circuit(name)
 
         # Install the router *before* the worker starts, so the first callback it
         # makes (setup() may recall memory) already has an authorization path. Doing
@@ -1198,6 +1202,12 @@ class PluginLoader:
                 f"plugin {name} failed to start: {inner or type(exc).__name__}"
             ) from exc
 
+        # All forwarders below hold this proxy, not the concrete worker: a crash then
+        # costs the call that observed it, and the next call runs on a fresh process
+        # (audit S-PLUG-13). Holding the worker directly meant a dead pipe was used
+        # until the bot restarted.
+        forwarder = RestartingWorker(name, worker, self.supervisor)
+
         # S-PLUG-03: the ready frame is plugin-authored and unbounded. Without a cap a
         # single plugin can register tens of thousands of hooks — every inbound message
         # then walks them all with a 2 s budget each (the per-hook timeout bounds one
@@ -1232,11 +1242,11 @@ class PluginLoader:
             try:
                 if is_tool:
                     context.register_proxied_tool(
-                        entry, worker=worker, plugin=name, spec=spec
+                        entry, worker=forwarder, plugin=name, spec=spec
                     )
                 else:
                     context.register_proxied_command(
-                        entry, worker=worker, plugin=name, spec=spec
+                        entry, worker=forwarder, plugin=name, spec=spec
                     )
             except Exception as exc:
                 await self.supervisor.stop(name)
@@ -1287,7 +1297,7 @@ class PluginLoader:
                 raise PluginLoadError(
                     f"plugin {name} declared an unusable cron entry: {exc}"
                 ) from exc
-            async def _cron_tick(caller, *, _worker=worker, _handler=handler):
+            async def _cron_tick(caller, *, _worker=forwarder, _handler=handler):
                 return await _worker.invoke(_handler, caller=caller)
 
             _cron_tick.__name__ = job_name or f"{name}_cron"
@@ -1320,7 +1330,7 @@ class PluginLoader:
                     plugin=name,
                 )
                 continue
-            async def _message_hook(caller, text, *, _worker=worker, _hook=hook_name):
+            async def _message_hook(caller, text, *, _worker=forwarder, _hook=hook_name):
                 # The dispatch stage fires hooks as ``hook(caller, text)`` — the same
                 # contract in-process plugins see. The wrapper used to read
                 # ``ctx_event.extras`` from the *caller* argument, which crashed every

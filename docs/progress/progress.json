@@ -1,7 +1,7 @@
 {
   "title": "soapbot 完整化路线",
   "subtitle": "从「单链路可跑」到「可交付 + 对标 AstrBot」",
-  "updated_at": "2026-12-09T13:30:20+08:00",
+  "updated_at": "2026-12-09T13:38:00+08:00",
   "current": null,
   "phases": [
     {
@@ -4074,6 +4074,12 @@
           "name": "Low 第十六批：隔离开放面接线与 worker façade 对齐（S-PLUG-12 余项）",
           "status": "done",
           "note": "http.request 处理器原调不存在的 client.request 且两处 SurfaceRouter 都没传 http_client → http 能力永远不可用；现改调 SafeHttpClient.fetch、注入同一客户端、两种参数形状都接受。worker ctx.http/ctx.bilibili 由方法改属性（与进程内一致），ctx.http.fetch/ctx.bilibili.get_json 同一份代码；observe_images 解包为 list。tests/test_plugin_worker_http.py 6 项（含真实 worker 往返）。"
+        },
+        {
+          "id": "a24-t30",
+          "name": "Low 第十七批：worker 崩溃自愈接线 + cwd 移出数据树（S-PLUG-13/S-PLUG-14）",
+          "status": "done",
+          "note": "ensure_running/reset_circuit 无生产调用点：loader 的命令/工具/cron/钩子转发器改持 RestartingWorker，下次调用前替换死 worker（当前调用不重试，避免副作用重放），load 前 reset_circuit。cwd 从 data/plugins/<name> 改为按插件哈希的系统临时 scratch（0700），../.. 不再落到 data/（secret.key/jwt.key/.env/DB）。新增 5 项测试。"
         }
       ],
       "goal": "把外部审计的结论变成可追溯的修复与登记，而不是一份报告"
@@ -4250,7 +4256,7 @@
     }
   ],
   "verification": {
-    "pytest": "2896 passed, 22 skipped",
+    "pytest": "2901 passed, 22 skipped",
     "ruff": "All checks passed",
     "contrast": "PASS（14 组色对）",
     "deploy_check": "静态 0 阻断 / 1 告警 / 36 通过（共 37 条 finding，含安装/部署层安全属性门禁）；真机容器部署 2026-10-30 实测通过（deploy-layer.md §8.1）",

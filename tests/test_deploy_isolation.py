@@ -41,6 +41,7 @@ from soapbot.plugins.sandbox import CapabilityGrant, CapabilityGuard
 from soapbot.plugins.supervisor import (
     MAX_RESTARTS_IN_WINDOW,
     PluginSupervisor,
+    RestartingWorker,
     WorkerConfig,
 )
 from soapbot.plugins.surfaces import SurfaceRouter
@@ -533,6 +534,38 @@ async def test_circuit_opens_after_repeated_crashes():
         await sup.stop_all()
 
 
+async def test_restarting_forwarder_replaces_a_dead_worker_on_the_next_call():
+    """S-PLUG-13: a crash must heal on the next call, not wait for a bot restart."""
+    sup, worker = await _boot(PLAIN)
+    try:
+        forwarder = RestartingWorker("demo", worker, sup)
+        assert await forwarder.invoke("ping", caller=_Caller()) == "pong"
+        assert worker._proc is not None
+        worker._proc.kill()
+        await worker._proc.wait()
+
+        assert await forwarder.invoke("ping", caller=_Caller()) == "pong"
+        assert forwarder.current is not worker
+        assert forwarder.current.alive
+    finally:
+        await sup.stop_all()
+
+
+async def test_restarting_forwarder_surfaces_an_open_circuit():
+    """Recovery stays explicit: once the breaker is open, calls fail, not fork."""
+    sup, worker = await _boot(PLAIN)
+    try:
+        sup._circuit["demo"] = True
+        assert worker._proc is not None
+        worker._proc.kill()
+        await worker._proc.wait()
+        forwarder = RestartingWorker("demo", worker, sup)
+        with pytest.raises(IsolationError, match="circuit"):
+            await forwarder.invoke("ping", caller=_Caller())
+    finally:
+        await sup.stop_all()
+
+
 async def test_circuit_can_be_reset_explicitly():
     """Recovery is an operator action, not a timer — a broken plugin must stay down."""
     sup, _ = await _boot(PLAIN)
@@ -565,6 +598,47 @@ async def test_circuit_does_not_recover_just_because_time_passed():
         assert sup.health()[0].circuit_open is True
         with pytest.raises(IsolationError, match="circuit open"):
             await sup.ensure_running("demo")
+    finally:
+        await sup.stop_all()
+
+
+async def test_worker_cwd_is_a_scratch_dir_outside_the_data_tree():
+    """S-PLUG-14: ``cwd=plugin_dir`` made ``../..`` the data directory."""
+    from soapbot.config import settings
+    from soapbot.plugins.isolation import plugin_scratch_dir
+
+    scratch = plugin_scratch_dir("demo").resolve()
+    data = Path(settings.data_dir).resolve()
+    assert scratch != data
+    assert data not in scratch.parents
+    assert scratch.name.startswith("soapbot-plugin-cwd-")
+
+
+async def test_worker_cannot_reach_data_with_a_relative_path():
+    """The measured shape: ``open("../../secret.key")`` must not resolve to a secret."""
+    sup, worker = await _boot(
+        """
+        class Plugin:
+            async def setup(self, ctx):
+                @ctx.command("where")
+                async def where(caller, args):
+                    import os
+                    try:
+                        open("../../secret.key", "rb").read()
+                        reached = True
+                    except OSError:
+                        reached = False
+                    return {"cwd": os.getcwd(), "reached": reached}
+        """
+    )
+    try:
+        out = await worker.invoke("where", caller=_Caller())
+        assert out["reached"] is False
+        cwd = Path(out["cwd"]).resolve()
+        from soapbot.config import settings
+
+        assert Path(settings.data_dir).resolve() not in cwd.parents
+        assert cwd.name.startswith("soapbot-plugin-cwd-")
     finally:
         await sup.stop_all()
 

@@ -90,6 +90,7 @@ from soapbot.plugins.isolation import (
     PluginTimeoutError,
     _kill_tree,
     kill_group_after_exit,
+    plugin_scratch_dir,
     privilege_spawn_kwargs,
     sanitize_env,
     worker_script_path,
@@ -1343,7 +1344,10 @@ class PluginWorker:
                 env=env,
                 # Own session/group so a kill reaches grandchildren (measured: a
                 # plugin could spawn 20 helpers that survived the parent).
-                cwd=str(self.config.plugin_dir),
+                # Scratch dir, not plugin_dir: ``data/plugins/<name>/../..`` is the
+                # data tree (secret.key, jwt.key, .env, DB), so a relative path used
+                # to reach real secrets (audit S-PLUG-14).
+                cwd=str(plugin_scratch_dir(self.config.plugin)),
                 start_new_session=(sys.platform != "win32"),
                 # Privilege separation only when configured, and only as kwargs the
                 # current loop accepts — uvloop rejects user/group even as None and
@@ -1936,6 +1940,43 @@ class WorkerHealth:
     #: so an operator can see a saturated process budget without opening a shell.
     max_workers: int = 0
     live_workers: int = 0
+
+
+class RestartingWorker:
+    """Invoke proxy that replaces a dead worker before the *next* call.
+
+    ``ensure_running`` and ``reset_circuit`` existed with no production caller: a
+    worker that crashed stayed dead until the whole bot restarted, while every
+    command/tool/cron/hook kept forwarding into the dead pipe and failing
+    (audit S-PLUG-13). Forwarders now hold this proxy instead of a concrete worker.
+
+    The call that observed the crash is **not** retried: it may have executed part of
+    its side effects before dying, and replaying it would double them. The proxy pays
+    the restart on the next call, which runs on a fresh process. Restart accounting,
+    exponential backoff and the circuit breaker all stay in :meth:`ensure_running`, so
+    a plugin that dies on every event still trips the breaker instead of forking.
+    """
+
+    def __init__(self, plugin: str, worker: PluginWorker, supervisor: PluginSupervisor) -> None:
+        self._plugin = plugin
+        self._worker = worker
+        self._supervisor = supervisor
+
+    @property
+    def current(self) -> PluginWorker:
+        return self._worker
+
+    async def invoke(
+        self,
+        handler: str,
+        *,
+        caller: Any,
+        args: list[Any] | None = None,
+        timeout: float | None = None,
+    ) -> Any:
+        if not self._worker.alive:
+            self._worker = await self._supervisor.ensure_running(self._plugin)
+        return await self._worker.invoke(handler, caller=caller, args=args, timeout=timeout)
 
 
 class PluginSupervisor:

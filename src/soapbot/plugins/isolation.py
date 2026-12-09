@@ -139,6 +139,27 @@ def _remove_worker_scripts() -> None:
     _WORKER_SCRIPTS.clear()
 
 
+def plugin_scratch_dir(plugin: str) -> Path:
+    """An empty working directory for a plugin process, outside the data tree.
+
+    ``cwd=plugin_dir`` looked confining, but plugin directories live at
+    ``data/plugins/<name>``: ``../..`` *is* the data directory holding ``secret.key``,
+    ``jwt.key``, ``.env``, the database and the approval file, so ``open("../../secret.key")``
+    resolved to a real secret (audit S-PLUG-14). A scratch directory under the system
+    temp root removes that free reach.
+
+    What this does **not** do: stop an absolute path, or enough ``..`` to climb to a
+    shared ancestor when temp and data happen to live under one. The real boundary is
+    a separate uid (``PLUGIN_RUN_UID``) or a container; this only closes the
+    accidental relative path. The directory is reused per plugin so a plugin's own
+    scratch files survive its restarts.
+    """
+    digest = hashlib.sha256(plugin.encode("utf-8")).hexdigest()[:12]
+    path = Path(tempfile.gettempdir()) / f"soapbot-plugin-cwd-{digest}"
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return path
+
+
 def plugin_identity() -> tuple[int | None, int | None]:
     """``(uid, gid)`` the plugin worker should run as, or ``(None, None)``.
 
@@ -689,14 +710,10 @@ class IsolatedRunner:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 env=env,
-                # Run *inside* the plugin's own directory rather than the host's cwd.
-                # Measured before the fix: a child started in the repo root could
-                # ``open("../../_pwned.txt", "w")`` and write next to the source tree,
-                # and a relative ``.env`` read would resolve against the host layout.
-                # Confining cwd does not stop an absolute path (same uid — see the
-                # module docstring), but it removes the accidental reach into the
-                # deployment tree that a relative path gives for free.
-                cwd=str(plugin_dir) if plugin_dir.is_dir() else None,
+                # A scratch directory, not the plugin directory: plugin dirs sit
+                # under ``data/plugins/<name>``, where ``../..`` is the data tree
+                # (secret.key, jwt.key, .env, the DB). See plugin_scratch_dir().
+                cwd=str(plugin_scratch_dir(plugin_dir.name)),
                 # Own process group/session, so a kill reaches grandchildren too.
                 # Without this a plugin that spawns 20 helpers (measured working)
                 # leaves them running after the parent is reaped: the timeout kills
