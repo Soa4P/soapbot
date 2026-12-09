@@ -97,6 +97,53 @@ async def test_register_is_rate_limited_per_client(env) -> None:
     assert statuses[5] == 429, statuses
 
 
+async def test_five_wrong_passwords_do_not_lock_a_different_account(env) -> None:
+    """S-AUTH-13: the guessing budget is per account, not per office NAT address.
+
+    The old limiter was keyed only by client address and shared with bootstrap login,
+    so five wrong passwords from one shared IP locked every colleague out for five
+    minutes. Same address, different username must stay usable.
+    """
+    for _ in range(5):
+        response = await env.client.post(
+            "/api/accounts/login",
+            json={"username": "alice", "password": "definitely wrong password"},
+        )
+        assert response.status_code == 401
+    blocked = await env.client.post(
+        "/api/accounts/login",
+        json={"username": "alice", "password": "definitely wrong password"},
+    )
+    assert blocked.status_code == 429
+
+    colleague = await env.client.post(
+        "/api/accounts/login",
+        json={"username": "bob", "password": "correct horse battery"},
+    )
+    # The fixture has no token service, so a *successful* credential check ends in 503
+    # at the issue step. What matters here is that the limiter did not refuse it: a 429
+    # would mean one account's failures locked the colleague out.
+    assert colleague.status_code != 429, "同一出口 IP 的另一个账号不应被连坐"
+
+
+async def test_username_spraying_from_one_address_is_capped(env) -> None:
+    """The per-address cap bounds a script trying a new username every attempt.
+
+    Keying only by (address, username) would give every invented name a fresh budget,
+    which is an unbounded password-spraying surface; the coarse cap closes that while
+    still leaving the per-account budget in charge of guessing one account.
+    """
+    statuses = []
+    for index in range(21):
+        response = await env.client.post(
+            "/api/accounts/login",
+            json={"username": f"ghost{index}", "password": "definitely wrong password"},
+        )
+        statuses.append(response.status_code)
+    assert statuses[:20] == [401] * 20
+    assert statuses[20] == 429
+
+
 async def test_a_member_cannot_list_accounts(env) -> None:
     env.current.update({"subject": str(env.member.id), "role": env.member.role})
     response = await env.client.get("/api/accounts")

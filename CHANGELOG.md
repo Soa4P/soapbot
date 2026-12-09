@@ -33,6 +33,22 @@ env-only（不是 Settings 字段，避免令牌随模型被 dump），`.env` �
 新增 `tests/test_protocol_end_service.py`（14 项）与 1 条配置回归。
 **仍不提供任何真实个人号后端**。
 
+### 审计 Info 批：登录限流分层，413 响应补安全头（S-AUTH-13、S-AUTH-14）
+
+原来错在哪：账号登录与 bootstrap 登录**共用**按客户端地址计数的限流器——同一出口
+NAT 后五个同事输错密码，所有人一起被锁五分钟；而账号登录其实需要两种预算（防单账号
+猜测、防换用户名喷洒），一种键做不到（S-AUTH-13）。413 由 body-size 中间件在外层
+短路返回，绕过内层的安全头中间件，于是被拒绝的请求拿到的是没有 CSP/nosniff/
+frame 保护的响应；HTTPS 部署也没有 HSTS（S-AUTH-14，CSP 的 `connect-src 'self'`
+此前已收紧，审计该子项已过时）。
+
+现在：bootstrap 保留按地址的预算；账号登录改为两级——按地址 20 次/5 分钟（限制换
+用户名喷洒）+ 按（地址，用户名）5 次/5 分钟（单账号猜测预算），成功只清后者。
+`_apply_security_headers` 成为唯一出口，安全头中间件与两处 413 都走它；新增
+`X-Frame-Options: DENY`；`cookie_secure=true`（已声明 HTTPS）时附加 HSTS，纯回环
+HTTP 不加（否则浏览器被钉到本服务不说的协议）。新增 4 项测试（跨账号不连坐、
+喷洒上限、413 头、HSTS 开关）。
+
 ### 审计 Low 第十七批：worker 崩溃自愈接线，cwd 移出数据树（S-PLUG-13、S-PLUG-14）
 
 原来错在哪：`ensure_running`/`reset_circuit` 写好了但 **`src/` 里没有调用方**——worker

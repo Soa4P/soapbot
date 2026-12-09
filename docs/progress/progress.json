@@ -1,7 +1,7 @@
 {
   "title": "soapbot 完整化路线",
   "subtitle": "从「单链路可跑」到「可交付 + 对标 AstrBot」",
-  "updated_at": "2026-12-09T13:38:00+08:00",
+  "updated_at": "2026-12-09T13:55:00+08:00",
   "current": null,
   "phases": [
     {
@@ -4080,6 +4080,12 @@
           "name": "Low 第十七批：worker 崩溃自愈接线 + cwd 移出数据树（S-PLUG-13/S-PLUG-14）",
           "status": "done",
           "note": "ensure_running/reset_circuit 无生产调用点：loader 的命令/工具/cron/钩子转发器改持 RestartingWorker，下次调用前替换死 worker（当前调用不重试，避免副作用重放），load 前 reset_circuit。cwd 从 data/plugins/<name> 改为按插件哈希的系统临时 scratch（0700），../.. 不再落到 data/（secret.key/jwt.key/.env/DB）。新增 5 项测试。"
+        },
+        {
+          "id": "a24-t31",
+          "name": "Info 批：登录限流分层 + 413/HSTS 安全头（S-AUTH-13、S-AUTH-14）",
+          "status": "done",
+          "note": "账号登录与 bootstrap 原共用一个按地址限流器 → 共享 NAT 五人错密码锁全员、且无法防换用户名喷洒。现 bootstrap 保留按地址；账号登录两级：地址 20/5min + (地址,用户名) 5/5min，成功只清后者。413 由外层 body 中间件短路、绕过内层安全头 → 抽 _apply_security_headers 统一出口，两处 413 也走它，新增 X-Frame-Options: DENY；cookie_secure=true 时加 HSTS。新增 4 项测试。CSP connect-src 收紧已在旧批完成，审计该子项过时。"
         }
       ],
       "goal": "把外部审计的结论变成可追溯的修复与登记，而不是一份报告"
@@ -4256,7 +4262,7 @@
     }
   ],
   "verification": {
-    "pytest": "2901 passed, 22 skipped",
+    "pytest": "2905 passed, 22 skipped",
     "ruff": "All checks passed",
     "contrast": "PASS（14 组色对）",
     "deploy_check": "静态 0 阻断 / 1 告警 / 36 通过（共 37 条 finding，含安装/部署层安全属性门禁）；真机容器部署 2026-10-30 实测通过（deploy-layer.md §8.1）",

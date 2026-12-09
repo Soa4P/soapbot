@@ -97,6 +97,35 @@ MAX_REQUEST_BODY_BYTES = 8 * 1024 * 1024
 #: Kept as one constant so the non-wildcard assertion and the middleware cannot drift.
 _CORS_ORIGINS = ["http://localhost:5173", "http://127.0.0.1:5173"]
 
+_CSP = (
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data:; connect-src 'self'; form-action 'self'; "
+    "object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+)
+
+
+def _apply_security_headers(response: Any) -> Any:
+    """Attach the browser backstops to any response, including early refusals.
+
+    Called from the security-headers middleware *and* from the body-size limiter:
+    that middleware sits outside the headers one (it must run before parsing), so its
+    413 responses used to leave without CSP/nosniff — an attacker-supplied page could
+    frame or sniff the one response the host sends before rejecting the request
+    (S-AUTH-14). One function so the two sites cannot drift.
+    """
+    response.headers.setdefault("Content-Security-Policy", _CSP)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    if settings.cookie_secure:
+        # Only when the operator declared this deployment is HTTPS (the same switch
+        # that makes the session cookie Secure). Sending HSTS over plain loopback
+        # HTTP would pin browsers to a scheme this server does not speak.
+        response.headers.setdefault(
+            "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
+        )
+    return response
+
 _PLUGIN_MANAGER: Any = None
 _RUNTIME: Any = None
 _SCHEDULER: Any = None
@@ -674,15 +703,7 @@ def create_app() -> FastAPI:
         here as an explicit origin, not as a scheme.
         """
         response = await call_next(request)
-        response.headers.setdefault(
-            "Content-Security-Policy",
-            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-            "img-src 'self' data:; connect-src 'self'; form-action 'self'; "
-            "object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
-        )
-        response.headers.setdefault("X-Content-Type-Options", "nosniff")
-        response.headers.setdefault("Referrer-Policy", "no-referrer")
-        return response
+        return _apply_security_headers(response)
 
     @app.middleware("http")
     async def _limit_body_size(request: Request, call_next: Callable[[Request], Any]) -> Any:
@@ -703,9 +724,11 @@ def create_app() -> FastAPI:
         if declared is not None:
             try:
                 if int(declared) > limit:
-                    return JSONResponse(
-                        {"detail": f"request body exceeds {limit} bytes"},
-                        status_code=413,
+                    return _apply_security_headers(
+                        JSONResponse(
+                            {"detail": f"request body exceeds {limit} bytes"},
+                            status_code=413,
+                        )
                     )
             except ValueError:
                 # A malformed Content-Length is the server's problem to reject, not to
@@ -722,9 +745,11 @@ def create_app() -> FastAPI:
             async for chunk in request.stream():
                 received += len(chunk)
                 if received > limit:
-                    return JSONResponse(
-                        {"detail": f"request body exceeds {limit} bytes"},
-                        status_code=413,
+                    return _apply_security_headers(
+                        JSONResponse(
+                            {"detail": f"request body exceeds {limit} bytes"},
+                            status_code=413,
+                        )
                     )
                 chunks.append(chunk)
             body = b"".join(chunks)
