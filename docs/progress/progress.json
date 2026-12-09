@@ -1,7 +1,7 @@
 {
   "title": "soapbot 完整化路线",
   "subtitle": "从「单链路可跑」到「可交付 + 对标 AstrBot」",
-  "updated_at": "2026-12-09T23:40:00+08:00",
+  "updated_at": "2026-12-10T00:40:00+08:00",
   "current": null,
   "phases": [
     {
@@ -4098,6 +4098,12 @@
           "name": "Low 批：桌面壳加载前证明 6185 上是 soapbot（S-FE-07）",
           "status": "done",
           "note": "壳原只用 TCP connect + no-cors fetch 判\"在线\"，本机抢占 6185 即可让受信窗口加载伪造登录页。现 /api/health 带 X-Soapbot-Panel，壳新增 probe_panel（原始 HTTP、超时、上限 16KiB），要求 200+头+含 status 的 body，形状不符不导航并显示拒绝原因。Rust +2 测试（cargo test 5→7），Python +1 头测试。"
+        },
+        {
+          "id": "a24-t34",
+          "name": "依赖升级 + 发版决策：Tauri 2.13 / glib 0.22；安装包保持未签名（S-SEC-03、S-FE-10）",
+          "status": "done",
+          "note": "cargo update：tauri 2.12.5→2.13.0、wry 0.58.2、webkit2gtk 3.1、glib 0.22.11（RUSTSEC-2024-0429 修复）、proc-macro-error 移除；cargo check --locked + 7 项 cargo test + check_desktop 20/20 通过。chrono/zbus_names/zvariant 已是最新但上游 deprecated，仅 Linux 传递依赖，登记接受。S-FE-10：保持未签名（需证书），分发仅本仓 release/CI artifact 附 SHA-256，决策写入 desktop-signing.md。"
         }
       ],
       "goal": "把外部审计的结论变成可追溯的修复与登记，而不是一份报告"
