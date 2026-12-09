@@ -90,6 +90,16 @@ class AuthState:
     #: login limiter would let junk-invite traffic lock out legitimate logins, which is
     #: the failure mode S-AUTH-13 already documented for the two login paths.
     register_limiter: SlidingWindowLimiter = field(default_factory=_new_login_limiter)
+    #: Account logins get their own two-level budget (S-AUTH-13). The bootstrap login
+    #: has one credential and one operator, so a per-address budget is right there.
+    #: Accounts can be many people behind one NAT address: keying only by address meant
+    #: five wrong passwords from an office locked every colleague out for five minutes.
+    #: The coarse per-address cap bounds username spraying; the per-(address, username)
+    #: cap is the guessing budget for one account.
+    account_host_limiter: SlidingWindowLimiter = field(
+        default_factory=lambda: SlidingWindowLimiter(limit=20, window_seconds=300.0)
+    )
+    account_user_limiter: SlidingWindowLimiter = field(default_factory=_new_login_limiter)
 
     #: A fresh bootstrap token means a fresh login budget: carrying a previous app
     #: instance's failed attempts into this one would lock out the operator for five
@@ -97,6 +107,8 @@ class AuthState:
     def reset_login_budget(self) -> None:
         self.login_limiter = _new_login_limiter()
         self.register_limiter = _new_login_limiter()
+        self.account_host_limiter = SlidingWindowLimiter(limit=20, window_seconds=300.0)
+        self.account_user_limiter = _new_login_limiter()
 
     def clear(self) -> None:
         """Forget every installed object, including any login throttling."""

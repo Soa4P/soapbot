@@ -185,9 +185,22 @@ async def login(payload: Credentials, request: Request, response: Response) -> d
     _reject_cross_site(request)
     host = _client_host(request) or "unknown"
     state = _auth_state(request)
-    verdict = state.login_limiter.check(host)
+    # Two levels (S-AUTH-13): the per-address cap bounds username spraying from one
+    # machine; the per-(address, username) cap is the guessing budget for one account.
+    # The old single per-address limiter was shared with bootstrap login, so five wrong
+    # passwords from an office NAT locked every colleague out for five minutes.
+    host_verdict = state.account_host_limiter.check(host)
+    if host_verdict.limited:
+        _audit(action="account_login", outcome="deny", detail=f"rate_limited from={host} scope=host")
+        raise HTTPException(
+            status_code=429,
+            detail="too many login attempts",
+            headers={"Retry-After": str(int(host_verdict.retry_after) + 1)},
+        )
+    user_key = f"{host}|{str(payload.username or '').strip().lower()[:64]}"
+    verdict = state.account_user_limiter.check(user_key)
     if verdict.limited:
-        _audit(action="account_login", outcome="deny", detail=f"rate_limited from={host}")
+        _audit(action="account_login", outcome="deny", detail=f"rate_limited from={host} scope=user")
         raise HTTPException(
             status_code=429,
             detail="too many login attempts",
@@ -200,7 +213,7 @@ async def login(payload: Credentials, request: Request, response: Response) -> d
         # login was refused, not whether the user exists.
         _audit(action="account_login", outcome="deny", detail=f"bad_credentials from={host}")
         raise HTTPException(status_code=401, detail="invalid username or password")
-    state.login_limiter.reset(host)
+    state.account_user_limiter.reset(user_key)
     _audit(action="account_login", outcome="allow", detail=f"from={host}", actor=account)
     return _issue(request, response, account)
 

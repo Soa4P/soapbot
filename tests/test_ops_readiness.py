@@ -65,6 +65,43 @@ def test_the_csp_allows_no_websocket_to_any_host(client: TestClient) -> None:
     assert "wss:" not in policy
 
 
+def test_a_413_carries_the_same_security_headers(client: TestClient) -> None:
+    """S-AUTH-14: the body limiter sits outside the headers middleware.
+
+    Its early 413 response used to return without CSP/nosniff/frame protection — the
+    one response a rejected request ever sees. The limiter now applies the same
+    headers itself, through the same helper the middleware uses.
+    """
+    from soapbot.app import MAX_REQUEST_BODY_BYTES
+
+    response = client.post(
+        "/api/auth/login",
+        content=b"x" * (MAX_REQUEST_BODY_BYTES + 1),
+        headers={"content-type": "application/json"},
+    )
+    assert response.status_code == 413
+    assert "Content-Security-Policy" in response.headers
+    assert response.headers["X-Content-Type-Options"] == "nosniff"
+    assert response.headers["X-Frame-Options"] == "DENY"
+
+
+def test_hsts_appears_only_when_the_deployment_declares_https(
+    client: TestClient, monkeypatch
+) -> None:
+    """``cookie_secure`` is the same switch that makes the session cookie Secure.
+
+    Sending HSTS over plain loopback HTTP would pin a browser to a scheme this
+    deployment does not speak, so the header follows the switch instead of always
+    being on.
+    """
+    monkeypatch.setattr(settings, "cookie_secure", False)
+    assert "Strict-Transport-Security" not in client.get("/api/health").headers
+    monkeypatch.setattr(settings, "cookie_secure", True)
+    assert "max-age=31536000" in client.get("/api/health").headers[
+        "Strict-Transport-Security"
+    ]
+
+
 def test_readyz_reports_ready_when_the_data_dir_is_writable(
     client: TestClient, tmp_path: Path, monkeypatch
 ) -> None:
