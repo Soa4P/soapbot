@@ -78,6 +78,11 @@ Tauri 有两套完全不同的签名，**不要混**：
 
 **未签名，但安装包已经能出。**
 
+> **2026-12-10 决策（S-FE-10）**：**保持未签名**，Authenticode 作为"证书到位再做"
+> 的后续项关闭，不再计入待修审计项。缓解：安装包只从本仓 release / CI artifact
+> 分发，分发时附 SHA-256；Windows 会显示"未知发布者"，这是本决策的已知代价。
+> 应用更新另有 minisign 校验（见第六节），与本项无关。
+
 - `desktop/src-tauri/tauri.conf.json` 里没有 `certificateThumbprint` / `signCommand`；
 - 本机 Windows 实测 `cd desktop && npm run build` 产出
   `soapbot_0.1.0_x64-setup.exe`（47.48 MiB），`installer.nsi` 把冻结后的后端写进

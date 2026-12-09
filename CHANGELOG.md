@@ -33,6 +33,20 @@ env-only（不是 Settings 字段，避免令牌随模型被 dump），`.env` �
 新增 `tests/test_protocol_end_service.py`（14 项）与 1 条配置回归。
 **仍不提供任何真实个人号后端**。
 
+### 依赖与决策：Tauri 升级到 2.13，安装包保持未签名（S-SEC-03、S-FE-10）
+
+- **Tauri 依赖升级**：`cargo update` 把 tauri 2.12.5 → 2.13.0、wry 0.57.1 → 0.58.2、
+  webkit2gtk 2.0 → 3.1，glib 0.18.5 → 0.22.11（RUSTSEC-2024-0429 unsound 修复），
+  `proc-macro-error`（RUSTSEC-2024-0370）已从树中移除。`cargo check --locked`、
+  `cargo test`（7 项）、`check_desktop.py`（20/20）通过。
+- **剩余 advisory 登记接受**：`chrono` 0.4.45、`zbus_names` 4.3.5、`zvariant` 5.15.1
+  已是 crates.io 上的最新版本，上游标记 deprecated/unmaintained，无修复版本可升；
+  三者只出现在 Tauri 的 Linux/GTK 传递依赖里（Windows 构建不编译）。升级平台大版本
+  时再一并替换。
+- **S-FE-10 决策：保持未签名**。Authenticode 需要代码签名证书/服务；当前分发只走本仓
+  release 与 CI artifact（附 SHA-256），Windows 的"未知发布者"提示是该取舍的已知代价。
+  决策写入 `docs/desktop-signing.md`，证书到位后按该文两处接入即可。
+
 ### 审计 Low 批：桌面壳先证明 6185 上是 soapbot 再导航（S-FE-07）
 
 原来错在哪：壳判定"后端在线"只做了两件不看身份的事——Rust 侧 `port_open` 只
