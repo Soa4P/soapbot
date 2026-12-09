@@ -62,6 +62,10 @@ class Run:
     commit: str
     repo: str
     port: int = 22
+    #: Opt-in trust-on-first-use. The default is `StrictHostKeyChecking=yes`: this
+    #: script runs commands as root on the target, so "the first key wins forever" is
+    #: exactly the window an attacker on the path needs (audit S-DEP-21).
+    accept_new: bool = False
     steps: list[Step] = field(default_factory=list)
 
 
@@ -71,7 +75,13 @@ def ssh_command(run: Run, script: str) -> list[str]:
     ``BatchMode=yes`` turns any interactive prompt into an immediate failure instead of
     a hang: a deploy script that stops to ask for a passphrase looks identical to a
     broken network from the outside.
+
+    Host keys are verified by default. The old default was ``accept-new``, which pins
+    whatever key answers the *first* connection — and that connection is the one where
+    a deploy script ships a root password or a token. An operator deploying to a
+    genuinely new box opts in explicitly with ``--accept-new``.
     """
+    check = "accept-new" if run.accept_new else "yes"
     argv = [
         "ssh",
         "-o",
@@ -79,7 +89,7 @@ def ssh_command(run: Run, script: str) -> list[str]:
         "-o",
         "ConnectTimeout=10",
         "-o",
-        "StrictHostKeyChecking=accept-new",
+        f"StrictHostKeyChecking={check}",
         "-p",
         str(run.port),
     ]
@@ -431,6 +441,11 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--user", default="root")
     parser.add_argument("--port", type=int, default=22)
     parser.add_argument("--key", default=None, help="path passed to ssh -i; never read here")
+    parser.add_argument(
+        "--accept-new",
+        action="store_true",
+        help="pin the host key on first connection (trust-on-first-use); default is strict",
+    )
     parser.add_argument("--dir", dest="directory", default="/opt/soapbot")
     parser.add_argument("--repo", default="https://github.com/Soa4P/soapbot.git")
     # A branch, not a SHA. Pinning a commit here means every fresh deploy silently
@@ -461,7 +476,14 @@ def main(argv: list[str]) -> int:
         commit=args.commit,
         repo=args.repo,
         port=args.port,
+        accept_new=args.accept_new,
     )
+    if args.accept_new:
+        print(
+            "note: --accept-new pins whatever host key answers this first connection; "
+            "pre-add the key to known_hosts if you have one out of band.",
+            file=sys.stderr,
+        )
     if args.verify:
         run.steps = build_verify_steps(run)
     elif args.backup:

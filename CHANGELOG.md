@@ -10,6 +10,45 @@
 
 ## [Unreleased]
 
+### 协议面：可部署的 end 骨架（Backend 接口 + systemd 单元 + 文档）
+
+原来错在哪：上一轮的参考端是一个测试夹具——握手、动作、事件注入都在，但它是单文件
+demo，没有后端接口、没有部署形态，想接真实平台只能改参考端源码；"协议端可替换"停
+在纸面上。
+
+现在：把服务端拆成 `protocol/end_service.py`（认证/握手/动作校验与分派/事件序号/
+单客户端规则）与 `ProtocolBackend` 抽象（`send_message`/`get_login_info`/
+`get_group_info`/`get_group_member_info` + 可选的 start/stop），后端通过
+`publish_message` 把平台事件送上线。参考端改为该服务 + `ReferenceBackend`
+（内存假实现，不登录、不出网），公开 API 保持兼容。新增 `--backend module:Class`
+显式加载操作者后端（默认 reference）、`deploy/soapbot-protocol-end.service`
+（soapbot 账户 + 同款沙箱 + EnvironmentFile 令牌）与 `docs/protocol-end.md`
+（如何写自己的后端、systemd 安装、一致性套件）。后端异常映射为
+`unsupported_capability`/`internal`（正文不回显）；日志只记动作名、场景与段数量，
+不记目标 id，后端异常也只记类名（异常文本可能带正文）。服务端拒绝非回环监听，
+单客户端槽在握手前就占位（并发的两个客户端不会都收到 `hello_ok`），心跳在没有客户端
+时跳过而不是让任务死掉。实测还发现一处兼容性坑：`Settings` 的未知 `SOAPBOT_*` 校验把
+`SOAPBOT_PROTOCOL_TOKEN` 当成拼写错误，end 一启动就在 import 阶段失败；该键现在登记为
+env-only（不是 Settings 字段，避免令牌随模型被 dump），`.env` 文件审计同步放行。
+新增 `tests/test_protocol_end_service.py`（14 项）与 1 条配置回归。
+**仍不提供任何真实个人号后端**。
+
+### 审计 Low 第十五批：部署脚本默认校验主机密钥，隔离文档澄清 SIGKILL 边界（S-DEP-21、S-PLUG-10）
+
+原来错在哪：`deploy_remote.py` 以 root 在目标机执行命令，却默认
+`StrictHostKeyChecking=accept-new`——首次连接遇到哪个主机密钥就永久信任哪个，而这
+一次连接正是携带部署凭据的那一次，路径上的攻击者只需赢一次（S-DEP-21）。隔离文档
+的 I4 表格写着 `os.kill(getppid(), SIGKILL)` 后「主机存活」，但那只对**一次性
+runner**成立：常驻 worker 的父进程就是机器人本体，未配置 `PLUGIN_RUN_UID` 时同 uid
+的子进程能直接杀死宿主；文档把"进程边界"说成了"恶意插件边界"（S-PLUG-10）。
+
+现在：`deploy_remote.py` 默认 `StrictHostKeyChecking=yes`，对全新机器需显式
+`--accept-new`（TOFU）并在 stderr 打印告警；`docs/plugin-isolation.md` 增加边界澄清
+段并修正 A4 判据——一次性 runner 主机存活，常驻 worker 只有在 `PLUGIN_RUN_UID`
+（POSIX）或容器下才成立，Windows 无等价机制。新增
+`tests/test_deploy_remote_hostkey.py`（3 项：默认 strict、显式 TOFU、dry-run 只在
+TOFU 时告警）。
+
 ### 审计 Low 第十四批：环境继承门禁补齐写法，安装层安全属性进门禁（S-DOC-03、S-DEP-25）
 
 原来错在哪：禁止子进程继承宿主环境的 AST 门禁只认识四种写法（`os.environ`、

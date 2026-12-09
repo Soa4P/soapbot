@@ -1099,7 +1099,7 @@ class Settings(BaseSettings):
             for key in os.environ
             if key.startswith(prefix)
             and key[len(prefix) :] not in known
-            and key[len(prefix) :] not in _BOOTSTRAP_KEYS
+            and key[len(prefix) :] not in _NON_SETTING_KEYS
         )
         if not unknown:
             return self
@@ -1145,9 +1145,16 @@ class Settings(BaseSettings):
             (self.data_dir / sub).mkdir(parents=True, exist_ok=True)
 
 
-#: Keys that are machinery rather than settings, so their absence from ``model_fields``
-#: is correct. Shared by the validator and the file audit so the two cannot disagree.
-_BOOTSTRAP_KEYS = frozenset({"ENV_FILE"})
+#: Keys that are machinery or env-only secrets rather than settings, so their absence
+#: from ``model_fields`` is correct. Shared by the validator and the file audit so the
+#: two cannot disagree.
+#:
+#: ``ENV_FILE`` selects which file the settings machinery reads. ``PROTOCOL_TOKEN`` is
+#: the shared secret consumed by ``soapbot.protocol`` (the end reads it; adapters use
+#: ``access_token: env:SOAPBOT_PROTOCOL_TOKEN``). It is deliberately *not* a Settings
+#: field: a field would land in ``settings`` and in anything that dumps the model,
+#: which is the opposite of what a bearer token needs.
+_NON_SETTING_KEYS = frozenset({"ENV_FILE", "PROTOCOL_TOKEN"})
 
 
 def unknown_env_keys(path: Path) -> list[str]:
@@ -1183,7 +1190,7 @@ def unknown_env_keys(path: Path) -> list[str]:
             continue
         seen.add(key)
         stem = key[len(prefix) :]
-        if stem in known or stem in _BOOTSTRAP_KEYS:
+        if stem in known or stem in _NON_SETTING_KEYS:
             continue
         close = difflib.get_close_matches(stem, known, n=1, cutoff=0.7)
         findings.append(f"{key} (did you mean SOAPBOT_{close[0]}?)" if close else key)

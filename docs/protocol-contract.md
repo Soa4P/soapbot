@@ -162,14 +162,19 @@ python scripts/check_protocol_conformance.py \
 套件独立于适配器实现：它自己说线协议，所以适配器与端共有的 bug 不会让检查通过。
 `tests/test_protocol_conformance.py` 用四个故意坏掉的端证明套件不是永远绿。
 
-## 参考协议端
+## 参考协议端与可部署骨架
 
 ```bash
+# 参考后端（内存假实现，不登录账号）
 python -m soapbot.protocol.reference_end --token "$SOAPBOT_PROTOCOL_TOKEN" --port 6701
+
+# 可部署的 end 骨架（自带 systemd 单元与后端接口）
+python -m soapbot.protocol.end_service --token "$SOAPBOT_PROTOCOL_TOKEN" --port 6701
 ```
 
-它实现完整契约（握手、能力、动作、事件注入），**不登录任何账号、不发起任何外部连接**。
-自研协议端可以从它起步：保留框架，替换成真实后端。
+两者共用同一个服务端（认证/握手/动作分派/事件推送）；差别只在后端。**如何写自己的
+后端、如何装成 systemd 服务**，见 [protocol-end.md](protocol-end.md)。生产环境用
+`SOAPBOT_PROTOCOL_TOKEN` 环境变量传令牌（服务端默认读它）；`--token` 只适合临时调试。
 
 ## 配置
 

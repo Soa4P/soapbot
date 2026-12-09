@@ -118,6 +118,14 @@ c._observed_sessions.add("onebot11:group:999999999")   # 再 send 即可向任�
 | 返回 `object()` | `CRASHED` 非可序列化 |
 | `import soapbot` | `CRASHED` 导入失败 |
 
+> **边界澄清（审计 S-PLUG-10）**：上表的「主机存活」测的是**一次性 runner**——插件进程
+> 的父进程是 runner，不是机器人本体。**常驻 worker**（supervisor 模式）的父进程就是宿主；
+> 未配置 `PLUGIN_RUN_UID` 时两者同 uid，插件执行 `os.kill(os.getppid(), SIGKILL)` 会直接
+> 杀死机器人。进程边界防的是崩溃、挂死、`monkeypatch` 污染这类"坏掉"的行为，**不防同
+> uid 的主动恶意进程**。真实边界是容器或独立身份：设置 `PLUGIN_RUN_UID`（POSIX）后
+> worker 以另一 uid 运行，"不能杀宿主 / 不能改写宿主文件"才成立；Windows 没有等价机制，
+> 需要容器。
+
 ---
 
 ### I5 · 插件 API 的"仅本机"只是假设【中危 · 已修复】
@@ -229,7 +237,7 @@ $env:PYTHONPATH="f:/soapbot/src"
 | A1 授权不可自改 | `test_i1_*`（4 项） | 三种写法均抛异常，且授权集合不变 |
 | A2 存储不可跨界 | `test_i2_*`（4 项） | 外键访问 `KeyError`；正常命名空间仍可用 |
 | A3 发送不可越界 | `test_i3_*`（6 项） | 无令牌写入被拒；未观察会话被拒；卸载即撤销 |
-| A4 崩溃不传主机 | `test_i4_os_exit_*` / `test_i4_sigkill_*` | 主机进程存活 |
+| A4 崩溃不传主机 | `test_i4_os_exit_*` / `test_i4_sigkill_*` | 一次性 runner：主机存活；常驻 worker：需配置 `PLUGIN_RUN_UID`（见 I4 边界澄清） |
 | A5 挂死可回收 | `test_i4_infinite_loop_times_out` | <6s 返回超时，主机存活 |
 | A6 异常不泄露 | `test_i4_exception_message_*` | 异常消息中的 token 不出现 |
 | A7 子进程不可 import 宿主 | `test_i4_child_cannot_import_host_package` | 抛 `PluginCrashedError` |
