@@ -105,18 +105,80 @@ def _forbid_in(paths: list[Path], needle: str, code: str, level: str, detail: st
     )
 
 
-def _is_os_environ(node: ast.expr) -> bool:
-    """Whether ``node`` evaluates to the host environment mapping."""
+def _is_os_environ(node: ast.expr, aliases: frozenset[str] = frozenset()) -> bool:
+    """Whether ``node`` evaluates to the host environment mapping.
+
+    Every spelling below reaches a child process with the *host* environment attached,
+    so each one is the same defect (audit S-DOC-03). The list used to stop at the
+    literal attribute and its ``copy()``/``dict()`` wrappers; the added shapes are the
+    ones a reviewer under time pressure actually writes:
+
+    * ``dict(**os.environ)`` — the ``**`` keyword is not an argument;
+    * ``os.environ | {...}`` — dict union;
+    * ``{k: v for k, v in os.environ.items()}`` — comprehension;
+    * ``host = os.environ`` / ``host = os.environ.copy()`` — a local alias, collected
+      per module by :func:`_collect_env_aliases`.
+    """
+    if isinstance(node, ast.Name):
+        return node.id in aliases
     if isinstance(node, ast.Attribute) and node.attr == "environ":
         return isinstance(node.value, ast.Name) and node.value.id == "os"
     if isinstance(node, ast.Call):
         # ``os.environ.copy()`` and ``dict(os.environ)`` are the same leak spelled
         # differently; catching only the literal unpacking invites the rewrite.
         if isinstance(node.func, ast.Attribute) and node.func.attr == "copy":
-            return _is_os_environ(node.func.value)
+            return _is_os_environ(node.func.value, aliases)
         if isinstance(node.func, ast.Name) and node.func.id == "dict":
-            return bool(node.args) and _is_os_environ(node.args[0])
+            if node.args and _is_os_environ(node.args[0], aliases):
+                return True
+            # ``dict(**os.environ)``: a ``**`` keyword has ``arg is None``.
+            return any(
+                keyword.arg is None and _is_os_environ(keyword.value, aliases)
+                for keyword in node.keywords
+            )
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+        return _is_os_environ(node.left, aliases) or _is_os_environ(node.right, aliases)
+    if isinstance(node, ast.DictComp):
+        for generator in node.generators:
+            source = generator.iter
+            if _is_os_environ(source, aliases):
+                return True
+            if (
+                isinstance(source, ast.Call)
+                and isinstance(source.func, ast.Attribute)
+                and source.func.attr == "items"
+                and _is_os_environ(source.func.value, aliases)
+            ):
+                return True
     return False
+
+
+def _collect_env_aliases(tree: ast.AST) -> frozenset[str]:
+    """Names in this module that were assigned the host environment (S-DOC-03).
+
+    One assignment pass is not enough (``a = os.environ; b = a``), so this iterates to a
+    fixpoint. It is deliberately flow-insensitive: a name that *ever* held the host
+    environment is treated as holding it for the whole module. That can report a stale
+    assignment as an offence, which is the direction a security gate should err in.
+    """
+    aliases: set[str] = set()
+    changed = True
+    while changed:
+        changed = False
+        for node in ast.walk(tree):
+            targets: list[ast.expr] = []
+            value: ast.expr | None = None
+            if isinstance(node, ast.Assign):
+                targets, value = node.targets, node.value
+            elif isinstance(node, ast.AnnAssign) and node.value is not None:
+                targets, value = [node.target], node.value
+            if value is None or not _is_os_environ(value, frozenset(aliases)):
+                continue
+            for target in targets:
+                if isinstance(target, ast.Name) and target.id not in aliases:
+                    aliases.add(target.id)
+                    changed = True
+    return frozenset(aliases)
 
 
 def _subprocess_shell_name(node: ast.expr) -> str:
@@ -184,6 +246,7 @@ def _forbid_host_env(code: str, level: str, detail: str) -> Result:
             tree = ast.parse(_text(path))
         except SyntaxError:  # pragma: no cover - the lint gate owns syntax
             continue
+        aliases = _collect_env_aliases(tree)
         for node in ast.walk(tree):
             where = ""
             if isinstance(node, ast.Dict):
@@ -191,14 +254,14 @@ def _forbid_host_env(code: str, level: str, detail: str) -> Result:
                 # ``None`` in ``keys`` and the same length in ``values``, but being
                 # explicit here keeps the intent readable.
                 if any(
-                    key is None and _is_os_environ(value)
+                    key is None and _is_os_environ(value, aliases)
                     for key, value in zip(node.keys, node.values, strict=False)
                 ):
                     where = "**os.environ"
             elif (
                 isinstance(node, ast.keyword)
                 and node.arg == "env"
-                and _is_os_environ(node.value)
+                and _is_os_environ(node.value, aliases)
             ):
                 where = "env=os.environ"
             if where:

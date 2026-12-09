@@ -291,3 +291,47 @@ def test_each_escape_surface_is_a_blocking_finding(
             text = text + replacement + "\n"
     findings = _escape_findings(tmp_path, text)
     assert findings.get(key) == "block", f"{key} 没有被拦住：{findings}"
+
+
+# ------------------------------------------------ installation hardening (S-DEP-25)
+def test_the_installation_hardening_gate_runs_on_the_real_scripts() -> None:
+    """The properties a deployment depends on are checked by a gate, not by prose."""
+    report = check_deploy.verify()
+    codes = {finding.code for finding in report.findings}
+    for code in (
+        "install.unit-user",
+        "install.env-file",
+        "install.sandbox-umask",
+        "harden.acl-inherit",
+        "bootstrap.unit-user",
+    ):
+        assert code in codes, code
+    assert not [f for f in report.findings if f.level == "block"]
+
+
+def _without_line(monkeypatch: pytest.MonkeyPatch, path: Path, needle: str) -> None:
+    original = check_deploy._read
+
+    def fake(target: Path) -> str:
+        text = original(target)
+        if target == path:
+            return "\n".join(line for line in text.splitlines() if needle not in line)
+        return text
+
+    monkeypatch.setattr(check_deploy, "_read", fake)
+
+
+def test_a_unit_without_a_service_user_is_blocked(monkeypatch: pytest.MonkeyPatch) -> None:
+    """S-DEP-05 regression: the panel must not silently go back to running as root."""
+    _without_line(monkeypatch, check_deploy.INSTALL_SH, 'echo "User=$SERVICE_USER"')
+    report = check_deploy.Report()
+    check_deploy.check_installation_hardening(report)
+    assert any(f.code == "install.unit-user" and f.level == "block" for f in report.findings)
+
+
+def test_a_unit_without_the_env_file_is_blocked(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The installer writes data/.env; a unit without EnvironmentFile ignores it."""
+    _without_line(monkeypatch, check_deploy.INSTALL_SH, "EnvironmentFile=$ENV_FILE")
+    report = check_deploy.Report()
+    check_deploy.check_installation_hardening(report)
+    assert any(f.code == "install.env-file" and f.level == "block" for f in report.findings)

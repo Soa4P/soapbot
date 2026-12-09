@@ -126,7 +126,7 @@ docker compose -f deploy/docker-compose.yml up -d --build
 > 14 项全 PASS，`systemctl reboot` 后容器自行回到 `Up (healthy)`、复跑仍 14/14。证据与
 > 9 条验收命令见 [`docs/deploy-layer.md` §8.2](deploy-layer.md)。
 >
-> 注意区分两类证据：`check_deploy.py`（17 项：16 通过 + 1 告警）是静态检查，只证明配置文件里写了
+> 注意区分两类证据：`check_deploy.py`（37 项：36 通过 + 1 告警）是静态检查，只证明配置文件里写了
 > `read_only: true`；真机验收证明的是容器起得来、重启能自愈。前者不能替代后者。
 
 ### 前端

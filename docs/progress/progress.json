@@ -1,7 +1,7 @@
 {
   "title": "soapbot 完整化路线",
   "subtitle": "从「单链路可跑」到「可交付 + 对标 AstrBot」",
-  "updated_at": "2026-12-09T01:20:37+08:00",
+  "updated_at": "2026-12-09T12:37:09+08:00",
   "current": null,
   "phases": [
     {
@@ -4044,6 +4044,18 @@
           "name": "install.sh 的 systemd 缺口（S-DEP-05 残留）：专用账户 + EnvironmentFile + 沙箱",
           "status": "done",
           "note": "部署新机时实测：install.sh 写的 unit 没有 User=（面板以 root 运行，bootstrap.py 的修复没有落到这条路径）且没有 EnvironmentFile（服务根本不读 data/.env；默认 host/port 恰好相同所以只在 --port 时暴露）。现在安装器创建 soapbot 系统账户、chown data/config、.env 0640，unit 增加 User=/Group=/Environment/EnvironmentFile 与 bootstrap.py 同款沙箱（ProtectSystem=strict 等）、ReadWritePaths 带 '-' 容忍 config 不存在；useradd 不可用时明确告警并回退 root。tests/test_install_scripts.py 新增 3 项（专用账户、ENV 文件、沙箱指令）；bash -n 通过"
+        },
+        {
+          "id": "a24-t25",
+          "name": "Low 第十四批（一）：环境继承 AST 门禁补齐写法（S-DOC-03）",
+          "status": "done",
+          "note": "门禁原只认 os.environ / .copy() / dict(os.environ) / {**os.environ}；新增 dict(**os.environ)、字典并集、字典推导，以及按模块的别名收集（host = os.environ / .copy() 迭代到不动点，流不敏感宁可多报）。tests/test_security_boundaries.py 新增『新写法必须被抓』用例（≥4 条证据），旧的『文档引用旧泄露不算违规』仍成立。"
+        },
+        {
+          "id": "a24-t26",
+          "name": "Low 第十四批（二）：安装/部署层安全属性进门禁（S-DEP-25）",
+          "status": "done",
+          "note": "check_deploy.py 新增 check_installation_hardening：Linux 单元 User=/Group=/EnvironmentFile/chmod 700/属主交接/NoNewPrivileges/ProtectSystem=strict/UMask=0077；Windows -Account/New-ScheduledTaskPrincipal/-RunLevel Limited/OICI ACL 继承；跨平台引导脚本 User=。每项打印证据行；新增 3 条测试（真实脚本全绿 + 去掉 User=/EnvironmentFile 必须阻断）。deploy_check 计数 17→37（36 通过 + 1 告警），文档同步。"
         }
       ],
       "goal": "把外部审计的结论变成可追溯的修复与登记，而不是一份报告"
@@ -4214,10 +4226,10 @@
     }
   ],
   "verification": {
-    "pytest": "2868 passed, 22 skipped",
+    "pytest": "2872 passed, 22 skipped",
     "ruff": "All checks passed",
     "contrast": "PASS（14 组色对）",
-    "deploy_check": "静态 0 阻断 / 1 告警 / 16 通过（共 17 条 finding）；真机容器部署 2026-10-30 实测通过（deploy-layer.md §8.1）",
+    "deploy_check": "静态 0 阻断 / 1 告警 / 36 通过（共 37 条 finding，含安装/部署层安全属性门禁）；真机容器部署 2026-10-30 实测通过（deploy-layer.md §8.1）",
     "deps": "依赖清单一致",
     "clean_venv": "pip install . 成功并实际启动，/api/health 200",
     "docker_runtime": "已验证（2026-10-30 真机 14/14 PASS，systemctl reboot 后容器自愈，见 deploy-layer.md §8.2）"

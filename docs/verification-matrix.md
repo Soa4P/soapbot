@@ -43,7 +43,7 @@
 | 闲置边界折叠（调度器第三单元） | `memory/idle_fold.py`（IdleFoldRunner：双门 → 引擎增量折叠 → save_summary 水印写入；Dream 提炼步：候选对 → LIGHT 槽模型提炼 → L2 + vet）、`core/scheduler.py`（第三单元 + docstring/purpose 更新）、`core/builder.py`（engine+memory 就绪时装配；dream 双门构造 extractor） | `tests/test_idle_fold.py`（10 项：门三态经 runner 体现、折叠写入水印且 `latest_summary_meta` 读回非 epoch、无新候选不写重复行、compressor 失败隔离、每轮上限、调度器驱动与异常隔离、builder 接线静态断言）；`tests/test_dream_extraction.py`（6 项：提炼先于折叠且不阻断、dream 关闭零提炼、vet 隔离+审计、当日预算上限、失败不阻断、水印协同只提炼新候选）；`tests/test_memory_layers.py` 保留门语义（写路径职责移交 runner） | — | **仅自动**（真机长对话前缀缓存收益待部署实测） |
 | 可访问性静态规则 | `scripts/check_a11y.py` | 32 个组件 × 4 条规则（按钮名称、点击目标可聚焦、img 有 alt、对话框有语义） | 规则查出两处表格行只能鼠标点击，已补 `tabindex` 与 Enter/Space。**但这两行的键盘路径只由模板断言覆盖**：本机没有已配置的人格与会话，表格为空，浏览器里按不到那一行 | **仅自动**（键盘实测缺数据） |
 | 测试断层扫描 | `scripts/check_test_gaps.py` | 孤儿模块基线（12 个）+ 文档数字与看板一致性 | 扫出 19 个无人引用的模块与 1 处过期数字；补测后逐步降为 9（`core/bus.py` 有了 `test_event_bus_contract.py` 就该从基线里删掉，否则「没人看」成了常态）；新增 `qzone-diary` / `qzone-watch` 与 `warmth-observer` 三个示例插件的 `main.py` 与既有示例插件同等对待，基线升为 12 | **自动 + 实测** |
-| 容器部署 | `deploy/docker-compose.yml`、`deploy/Dockerfile` | `scripts/check_deploy.py`（静态，17 项：16 通过 + 1 告警） | 雨云 Ubuntu 24.04 真机：镜像 430 MB、`Up (healthy)`、`uid=10001`、只读根、`tini`、`doctor: PASS`、`down/up` 后 `/data` 数据不变、设置写入后 `/data/.env` 落盘且重启可读回。§8 九条全过，见 `deploy-layer.md` §8.1 | **自动 + 实测** |
+| 容器部署 | `deploy/docker-compose.yml`、`deploy/Dockerfile` | `scripts/check_deploy.py`（静态，37 项：36 通过 + 1 告警，含安装/部署层安全属性门禁） | 雨云 Ubuntu 24.04 真机：镜像 430 MB、`Up (healthy)`、`uid=10001`、只读根、`tini`、`doctor: PASS`、`down/up` 后 `/data` 数据不变、设置写入后 `/data/.env` 落盘且重启可读回。§8 九条全过，见 `deploy-layer.md` §8.1 | **自动 + 实测** |
 | 上游连通性静态检查 | `security/posture.py` | `tests/test_posture.py`（7 项：空配置、缺文件、坏 YAML、本机端点、明文 http、远端、进报告） | `python -m soapbot.cli doctor` 实跑，输出 `[warn] provider.upstream (medium)` | **自动 + 实测** |
 | `doctor --probe` 网络探测 | `security/posture.py`、`cli.py` | `test_posture.py`：401 ⇒ 可达、503 ⇒ 不可达（mock transport，规则本身）；另有本地回环服务端的 Socket 测试 | 只对本地回环跑过。**本机回环被拦截返回 502，那条 Socket 测试在此环境会 skip**，规则由 mock 版覆盖 | **仅自动**（真实云端探测**未验证**） |
 | 进度看板契约 | `docs/progress/` | `tests/test_progress_board.py`（8 项：时间戳带时区、状态枚举、blocked 必须写原因、done 不得留未完成文件） | 浏览器打开：显示「最后更新 32 秒前」，无陈旧横幅 | **自动 + 实测** |
@@ -132,7 +132,7 @@ python -m soapbot.cli start
 ## 四、复现这套结论
 
 ```bash
-# 全量测试（本机基线：2868 passed / 22 skipped；另有 1 条 opt-in 的真实 MCP 测试）
+# 全量测试（本机基线：2872 passed / 22 skipped；另有 1 条 opt-in 的真实 MCP 测试）
 PYTHONPATH=src SOAPBOT_ENABLE_RUNTIME=false python -m pytest -q
 
 # 静态门禁
