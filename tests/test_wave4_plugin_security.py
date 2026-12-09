@@ -425,8 +425,13 @@ TEST_KEY = b"anEqA6vBsp9UxvtWxfviD78MNZ3PAIB2_G6AY8zDepY="
 TEST_KEY_2 = b"Zm9vYmFyYmF6cXV1eGNvcmdlZ3JhdWx0Z2FycGx5Z2g="
 
 
-def test_storage_is_encrypted_at_rest() -> None:
-    """A plugin's stored token must not be readable from the raw backend."""
+def test_storage_values_are_ciphertext_in_the_backend() -> None:
+    """A plugin's stored token must not be readable from the raw backend.
+
+    Named for what it proves: the backend mapping holds ``enc:v1:`` ciphertext. It is
+    in-memory (no at-rest persistence yet, S-PLUG-15), so "encrypted at rest" would be
+    a claim this test cannot make.
+    """
     box = SecretBox(key=TEST_KEY)
     backend: dict[str, dict] = {}
     from soapbot.plugins.sandbox import EncryptedPluginStorage

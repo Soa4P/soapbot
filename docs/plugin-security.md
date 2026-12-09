@@ -123,9 +123,13 @@ surface 到达宿主侧路由（构造时注入、能力每次重查），不再
 
 对应测试：`test_ssrf_targets_are_blocked`（13 例）、`test_public_urls_are_allowed`、`test_dns_answer_to_private_range_is_blocked`、`test_http_client_rejects_forbidden_headers`、`test_plugin_worker_http.py`（6 例：surface 调 fetch、位置参数兼容、无能力拒绝、router 构造带客户端、facade 形状、真实 worker 往返）
 
-## 6. 敏感数据：加密落库、命名空间隔离、审计脱敏
+## 6. 敏感数据：加密（内存态）、命名空间隔离、审计脱敏
 
-- **加密**：`EncryptedPluginStorage` 用 Fernet，存储边界即加密。数据库 dump / 备份 / `git add data/` 都拿不到明文
+- **加密（当前仅内存态）**：`EncryptedPluginStorage` 用 Fernet，值在宿主内存里以
+  `enc:v1:` 密文形式保存；即使有人转储了这份映射，看到的也不是明文。**实现尚未落盘**：
+  后端是一个进程内 dict，重启后插件 storage 为空（S-PLUG-15；持久化需要表结构与密钥
+  轮换设计，登记为后续工作）。因此"数据库 dump / 备份拿到明文"这条风险目前不存在，
+  代价是插件状态不跨重启保留——不要把它当持久化存储用。
 - **无密钥即拒绝**：主密钥缺失时 `ctx.storage` 抛 `StorageUnavailable`，隔离 worker 的
   `storage.set` 抛同一异常。**不**回落到明文存储——插件侧区分不出两者，回落只会让
   密钥静默落进数据库；等发现时备份早已被拷走。缺密钥是加载期可见的运维错误
@@ -133,7 +137,7 @@ surface 到达宿主侧路由（构造时注入、能力每次重查），不再
 - **类型约束**：值必须 JSON 可序列化 —— 防止插件存入活对象引用，让后续代码信任它
 - **审计脱敏**：键名含 `token`/`secret`/`key`/`password` 自动打码；插件的异常消息**只记类型不记内容**（插件控制的消息可能含凭据）
 
-对应测试：`test_storage_is_encrypted_at_rest`、`test_storage_namespaces_are_isolated`、`test_storage_key_traversal_is_refused`（6 例）、`test_plugin_secret_never_appears_in_audit`、`test_encrypted_storage_roundtrip_with_wrong_key_fails`
+对应测试：`test_storage_values_are_ciphertext_in_the_backend`、`test_storage_namespaces_are_isolated`、`test_storage_key_traversal_is_refused`（6 例）、`test_plugin_secret_never_appears_in_audit`、`test_encrypted_storage_roundtrip_with_wrong_key_fails`
 
 最后一项值得单说：错密钥时 `get()` 返回默认值而非半解密乱码。返回乱码更危险 —— 调用方会当成合法数据。
 
