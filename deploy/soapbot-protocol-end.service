@@ -1,0 +1,47 @@
+[Unit]
+Description=soapbot protocol end (soapbot.protocol v1)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# The end is a separate process from the bot on purpose: it holds the platform
+# session, so a bug or a hostile peer in one must not share an address space with the
+# other. Its only inputs are loopback WebSocket frames with a bearer token.
+User=soapbot
+Group=soapbot
+WorkingDirectory=/opt/soapbot
+Environment=PYTHONUNBUFFERED=1
+# Import the checkout the unit is deployed with, whether the venv installed the
+# package editable or copied it into site-packages.
+Environment=PYTHONPATH=/opt/soapbot/src
+# SOAPBOT_PROTOCOL_TOKEN=<long random value>; file owned soapbot, mode 0600.
+EnvironmentFile=/opt/soapbot/data/protocol-end.env
+# Replace `--backend reference` with `--backend your_module:YourBackend` once you have
+# a real platform backend. `reference` never logs into anything; it is a demo.
+ExecStart=/opt/soapbot/.venv/bin/python -m soapbot.protocol.end_service --port 6701 --backend reference
+Restart=always
+RestartSec=5
+
+# Same conservative sandbox as the bot's unit. The end needs no writable host paths
+# beyond an optional log directory; '-' tolerates its absence.
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+RestrictNamespaces=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+UMask=0077
+ReadWritePaths=-/opt/soapbot/data
+
+[Install]
+WantedBy=multi-user.target

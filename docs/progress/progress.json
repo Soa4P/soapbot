@@ -1,7 +1,7 @@
 {
   "title": "soapbot 完整化路线",
   "subtitle": "从「单链路可跑」到「可交付 + 对标 AstrBot」",
-  "updated_at": "2026-12-09T12:37:09+08:00",
+  "updated_at": "2026-12-09T12:48:00+08:00",
   "current": null,
   "phases": [
     {
@@ -4056,6 +4056,18 @@
           "name": "Low 第十四批（二）：安装/部署层安全属性进门禁（S-DEP-25）",
           "status": "done",
           "note": "check_deploy.py 新增 check_installation_hardening：Linux 单元 User=/Group=/EnvironmentFile/chmod 700/属主交接/NoNewPrivileges/ProtectSystem=strict/UMask=0077；Windows -Account/New-ScheduledTaskPrincipal/-RunLevel Limited/OICI ACL 继承；跨平台引导脚本 User=。每项打印证据行；新增 3 条测试（真实脚本全绿 + 去掉 User=/EnvironmentFile 必须阻断）。deploy_check 计数 17→37（36 通过 + 1 告警），文档同步。"
+        },
+        {
+          "id": "a24-t27",
+          "name": "Low 第十五批（一）：deploy_remote 默认校验主机密钥（S-DEP-21）",
+          "status": "done",
+          "note": "原默认 StrictHostKeyChecking=accept-new：以 root 执行部署命令、首连遇到哪个密钥就永久信任哪个，而首连正是携带凭据的那次。现在默认 yes，全新机器需显式 --accept-new（TOFU）并打印 stderr 告警；新增 tests/test_deploy_remote_hostkey.py 3 项。"
+        },
+        {
+          "id": "a24-t28",
+          "name": "Low 第十五批（二）：隔离文档澄清 SIGKILL 边界（S-PLUG-10）",
+          "status": "done",
+          "note": "I4 表格的『主机存活』只对一次性 runner 成立；常驻 worker 的父进程就是宿主，未配置 PLUGIN_RUN_UID 时同 uid 子进程可 SIGKILL 宿主。docs/plugin-isolation.md 增加边界澄清段并修正 A4 判据：一次性 runner 成立，常驻 worker 只在独立 uid（POSIX）或容器下成立，Windows 无等价机制。"
         }
       ],
       "goal": "把外部审计的结论变成可追溯的修复与登记，而不是一份报告"
@@ -4221,12 +4233,18 @@
           "name": "文档挂链与门禁",
           "status": "done",
           "note": "docs/architecture.md §6.3 挂链；config/adapters.yaml 示例 D；CHANGELOG；verification-matrix 行；check_test_gaps/文档计数/孤立文档门禁通过。"
+        },
+        {
+          "id": "a26-t6",
+          "name": "可部署 end 骨架：Backend 抽象 + systemd 单元 + 自研后端文档",
+          "status": "done",
+          "note": "protocol/end_service.py 拆出服务端（认证/握手/动作分派/事件/单客户端），ProtocolBackend 四动作接口 + start/stop 钩子；参考端改为该服务 + ReferenceBackend（API 兼容）。新增 --backend module:Class、deploy/soapbot-protocol-end.service（soapbot 用户 + 沙箱 + EnvironmentFile 令牌）、docs/protocol-end.md；异常映射 unsupported_capability/internal（不回显正文），日志只记场景+段数量。tests/test_protocol_end_service.py 10 项。仍不提供真实个人号后端。"
         }
       ]
     }
   ],
   "verification": {
-    "pytest": "2872 passed, 22 skipped",
+    "pytest": "2890 passed, 22 skipped",
     "ruff": "All checks passed",
     "contrast": "PASS（14 组色对）",
     "deploy_check": "静态 0 阻断 / 1 告警 / 36 通过（共 37 条 finding，含安装/部署层安全属性门禁）；真机容器部署 2026-10-30 实测通过（deploy-layer.md §8.1）",

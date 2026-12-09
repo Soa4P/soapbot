@@ -83,6 +83,25 @@ def test_the_env_file_bootstrap_variable_is_not_treated_as_a_typo(
     Settings()  # must not raise
 
 
+def test_the_protocol_token_is_env_only_and_not_a_typo(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    """The protocol end reads ``SOAPBOT_PROTOCOL_TOKEN`` from the environment.
+
+    It is intentionally not a Settings field (a field would be dumped with the model).
+    Before this allowance, the exact env file the systemd unit tells operators to write
+    made the validator reject ``SOAPBOT_PROTOCOL_TOKEN`` and the end failed at import.
+    """
+    from soapbot.config import unknown_env_keys
+
+    monkeypatch.setenv("SOAPBOT_PROTOCOL_TOKEN", "env-only-secret")
+    Settings()  # must not raise
+
+    env = tmp_path / ".env"
+    env.write_text("SOAPBOT_PROTOCOL_TOKEN=env-only-secret\n", encoding="utf-8")
+    assert unknown_env_keys(env) == []
+
+
 # ---------------------------------------------------------- .env file audit
 
 
