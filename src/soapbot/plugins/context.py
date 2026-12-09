@@ -638,7 +638,15 @@ class PluginContext:
         """
         from soapbot.plugins.surfaces import SurfaceRouter
 
-        return SurfaceRouter(guard=self._guard, plugin=self.plugin, audit=self._audit)
+        return SurfaceRouter(
+            guard=self._guard,
+            plugin=self.plugin,
+            audit=self._audit,
+            # Same factory ``ctx.http`` uses; surfaces that need HTTP (qzone/bili
+            # view do not, but a router built here should be usable for any approved
+            # surface) get a client with this plugin's guard instead of None.
+            http_client=self._http_factory(self._guard),
+        )
 
     async def qzone_read(self, action: str, params: dict | None = None) -> dict:
         """Read 空间/说说 through the host's vetted protocol gateway."""

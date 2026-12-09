@@ -428,6 +428,63 @@ class _Caller:
         return {field: getattr(self, field) for field in self.__slots__}
 
 
+class _RemoteHttp:
+    """Worker-side stand-in for ``SafeHttpClient`` (property on the façade).
+
+    Only ``fetch`` is part of the contract; ``__call__`` keeps the pre-#166 worker
+    spelling ``await ctx.http("GET", url)`` from breaking. Every call still crosses
+    the pipe as ``http.request`` and is re-authorized in the parent.
+    """
+
+    async def fetch(self, method, url, *, headers=None, body=None, timeout=None):
+        kwargs: dict[str, Any] = {}
+        if headers is not None:
+            kwargs["headers"] = {str(k): str(v) for k, v in dict(headers).items()}
+        if body is not None:
+            kwargs["body"] = str(body)
+        if timeout is not None:
+            kwargs["timeout"] = str(float(timeout))
+        return _call(
+            "http.request",
+            {"method": str(method), "url": str(url), "kwargs": kwargs},
+        )
+
+    async def __call__(self, *args, **kwargs):
+        method = str(args[0]) if args else "GET"
+        url = str(args[1]) if len(args) > 1 else ""
+        return await self.fetch(method, url, **kwargs)
+
+
+class _RemoteBilibili:
+    """Worker-side stand-in for ``BilibiliClient`` (property on the façade)."""
+
+    async def get_json(self, path, *, params=None):
+        return _call(
+            "bilibili.request",
+            {
+                "path": str(path),
+                "params": {str(k): str(v) for k, v in (params or {}).items()},
+            },
+        )
+
+    async def subtitle(self, bvid):
+        """字幕正文：wbi 签名与 hdslb 抓取都在宿主侧（#52 的 L2 client），
+        插件只发 bvid、只拿文本。"""
+        return _call(
+            "bilibili.subtitle",
+            {"kind": "subtitle", "bvid": str(bvid)},
+        )
+
+    async def view(self, target):
+        """视频信息卡：目标解析、限流与字段白名单都在宿主侧（batch14）。
+        插件只发一个目标（BV/av/链接），拿回净化的白名单字段——封面与
+        播放地址不过边界。"""
+        return _call(
+            "bilibili.view",
+            {"kind": "view", "target": str(target)},
+        )
+
+
 class _RemoteCtx:
     """The façade a plugin sees inside the worker.
 
@@ -586,8 +643,15 @@ class _RemoteCtx:
         No argument: the session comes from the invoke frame the host itself sent,
         so a worker cannot name another group's slot. The URL goes straight back
         over the pipe to the plugin; the parent audits a count, never a URL.
+
+        Returns the same ``list`` the in-process façade returns — the surface frame
+        carries ``{"images": [...]}`` only because frames are JSON objects.
         """
-        return _call("media.observe", {})
+        reply = _call("media.observe", {})
+        if isinstance(reply, dict):
+            images = reply.get("images")
+            return images if isinstance(images, list) else []
+        return []
 
     async def task_update(self, task_id, description="", expected_within_hours=0, done=False, note=""):
         """Declare or mark-done one long-running task (ops-handoff 吸收 2).
@@ -645,45 +709,28 @@ class _RemoteCtx:
     #: design is to make the protocol itself safe rather than to hide it.
     request = staticmethod(lambda surface, args: _call(surface, args))
 
-    async def http(self, *args, **kwargs):
-        return _call(
-            "http.request",
-            {"args": [str(a) for a in args],
-             "kwargs": {k: str(v) for k, v in kwargs.items()}},
-        )
+    @property
+    def http(self):
+        """Outbound HTTP, same shape as the in-process ``ctx.http``.
 
+        In-process this is a :class:`~soapbot.plugins.sandbox.SafeHttpClient` with a
+        ``fetch(method, url, ...)`` coroutine. The worker used to expose a *method*
+        taking ``(method, url)``, so ``ctx.http.fetch(...)`` — the only spelling that
+        works in-process, and therefore the one plugin authors write — failed with
+        ``AttributeError`` the moment the plugin ran isolated (audit S-PLUG-12).
+
+        ``__call__`` on the returned object keeps the old worker-only spelling working
+        for anyone who wrote against it; it is not the portable API.
+        """
+        return _RemoteHttp()
+
+    @property
     def bilibili(self):
-        """Logged-in Bilibili surface. The cookie stays in the parent: the child
-        sends a path (and query params) and gets JSON back, so no credential ever
-        crosses the wire in either direction."""
+        """Logged-in Bilibili surface, as a *property* like the in-process context.
 
-        class _RemoteBilibili:
-            async def get_json(self, path, *, params=None):
-                return await _call(
-                    "bilibili.request",
-                    {
-                        "path": str(path),
-                        "params": {str(k): str(v) for k, v in (params or {}).items()},
-                    },
-                )
-
-            async def subtitle(self, bvid):
-                """字幕正文：wbi 签名与 hdslb 抓取都在宿主侧（#52 的 L2 client），
-                插件只发 bvid、只拿文本。"""
-                return await _call(
-                    "bilibili.subtitle",
-                    {"kind": "subtitle", "bvid": str(bvid)},
-                )
-
-            async def view(self, target):
-                """视频信息卡：目标解析、限流与字段白名单都在宿主侧（batch14）。
-                插件只发一个目标（BV/av/链接），拿回净化的白名单字段——封面与
-                播放地址不过边界。"""
-                return await _call(
-                    "bilibili.view",
-                    {"kind": "view", "target": str(target)},
-                )
-
+        The cookie stays in the parent: the child sends a path (and query params) and
+        gets JSON back, so no credential ever crosses the wire in either direction.
+        """
         return _RemoteBilibili()
 
     def log(self, message, level="info"):

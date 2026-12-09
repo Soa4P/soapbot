@@ -33,6 +33,23 @@ env-only（不是 Settings 字段，避免令牌随模型被 dump），`.env` �
 新增 `tests/test_protocol_end_service.py`（14 项）与 1 条配置回归。
 **仍不提供任何真实个人号后端**。
 
+### 审计 Low 第十六批：隔离开放面接线与 worker façade 对齐（S-PLUG-12 余项）
+
+原来错在哪：`http.request` surface 的处理器调用 `client.request`，而 `SafeHttpClient`
+只有 `fetch`，且 `SurfaceRouter` 的两个构造点都没传 `http_client`——`http` 能力批了也
+永远报"宿主没装客户端"；worker 的 `ctx.http` / `ctx.bilibili` 是方法，进程内是属性，
+`ctx.http.fetch()` / `ctx.bilibili.get_json()` 这份唯一可移植的写法在隔离模式直接
+`AttributeError`；`observe_images()` 在 worker 返回 `{"images": [...]}`、进程内返回
+`list`。
+
+现在：surface 处理器改调 `SafeHttpClient.fetch`，两种参数形状（`{method,url}` 与旧
+位置参数）都接受；`dispatch.attach_surface_router` 与 `context._surface_router` 都注入
+同一客户端；worker façade 的 `http` / `bilibili` 改为属性，`http.fetch(...)` 与
+`bilibili.get_json(...)` 两种模式同一份代码，旧的 `ctx.http("GET", url)` 仍可用；
+`observe_images()` 在 worker 侧解包成 `list`。新增
+`tests/test_plugin_worker_http.py`（6 项：surface 调 fetch、位置参数、无能力拒绝、
+router 构造带客户端、facade 形状、真实 worker 往返）。
+
 ### 审计 Low 第十五批：部署脚本默认校验主机密钥，隔离文档澄清 SIGKILL 边界（S-DEP-21、S-PLUG-10）
 
 原来错在哪：`deploy_remote.py` 以 root 在目标机执行命令，却默认

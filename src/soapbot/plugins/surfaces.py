@@ -637,15 +637,37 @@ class SurfaceRouter:
     async def _http(self, args: dict[str, Any], caller) -> Any:
         self._guard.check(Capability.HTTP, detail="http")
         if self._http is None:
+            # Not a deployment accident any more: both construction sites pass a
+            # client, so this means someone built a router by hand without one.
             raise RuntimeError("host has no http client installed")
-        args_list = args.get("args") or []
-        kwargs = args.get("kwargs") or {}
-        method = str(args_list[0]) if args_list else "GET"
-        url = str(args_list[1]) if len(args_list) > 1 else ""
+        # Two accepted shapes: ``{"method","url"}`` (the worker façade's portable
+        # form) and the older positional ``{"args":[method, url], "kwargs":{...}}``.
+        method = str(args.get("method") or "").strip()
+        url = str(args.get("url") or "").strip()
+        if not method or not url:
+            args_list = args.get("args") or []
+            method = str(args_list[0]) if args_list else "GET"
+            url = str(args_list[1]) if len(args_list) > 1 else ""
         if not url:
             raise ValueError("http.request needs a url")
-        resp = await self._http.request(method, url, **kwargs)
-        return {"status": resp.status_code, "text": resp.text[:8000]}
+        raw = args.get("kwargs") or {}
+        if not isinstance(raw, dict):
+            raise ValueError("http.request kwargs must be an object")
+        headers = raw.get("headers")
+        if headers is not None and not isinstance(headers, dict):
+            raise ValueError("http.request headers must be an object")
+        body = raw.get("body")
+        if body is not None:
+            body = str(body)
+        timeout_raw = raw.get("timeout")
+        timeout = 15.0 if timeout_raw in (None, "") else float(timeout_raw)
+        # ``SafeHttpClient.fetch`` is the in-process API; the old handler called a
+        # ``request`` attribute that does not exist, so even with a client wired the
+        # surface could never have worked (audit S-PLUG-12).
+        status, data = await self._http.fetch(
+            method, url, headers=headers, body=body, timeout=timeout
+        )
+        return {"status": status, "text": data.decode("utf-8", "replace")[:8000]}
 
     async def _bilibili(self, args: dict[str, Any], caller) -> Any:
         # Re-checked here even though the in-process client checks again: in the
