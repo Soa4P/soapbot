@@ -49,6 +49,16 @@ def test_healthz_matches_the_documented_health_route(client: TestClient) -> None
     assert alias.json()["status"] == health.json()["status"] == "ok"
 
 
+def test_health_identifies_the_panel_for_the_desktop_shell(client: TestClient) -> None:
+    """S-FE-07: the shell requires this marker before it navigates a trusted window.
+
+    It is not a secret — loopback responses are readable by any local process — but it
+    separates "this is soapbot's health shape" from "anything that bound 6185".
+    """
+    response = client.get("/api/health")
+    assert response.headers["X-Soapbot-Panel"] == "soapbot"
+
+
 def test_the_csp_allows_no_websocket_to_any_host(client: TestClient) -> None:
     """S-FE-04: bare ``ws:``/``wss:`` scheme sources are permission to any host.
 

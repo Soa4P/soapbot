@@ -1,7 +1,7 @@
 {
   "title": "soapbot 完整化路线",
   "subtitle": "从「单链路可跑」到「可交付 + 对标 AstrBot」",
-  "updated_at": "2026-12-09T23:20:00+08:00",
+  "updated_at": "2026-12-09T23:40:00+08:00",
   "current": null,
   "phases": [
     {
@@ -4092,6 +4092,12 @@
           "name": "Info 文档批：网关 path/广播信任模型 + 插件存储如实描述（S-MSG-13、S-PLUG-15）",
           "status": "done",
           "note": "网关原接受任意 WS 路径（配置只进日志）→ 鉴权前校验，非配置路径 1008 wrong path + 审计；文档新增\"内部总线\"节：所有已鉴权客户端收全部事件、无订阅过滤、只交给同等可信桥接进程。插件存储文档从\"加密落库/主机持明文\"改为\"加密（内存态）、不跨重启保留\"；隔离文档与安全评审同步更正；测试改名 ciphertext_in_the_backend。新增 1 项网关路径测试。"
+        },
+        {
+          "id": "a24-t33",
+          "name": "Low 批：桌面壳加载前证明 6185 上是 soapbot（S-FE-07）",
+          "status": "done",
+          "note": "壳原只用 TCP connect + no-cors fetch 判\"在线\"，本机抢占 6185 即可让受信窗口加载伪造登录页。现 /api/health 带 X-Soapbot-Panel，壳新增 probe_panel（原始 HTTP、超时、上限 16KiB），要求 200+头+含 status 的 body，形状不符不导航并显示拒绝原因。Rust +2 测试（cargo test 5→7），Python +1 头测试。"
         }
       ],
       "goal": "把外部审计的结论变成可追溯的修复与登记，而不是一份报告"
@@ -4268,7 +4274,7 @@
     }
   ],
   "verification": {
-    "pytest": "2906 passed, 22 skipped",
+    "pytest": "2907 passed, 22 skipped",
     "ruff": "All checks passed",
     "contrast": "PASS（14 组色对）",
     "deploy_check": "静态 0 阻断 / 1 告警 / 36 通过（共 37 条 finding，含安装/部署层安全属性门禁）；真机容器部署 2026-10-30 实测通过（deploy-layer.md §8.1）",
