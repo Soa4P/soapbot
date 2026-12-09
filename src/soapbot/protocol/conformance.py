@@ -22,15 +22,36 @@ from websockets.exceptions import ConnectionClosed, InvalidStatus
 
 from soapbot.protocol import contract
 
+#: What each check proves, in the terms a server implementer needs. Printed by
+#: ``--verbose`` next to the observed result so a failure says which half of the
+#: contract broke (close code, frame shape, field set) instead of only "fail".
+EXPECTED: dict[str, str] = {
+    "auth.wrong_token_rejected": "close 1008 (or HTTP 4xx) before any hello_ok",
+    "transport.wrong_path_rejected": "close 1008 for a path other than /v1",
+    "handshake.version_and_capabilities": "hello_ok with self.user_id and a capability set",
+    "handshake.version_mismatch_rejected": "error frame code=version_mismatch then close 1008",
+    "actions.login_and_group_lookup": "ok results for get_login_info/get_group_info/get_group_member_info",
+    "actions.unknown_action_rejected": "result ok=false code=unsupported_action (or close 1008/1011)",
+    "transport.oversized_frame_rejected": "close 1009 or 1008 for a frame over 1 MiB",
+    "actions.send_message": "ok result with a non-empty data.message_id",
+    "events.message_delivery": "event=message with monotonic seq and a valid message object",
+}
+
 
 @dataclass
 class Check:
     name: str
     status: str  # "pass" | "fail" | "skip"
     detail: str = ""
+    expected: str = ""
 
     def to_dict(self) -> dict[str, Any]:
-        return {"name": self.name, "status": self.status, "detail": self.detail}
+        return {
+            "name": self.name,
+            "status": self.status,
+            "detail": self.detail,
+            "expected": self.expected,
+        }
 
 
 @dataclass
@@ -94,17 +115,18 @@ async def run_conformance(
     report = ConformanceReport(url=url)
 
     async def check(name: str, coro: Any) -> None:
+        expected = EXPECTED.get(name, "")
         try:
             detail = await asyncio.wait_for(coro, timeout=30)
-            report.checks.append(Check(name, "pass", str(detail or "")))
+            report.checks.append(Check(name, "pass", str(detail or ""), expected))
         except AssertionError as exc:
-            report.checks.append(Check(name, "fail", str(exc)))
+            report.checks.append(Check(name, "fail", str(exc), expected))
         except (TimeoutError, ConnectionClosed, InvalidStatus, OSError) as exc:
-            report.checks.append(Check(name, "fail", f"{type(exc).__name__}: {exc}"))
+            report.checks.append(Check(name, "fail", f"{type(exc).__name__}: {exc}", expected))
         except contract.ContractError as exc:
-            report.checks.append(Check(name, "fail", f"{exc.code}: {exc}"))
+            report.checks.append(Check(name, "fail", f"{exc.code}: {exc}", expected))
         except Exception as exc:
-            report.checks.append(Check(name, "fail", f"{type(exc).__name__}: {exc}"))
+            report.checks.append(Check(name, "fail", f"{type(exc).__name__}: {exc}", expected))
 
     async def wrong_token() -> str:
         try:
@@ -290,9 +312,23 @@ async def run_conformance(
     if send_test:
         await check("actions.send_message", send_message())
     else:
-        report.checks.append(Check("actions.send_message", "skip", "pass --send-test target"))
+        report.checks.append(
+            Check(
+                "actions.send_message",
+                "skip",
+                "pass --send-test target",
+                EXPECTED["actions.send_message"],
+            )
+        )
     if wait_event > 0:
         await check("events.message_delivery", event_delivery())
     else:
-        report.checks.append(Check("events.message_delivery", "skip", "pass --wait-event SECONDS"))
+        report.checks.append(
+            Check(
+                "events.message_delivery",
+                "skip",
+                "pass --wait-event SECONDS",
+                EXPECTED["events.message_delivery"],
+            )
+        )
     return report

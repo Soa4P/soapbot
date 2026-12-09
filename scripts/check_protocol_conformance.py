@@ -60,6 +60,11 @@ def main(argv: list[str] | None = None) -> int:
         help="seconds to wait for one message event (enables the event check)",
     )
     parser.add_argument("--json-out", default="", help="write the report to this path")
+    parser.add_argument(
+        "--verbose",
+        action="store_true",
+        help="print expected vs observed per check to stderr (JSON stays on stdout)",
+    )
     args = parser.parse_args(argv)
 
     if args.url:
@@ -72,6 +77,14 @@ def main(argv: list[str] | None = None) -> int:
     else:
         report = asyncio.run(_against_reference(args.send_test, args.wait_event))
 
+    if args.verbose:
+        for check in report["checks"]:
+            print(
+                f"{check['name']}: {check['status']}\n"
+                f"  expected: {check.get('expected') or '(none)'}\n"
+                f"  observed: {check.get('detail') or '(none)'}",
+                file=sys.stderr,
+            )
     text = json.dumps(report, ensure_ascii=False, indent=2)
     print(text)
     if args.json_out:
