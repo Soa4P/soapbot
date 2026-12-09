@@ -95,10 +95,18 @@ def test_the_protocol_token_is_env_only_and_not_a_typo(
     from soapbot.config import unknown_env_keys
 
     monkeypatch.setenv("SOAPBOT_PROTOCOL_TOKEN", "env-only-secret")
+    # The OneBot bridge reads the same way; both must survive the unknown-key audit.
+    monkeypatch.setenv("SOAPBOT_ONEBOT_BRIDGE_TOKEN", "runtime-secret")
+    monkeypatch.setenv("SOAPBOT_ONEBOT_URL", "ws://127.0.0.1:3001")
+    monkeypatch.setenv("SOAPBOT_ONEBOT_ALLOW_REMOTE", "0")
     Settings()  # must not raise
 
     env = tmp_path / ".env"
-    env.write_text("SOAPBOT_PROTOCOL_TOKEN=env-only-secret\n", encoding="utf-8")
+    env.write_text(
+        "SOAPBOT_PROTOCOL_TOKEN=env-only-secret\n"
+        "SOAPBOT_ONEBOT_BRIDGE_TOKEN=runtime-secret\n",
+        encoding="utf-8",
+    )
     assert unknown_env_keys(env) == []
 
 

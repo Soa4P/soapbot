@@ -449,14 +449,20 @@ def _bounded_param(value: Any, *, name: str, required: bool) -> str:
 
 # -------------------------------------------------------------------------- CLI
 def _load_backend(spec: str) -> ProtocolBackend:
-    """``reference`` or ``module:Class``. The latter executes operator code by design."""
+    """``reference``, ``onebot11`` or ``module:Class``. The last executes operator code."""
     if spec in ("", "reference"):
         from soapbot.protocol.reference_end import ReferenceBackend
 
         return ReferenceBackend()
+    if spec in ("onebot11", "onebot"):
+        from soapbot.protocol.onebot_backend import OneBot11Backend
+
+        return OneBot11Backend()
     module_name, _, class_name = spec.partition(":")
     if not module_name or not class_name:
-        raise SystemExit("--backend must be 'reference' or 'module:Class'")
+        raise SystemExit(
+            "--backend must be 'reference', 'onebot11' or 'module:Class'"
+        )
     module = importlib.import_module(module_name)
     candidate = getattr(module, class_name, None)
     if candidate is None or not isinstance(candidate, type) or not issubclass(candidate, ProtocolBackend):
@@ -486,7 +492,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--backend",
         default="reference",
-        help="'reference' (in-memory demo) or 'module:ProtocolBackendSubclass'",
+        help=(
+            "'reference' (in-memory demo), 'onebot11' (bridge to a local OneBot "
+            "runtime) or 'module:ProtocolBackendSubclass'"
+        ),
     )
     parser.add_argument("--self-id", default="")
     parser.add_argument("--nickname", default="")

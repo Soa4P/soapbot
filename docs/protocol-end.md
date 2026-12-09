@@ -110,6 +110,60 @@ adapters:
     access_token: env:SOAPBOT_PROTOCOL_TOKEN
 ```
 
+## OneBot 11 后端（外部运行时桥）
+
+如果你的协议运行时说的是 OneBot 11（forward WebSocket），不需要自己写
+`ProtocolBackend`：仓库自带桥接后端，把 OneBot 事件/动作翻译成 soapbot.protocol。
+
+```bash
+SOAPBOT_PROTOCOL_TOKEN="$(python -c 'import secrets;print(secrets.token_urlsafe(32))')" \
+SOAPBOT_ONEBOT_URL=ws://127.0.0.1:3001 \
+SOAPBOT_ONEBOT_BRIDGE_TOKEN="<运行时启动时用的 token>" \
+  python -m soapbot.protocol.end_service --backend onebot11 --port 6701
+```
+
+| 环境变量 | 必需 | 说明 |
+|---|---|---|
+| `SOAPBOT_ONEBOT_URL` | 否 | 默认 `ws://127.0.0.1:3001`；非回环必须 `wss://` 且显式 `SOAPBOT_ONEBOT_ALLOW_REMOTE=1` |
+| `SOAPBOT_ONEBOT_BRIDGE_TOKEN` | **是** | 运行时配置的 access token；没有"回环所以免鉴权"模式 |
+| `SOAPBOT_ONEBOT_ALLOW_REMOTE` | 否 | `1` 才允许非回环运行时（仍要求 `wss://`） |
+
+行为：
+
+- 启动时先连运行时并 `get_login_info`；失败则 end 直接启动失败（systemd 会重试），
+  不会出现"接受 soapbot 连接但永远答不了 hello"的状态；
+- 断线后指数退避重连（1s → 30s）；动作请求按 `echo` 关联、20s 超时；
+- OneBot 消息段 → 契约段：`text`/`at`/`image`/`record`/`reply`/`face`/`file`；
+  **本地路径**（`/opt/...`、`file://`）不 translate、直接丢弃，未知段类型（`json`/
+  `xml`/`mface`…）同样丢弃——契约表达不了的东西不硬塞；
+- 日志只记场景与段数量；正文、媒体 URL、目标 id 不进日志。
+
+桥接**不包含任何 QQ 登录**：登录、风控、媒体上传都由你安装的那个运行时负责。运行时
+的许可、供应链与封号风险由部署者承担；本仓库不捆绑、不下载、不启动它。
+
+## 自研 WS 后端要解决的问题
+
+如果你打算自己写协议运行时（或自研 WS 服务），按难度从高到低需要解决：
+
+1. **登录与签名**：NTQQ 的登录包签名、`ticket`/`sign` 服务、设备指纹与版本上报。
+   这是"能不能登录"的门槛，也是与平台条款冲突最直接的部分；自研等价于持续逆向，
+   每次客户端大版本都可能失效。
+2. **风控与稳定性**：异地登录、频繁重连、批量发送、媒体上传都会触发风控；需要
+   退避、限速、异常码分类与人工介入路径。封号风险由账号所有者承担。
+3. **协议版本演进**：事件字段、消息段、群成员角色、撤回/通知形态都会变。契约只覆盖
+   `message`/`heartbeat`，运行时必须自己决定如何丢弃新形态而不是把未校验结构塞进来。
+4. **媒体面**：图片/语音/文件的下载与上传、URL 过期、本地路径与 base64 的边界
+   （契约只接受 `url`/`base64`，宿主路径永远不过线）。
+5. **凭据与多账号**：登录态落盘加密、token 轮换、一个进程多账号时的隔离；运行时
+   崩了不能让令牌进日志或 core dump。
+6. **可观测性**：只记录动作名/结果/错误码；不记录正文、媒体 URL、对方 id；否则
+   日志/issue 本身就是泄露面。
+7. **测试**：没有官方测试环境，只能靠录制的帧 + 一致性套件。至少要覆盖错误 token、
+   错误路径、版本/能力协商、超长帧、未知动作。
+
+若这些工作不想自己做，优先顺序是：官方机器人（无逆向）→ OneBot 11 运行时 + 本桥
+→ 自研 WS 运行时（成本最高）。
+
 ## 安全边界（实现后端时必须承认）
 
 - 协议端持有平台登录态，**它就是身份信任根**：能完成握手的对端可以声称任意 user_id/
@@ -127,4 +181,6 @@ adapters:
 ## 当前状态
 
 - 已实现并通过一致性套件：握手/鉴权/路径/版本/动作/事件/超长帧。
-- 真实平台后端：**未提供**（官方机器人走 `qq_official` 适配器；个人号由部署者自备）。
+- 已提供后端：`reference`（内存假实现）与 `onebot11`（桥接外部 OneBot 11 运行时）。
+- 真实平台登录：**不提供**（官方机器人走 `qq_official` 适配器；个人号登录由部署者
+  自备运行时完成，本仓库不逆向、不捆绑、不代为规避风控）。
