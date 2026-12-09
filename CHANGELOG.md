@@ -33,6 +33,23 @@ env-only（不是 Settings 字段，避免令牌随模型被 dump），`.env` �
 新增 `tests/test_protocol_end_service.py`（14 项）与 1 条配置回归。
 **仍不提供任何真实个人号后端**。
 
+### 审计 Low 第十七批：worker 崩溃自愈接线，cwd 移出数据树（S-PLUG-13、S-PLUG-14）
+
+原来错在哪：`ensure_running`/`reset_circuit` 写好了但 **`src/` 里没有调用方**——worker
+崩溃后命令、工具、cron、消息钩子继续往死管道里转发，直到整个机器人重启；文档承诺的
+"指数退避重启 + 熔断开闸"从未发生（S-PLUG-13）。worker 的 cwd 是
+`data/plugins/<name>`，看着比宿主 cwd 收敛，但它的 `../..` 就是 `data/`——
+`secret.key`、`jwt.key`、`.env`、数据库、审批文件都在那里，`open("../../secret.key")`
+解析到真密钥（S-PLUG-14）。
+
+现在：loader 给命令/工具/cron/钩子注册的转发器改持 `RestartingWorker` 代理——下次调用
+前若发现 worker 已死，先走 `ensure_running`（退避与熔断照旧）；**当前这次调用不重试**
+（可能已产生部分副作用，重放会重复）；熔断开闸后调用得到明确错误。`load()` 视为显式
+重载，启动前 `reset_circuit`，"重新加载以重试"从此真的可用。两种 worker 的 cwd 都改为
+按插件哈希命名的系统临时 scratch 目录（0700），相对 `../..` 不再落到数据树；绝对路径/
+共享祖先的残余风险与"独立 uid 或容器才是真边界"写进隔离文档。新增 5 项测试（重启代理
+两条、loader 注册转发器真实杀进程后再调用、cwd 位置、相对路径读不到 secret.key）。
+
 ### 审计 Low 第十六批：隔离开放面接线与 worker façade 对齐（S-PLUG-12 余项）
 
 原来错在哪：`http.request` surface 的处理器调用 `client.request`，而 `SafeHttpClient`
