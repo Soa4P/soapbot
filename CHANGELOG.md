@@ -33,6 +33,19 @@ env-only（不是 Settings 字段，避免令牌随模型被 dump），`.env` �
 新增 `tests/test_protocol_end_service.py`（14 项）与 1 条配置回归。
 **仍不提供任何真实个人号后端**。
 
+### 审计 Low 批：桌面壳先证明 6185 上是 soapbot 再导航（S-FE-07）
+
+原来错在哪：壳判定"后端在线"只做了两件不看身份的事——Rust 侧 `port_open` 只
+`TcpStream::connect`，壳页面用 `fetch(..., {mode:'no-cors'})` 只看"有没有响应"。本机任何
+进程（真后端未启动/崩溃时）抢先绑定 6185，就能让受信窗口加载一个完全伪造的面板登录页；
+审计未发现由此获得 RCE 或数据读取的路径，但这是可信窗口里的凭据钓鱼面。
+
+现在：`/api/health` 返回 `X-Soapbot-Panel: soapbot`；壳新增 `probe_panel` 命令，用带超时
+的原始 HTTP 请求读取响应，要求 `200` + 上述头 + 含 `"status"` 的 body，形状不符则**不导航**
+并在离线卡片上显示"6185 端口有响应，但它不是 soapbot 面板，已拒绝加载"。这台检查是形状
+而不是秘密（回环响应任何本机进程都能读，假 nonce 只会是安全剧场），目标是把成本从
+"随便 bind 一个端口"抬到"刻意仿造这个 API"。新增 2 项 Rust 测试与 1 项 Python 头测试。
+
 ### 审计 Info 文档批：网关 path 强制/信任模型，插件存储如实描述（S-MSG-13、S-PLUG-15）
 
 原来错在哪：OneBot 网关监听任意 WebSocket 路径，配置里的 `SOAPBOT_ONEBOT_GATEWAY_PATH`

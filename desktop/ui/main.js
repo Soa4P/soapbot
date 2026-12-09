@@ -62,14 +62,47 @@ function stopAutoPoll() {
   }
 }
 
+/**
+ * Ask the shell to prove the listener on 6185 is soapbot (S-FE-07).
+ *
+ * The old probe used `fetch(..., {mode:'no-cors'})`, which answers only "something
+ * accepted the request": any local process that won the port looked identical to the
+ * real backend, and the window then navigated to it. The shell now sends a real
+ * health request and requires soapbot's status line, header and body shape. Returns
+ * null when there is no shell (page opened directly in a browser), so the fallback
+ * stays available for development.
+ */
+async function probeIdentity() {
+  if (!tauri?.core?.invoke) return null
+  try {
+    return await tauri.core.invoke('probe_panel')
+  } catch (error) {
+    console.error('panel identity probe failed', error)
+    return null
+  }
+}
+
 async function probe(statusMessage = '正在检查本机服务…') {
   setState('probing', statusMessage)
+  const verdict = await probeIdentity()
+  if (verdict) {
+    if (verdict.ok) {
+      stopAutoPoll()
+      setState('online', '服务已就绪')
+    } else {
+      // The reason is self-authored by the shell; never echo a remote string here.
+      console.error('panel identity mismatch', verdict.reason)
+      setState('offline', String(verdict.reason || '本机服务不是 soapbot 面板'))
+      startAutoPoll()
+    }
+    return
+  }
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS)
   try {
-    // `no-cors` on purpose: the panel does not send CORS headers for this origin and
-    // does not need to. The probe only asks "did something answer", and an opaque
-    // response answers that.
+    // Browser-only fallback: without the shell's invoke bridge there is no way to
+    // read the response (the panel sends no CORS headers for this origin), so this
+    // only proves "something answered". The packaged shell never takes this path.
     await fetch(`${panel}/api/health`, {
       signal: controller.signal,
       mode: 'no-cors',

@@ -19,6 +19,7 @@
 //! port. Measured on Windows while packaging the sidecar: the spawned pid was gone and
 //! `soapbot-backend` was still in the process list.
 
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
@@ -85,6 +86,91 @@ fn port_open(addr: &str, timeout: Duration) -> bool {
         // An unparsable address is a closed port from this shell's point of view: the
         // fallback is the "no backend" page, which is the safe side of the decision.
         Err(_) => false,
+    }
+}
+
+/// Whether a raw HTTP response looks like the soapbot panel's health endpoint.
+///
+/// Pure so it can be tested without a socket or a running backend. The check is
+/// deliberately about *shape* (status line, header, JSON key), not a secret: any local
+/// process can read these bytes off loopback, so a nonce here would be security
+/// theatre. What it fixes is the measured behaviour behind S-FE-07 — the shell treated
+/// "TCP connect succeeded" as "this is my backend", then navigated a trusted window to
+/// whatever had won the port. Matching the documented shape forces a squatter to
+/// imitate this API deliberately instead of merely binding 6185.
+fn looks_like_soapbot(response: &str) -> bool {
+    let (head, body) = match response.find("\r\n\r\n") {
+        Some(index) => (&response[..index], &response[index + 4..]),
+        None => (response, ""),
+    };
+    let mut lines = head.lines();
+    let status_ok = lines
+        .next()
+        .map(|line| line.starts_with("HTTP/1.1 200") || line.starts_with("HTTP/1.0 200"))
+        .unwrap_or(false);
+    let header_ok = head.lines().any(|line| {
+        let lower = line.to_ascii_lowercase();
+        lower.starts_with("x-soapbot-panel:") && lower.contains("soapbot")
+    });
+    status_ok && header_ok && body.contains("\"status\"")
+}
+
+/// Verdict returned to the shell page. `reason` is self-authored: the page shows it
+/// verbatim, so it must never carry a remote string.
+#[derive(serde::Serialize)]
+struct PanelProbe {
+    ok: bool,
+    reason: String,
+}
+
+impl PanelProbe {
+    fn refused(reason: &str) -> Self {
+        Self {
+            ok: false,
+            reason: reason.to_string(),
+        }
+    }
+}
+
+/// Probe the panel and prove it is soapbot before the shell navigates to it.
+#[tauri::command]
+fn probe_panel() -> PanelProbe {
+    let Ok(addr) = PANEL_ADDR.parse() else {
+        return PanelProbe::refused("本机地址配置无效");
+    };
+    let Ok(mut stream) = std::net::TcpStream::connect_timeout(&addr, PROBE_TIMEOUT) else {
+        return PanelProbe::refused("本机服务没有响应");
+    };
+    let _ = stream.set_read_timeout(Some(PROBE_TIMEOUT));
+    let request =
+        format!("GET /api/health HTTP/1.1\r\nHost: {PANEL_ADDR}\r\nConnection: close\r\n\r\n");
+    if stream.write_all(request.as_bytes()).is_err() {
+        return PanelProbe::refused("本机服务拒绝了探测请求");
+    }
+    let mut buffer = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(read) => {
+                buffer.extend_from_slice(&chunk[..read]);
+                // A health response is a few hundred bytes; anything past this is not
+                // the endpoint we asked for, and reading it would be the DoS.
+                if buffer.len() > 16 * 1024 {
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    let text = String::from_utf8_lossy(&buffer);
+    if looks_like_soapbot(&text) {
+        PanelProbe {
+            ok: true,
+            reason: String::new(),
+        }
+    } else {
+        PanelProbe::refused("6185 端口有响应，但它不是 soapbot 面板，已拒绝加载")
     }
 }
 
@@ -266,7 +352,11 @@ fn main() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![panel_url, restart_hint])
+        .invoke_handler(tauri::generate_handler![
+            panel_url,
+            restart_hint,
+            probe_panel
+        ])
         .build(tauri::generate_context!())
         .expect("failed to start the soapbot desktop shell");
 
@@ -406,5 +496,23 @@ mod tests {
     fn a_closed_port_reads_as_closed() {
         // Port 1 on loopback is never a soapbot backend.
         assert!(!port_open("127.0.0.1:1", Duration::from_millis(50)));
+    }
+
+    #[test]
+    fn the_health_shape_is_accepted() {
+        let response = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\
+                        x-soapbot-panel: soapbot\r\n\r\n\
+                        {\"status\":\"ok\",\"version\":\"0.1.0\",\"uptime_seconds\":1.0}";
+        assert!(looks_like_soapbot(response));
+    }
+
+    #[test]
+    fn any_other_listener_on_the_port_is_rejected() {
+        // The measured S-FE-07 shape: something answers, but it is not this API.
+        assert!(!looks_like_soapbot(
+            "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\n\r\n<html>not soapbot</html>"
+        ));
+        assert!(!looks_like_soapbot("HTTP/1.1 404 Not Found\r\n\r\n{}"));
+        assert!(!looks_like_soapbot(""));
     }
 }

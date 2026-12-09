@@ -810,7 +810,12 @@ def create_app() -> FastAPI:
                 "status": "ok",
                 "version": __version__,
                 "uptime_seconds": round(uptime, 3),
-            }
+            },
+            # Identity marker for the desktop shell's probe (S-FE-07). It is not a
+            # secret — any local process can read it — but it separates "this port
+            # answers with soapbot's health shape" from "anything that accepts TCP",
+            # which is what the shell used to treat as its backend.
+            headers={"X-Soapbot-Panel": "soapbot"},
         )
 
     @app.get("/healthz", tags=["system"], include_in_schema=False)
