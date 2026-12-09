@@ -161,6 +161,8 @@ python scripts/check_protocol_conformance.py \
 
 套件独立于适配器实现：它自己说线协议，所以适配器与端共有的 bug 不会让检查通过。
 `tests/test_protocol_conformance.py` 用四个故意坏掉的端证明套件不是永远绿。
+逐项实现检查单（每项含构造帧、期望与对应 check）见
+[`protocol-server-checklist.md`](protocol-server-checklist.md)。
 
 ## 参考协议端与可部署骨架
 

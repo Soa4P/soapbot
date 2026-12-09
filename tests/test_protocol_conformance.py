@@ -27,6 +27,9 @@ async def test_the_reference_end_passes_every_check() -> None:
         assert report.implementation["self_id"] == "10000"
         assert all(check.status != "fail" for check in report.checks)
         assert any(check.status == "pass" for check in report.checks)
+        # Every check carries the behaviour it expects, so --verbose can explain a
+        # failure instead of only printing "fail".
+        assert all(check.expected for check in report.checks)
     finally:
         await end.stop()
 
@@ -36,13 +39,14 @@ def test_the_report_shape_is_stable() -> None:
 
     report = ConformanceReport(
         url="ws://x/v1",
-        checks=[Check("a", "pass"), Check("b", "fail", "why")],
+        checks=[Check("a", "pass", expected="x"), Check("b", "fail", "why", "y")],
         implementation={"self_id": "1"},
     )
     body = report.to_dict()
     assert body["ok"] is False
     assert body["counts"] == {"pass": 1, "fail": 1, "skip": 0}
     assert body["checks"][1]["detail"] == "why"
+    assert body["checks"][1]["expected"] == "y"
 
 
 class _BrokenEnd:

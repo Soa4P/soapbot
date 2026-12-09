@@ -143,7 +143,9 @@ SOAPBOT_ONEBOT_BRIDGE_TOKEN="<运行时启动时用的 token>" \
 
 ## 自研 WS 后端要解决的问题
 
-如果你打算自己写协议运行时（或自研 WS 服务），按难度从高到低需要解决：
+如果你打算自己写协议运行时（或自研 WS 服务），逐项验收表见
+[`protocol-server-checklist.md`](protocol-server-checklist.md)（每项含构造帧、期望与
+对应的一致性 check；`--verbose` 打印 expected/observed）。按难度从高到低需要解决：
 
 1. **登录与签名**：NTQQ 的登录包签名、`ticket`/`sign` 服务、设备指纹与版本上报。
    这是"能不能登录"的门槛，也是与平台条款冲突最直接的部分；自研等价于持续逆向，

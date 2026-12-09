@@ -33,6 +33,18 @@ env-only（不是 Settings 字段，避免令牌随模型被 dump），`.env` �
 新增 `tests/test_protocol_end_service.py`（14 项）与 1 条配置回归。
 **仍不提供任何真实个人号后端**。
 
+### 文档: 服务端实现检查单 + 一致性套件 --verbose
+
+给"自研整个协议端服务端"补两份可操作的东西：
+
+- `docs/protocol-server-checklist.md`：传输/握手/动作/事件/稳定性逐项检查单，每项
+  给出必须行为、构造帧、期望结果与对应一致性 check，并列出语言/框架常见坑
+  （多写字段、id 类型、关闭码、时间单位、文本帧、常量时间比较、先 hello_ok 后鉴权、
+  背压）与验收顺序；
+- `check_protocol_conformance.py --verbose`：每个 check 把 `expected` 与 `observed`
+  打到 stderr（JSON 仍在 stdout），失败时直接区分"没关连接 / 关错码 / 帧形状不对 /
+  字段多余"。报告里每个 check 也带 `expected` 字段。
+
 ### 新增: OneBot 11 桥接后端（外部运行时，不含 QQ 登录）
 
 原来协议端骨架只有 `reference` 假后端：想接真实账号只能自己写 `ProtocolBackend`。
