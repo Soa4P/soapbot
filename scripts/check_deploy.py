@@ -41,6 +41,10 @@ ROOT = Path(__file__).resolve().parent.parent
 DOCKERFILE = ROOT / "deploy" / "Dockerfile"
 COMPOSE = ROOT / "deploy" / "docker-compose.yml"
 CLI = ROOT / "src" / "soapbot" / "cli.py"
+INSTALL_SH = ROOT / "scripts" / "install.sh"
+INSTALL_PS1 = ROOT / "scripts" / "install.ps1"
+HARDEN_PS1 = ROOT / "scripts" / "harden-windows.ps1"
+BOOTSTRAP = ROOT / "scripts" / "bootstrap.py"
 
 
 @dataclass
@@ -492,6 +496,65 @@ def check_ports_documented(report: Report) -> None:
 # ----------------------------------------------------------------------------- main
 
 
+def _installation_line(path: Path, needle: str) -> str:
+    for line in _read(path).splitlines():
+        if needle in line:
+            return " ".join(line.split())[:140]
+    return ""
+
+
+def _require_install_line(
+    report: Report, code: str, path: Path, needle: str, message: str
+) -> None:
+    line = _installation_line(path, needle)
+    if line:
+        report.add("ok", code, message, f"{path.name}: {line}")
+    else:
+        report.add("block", code, message, f"{path.name} 里找不到：{needle}")
+
+
+def check_installation_hardening(report: Report) -> None:
+    """安装/部署层的安全属性需要一个门禁，而不是零散字符串断言（审计 S-DEP-25）。
+
+    The unit-level properties are load-bearing for the plugin story and for credential
+    handling: a root-run panel makes every plugin root too, and a unit without
+    ``EnvironmentFile`` silently ignores the operator's data/.env. Each check names the
+    exact line it relied on, so a reviewer can confirm it without trusting this script.
+    """
+    for code, needle, message in (
+        ("install.unit-user", 'echo "User=$SERVICE_USER"', "Linux 单元以专用账户运行（S-DEP-05）"),
+        ("install.unit-group", 'echo "Group=$SERVICE_USER"', "Linux 单元带专用组"),
+        ("install.account", "useradd --system", "安装器创建系统账户"),
+        ("install.env-file", "EnvironmentFile=$ENV_FILE", "服务读取 data/.env（否则 .env 形同虚设）"),
+        ("install.data-mode", 'chmod 700 "$DATA"', "数据目录 0700（S-DEP-19）"),
+        ("install.data-owner", 'chown -R "$SERVICE_USER:$SERVICE_USER" "$DATA"', "数据目录属主交给服务账户"),
+        ("install.sandbox-nnp", "NoNewPrivileges=true", "NoNewPrivileges"),
+        ("install.sandbox-protect", "ProtectSystem=strict", "ProtectSystem=strict"),
+        ("install.sandbox-umask", "UMask=0077", "服务 umask 0077"),
+    ):
+        _require_install_line(report, code, INSTALL_SH, needle, message)
+    _require_install_line(
+        report,
+        "install.task-account",
+        INSTALL_PS1,
+        "-Account $Account",
+        "Windows 任务交给非 SYSTEM 账户（S-DEP-04）",
+    )
+    for code, needle, message in (
+        ("harden.principal", "New-ScheduledTaskPrincipal", "任务 principal 显式声明"),
+        ("harden.runlevel", "-RunLevel Limited", "任务降权运行"),
+        ("harden.acl-inherit", "OICI", "ACL 用 OICI 继承覆盖新建文件，不只根目录"),
+    ):
+        _require_install_line(report, code, HARDEN_PS1, needle, message)
+    _require_install_line(
+        report,
+        "bootstrap.unit-user",
+        BOOTSTRAP,
+        "User={account[0]}",
+        "跨平台引导脚本的单元同样以专用账户运行",
+    )
+
+
 def verify(mirror: str | None = None) -> Report:
     report = Report()
     check_secret_mount(report)
@@ -503,6 +566,7 @@ def verify(mirror: str | None = None) -> Report:
     check_image_availability(report, mirror)
     check_ports_documented(report)
     check_settings_writable(report)
+    check_installation_hardening(report)
     return report
 
 

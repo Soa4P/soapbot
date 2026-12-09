@@ -10,6 +10,24 @@
 
 ## [Unreleased]
 
+### 审计 Low 第十四批：环境继承门禁补齐写法，安装层安全属性进门禁（S-DOC-03、S-DEP-25）
+
+原来错在哪：禁止子进程继承宿主环境的 AST 门禁只认识四种写法（`os.environ`、
+`.copy()`、`dict(os.environ)`、`{**os.environ}`）——`dict(**os.environ)`、字典并集、
+字典推导和"先赋给局部变量再传"都能绕过；后者正是旧注释承认"需要数据流分析所以不覆盖"
+的那一种（S-DOC-03）。安装/部署层的安全属性则完全没有门禁：Linux unit 是否以专用账户
+运行、是否读 `data/.env`、数据目录是否 700、Windows 任务 principal 与 ACL 继承，都靠
+零散字符串断言，本轮部署时暴露的 `User=`/`EnvironmentFile` 缺失没有任何门禁会拦
+（S-DEP-25）。
+
+现在：`check_security_boundaries.py` 的环境继承检查增加上述四种写法，并加入**按模块的
+别名收集**（`host = os.environ` / `host = os.environ.copy()` 迭代到不动点，流不敏感，
+宁可多报）；`check_deploy.py` 新增 `check_installation_hardening`：Linux 单元
+`User=`/`Group=`/`EnvironmentFile`/`chmod 700`/属主交接/`NoNewPrivileges`/
+`ProtectSystem=strict`/`UMask=0077`，Windows `-Account`/`New-ScheduledTaskPrincipal`/
+`-RunLevel Limited`/`OICI` ACL 继承，以及跨平台引导脚本的 `User=`，逐项打印证据行。
+新增 4 条反向用例（新写法必须被抓、去掉 `User=`/`EnvironmentFile` 必须阻断）。
+
 ### 修复: Linux 一键安装的 systemd 单元——专用账户、EnvironmentFile 与沙箱（S-DEP-05 残留）
 
 原来错在哪：审计把 S-DEP-05 记为已修，但修复只落到 `bootstrap.py`；`install.sh`

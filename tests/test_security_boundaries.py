@@ -176,6 +176,30 @@ def test_the_same_leak_spelled_differently_is_detected(
     assert len(failed[0].evidence.split(";")) >= 3
 
 
+def test_the_newer_spellings_of_the_same_leak_are_detected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """S-DOC-03: the gate used to know four shapes; these are the rest.
+
+    ``dict(**os.environ)``, dict union, a comprehension and a local alias all hand the
+    child the same host environment. The alias one is why a flow-insensitive binding
+    pass exists — it is exactly the "assign to a local first" case the old docstring
+    said the gate did not cover.
+    """
+    _mutate(
+        monkeypatch,
+        gate.SRC / "mcp" / "client.py",
+        "\nasyncio.create_subprocess_exec(cmd, env=dict(**os.environ))\n"
+        '\nasyncio.create_subprocess_exec(cmd, env=os.environ | {"A": "1"})\n'
+        "\nasyncio.create_subprocess_exec(cmd, env={k: v for k, v in os.environ.items()})\n"
+        "\n_host = os.environ.copy()\n"
+        "\nasyncio.create_subprocess_exec(cmd, env=_host)\n",
+    )
+    failed = [r for r in gate.checks() if r.code == "s19" and not r.ok]
+    assert failed, "none of the newer spellings was detected"
+    assert len(failed[0].evidence.split(";")) >= 4
+
+
 def test_documenting_the_old_leak_is_not_a_violation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
