@@ -119,6 +119,19 @@ class OneBot11Gateway:
         logger.info("onebot gateway stopped")
 
     # ------------------------------------------------------------------ transport
+    def _path_ok(self, ws: Any) -> bool:
+        """Whether this connection arrived on the configured path.
+
+        The server used to accept a WebSocket upgrade on *any* path and only print
+        ``self.path`` in the log, so the documented URL was a convention rather than a
+        contract (audit S-MSG-13). Path is not authentication — the token still is —
+        but honouring the configured path keeps a misconfigured reverse proxy from
+        exposing an endpoint at a location nobody reviewed.
+        """
+        request = getattr(ws, "request", None)
+        path = str(getattr(request, "path", "") or "")
+        return path.split("?", 1)[0] == self.path
+
     def _authorized(self, ws: Any) -> bool:
         if not self.access_token:
             return False
@@ -140,6 +153,10 @@ class OneBot11Gateway:
         return bool(token) and hmac.compare_digest(token, self.access_token)
 
     async def _handler(self, ws: Any) -> None:
+        if not self._path_ok(ws):
+            self._audit("connect", "deny", "wrong path")
+            await ws.close(code=1008, reason="wrong path")
+            return
         if not self._authorized(ws):
             self._audit("connect", "deny", "missing or invalid token")
             await ws.close(code=1008, reason="unauthorized")

@@ -70,7 +70,9 @@ b._storage_backend["plugin_a"]["api_token"]   # 拿到 A 的密钥
 
 **复测**：`b._storage_backend["plugin_a"]` → `KeyError`；正常双插件读写互不干扰（正向对照通过）。
 
-> 保留的已知事实：主机侧 `loader.storage_backend` 仍持有明文（加密由 `EncryptedPluginStorage` 在边界处完成）。这是**有意的**——主机必须能持久化；插件侧不可达才是要求。已写入残余风险。
+> 更正（S-PLUG-15）：主机侧 `storage_backend` 持有的是 `enc:v1:` **密文**，不是明文；
+> 但它是进程内 dict，**没有持久化**——重启后插件 storage 为空。"主机必须能持久化"是
+> 设计意图，不是当前实现。
 
 ---
 

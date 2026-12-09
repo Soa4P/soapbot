@@ -194,6 +194,21 @@ def test_authorization_accepts_bearer_and_query_but_not_a_wrong_token() -> None:
     assert gateway._authorized(_FakeWs()) is False
 
 
+def test_a_connection_on_another_path_is_refused() -> None:
+    """S-MSG-13: the configured path is enforced, not just printed in the log.
+
+    Path is not authentication — the token is — but accepting an upgrade on any path
+    means a misconfigured reverse proxy can expose the gateway somewhere nobody
+    reviewed.
+    """
+    gateway = OneBot11Gateway(_FakeAdapter(), access_token="secret")
+
+    assert gateway._path_ok(_FakeWs(path="/onebot/v11/ws")) is True
+    assert gateway._path_ok(_FakeWs(path="/onebot/v11/ws?access_token=secret")) is True
+    assert gateway._path_ok(_FakeWs(path="/")) is False
+    assert gateway._path_ok(_FakeWs()) is False
+
+
 @pytest.mark.asyncio
 async def test_broadcast_fans_out_and_drops_a_broken_client() -> None:
     gateway = OneBot11Gateway(_FakeAdapter(), access_token="secret")
