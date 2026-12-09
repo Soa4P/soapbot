@@ -160,8 +160,11 @@ def test_child_shim_sends_path_only() -> None:
 
     assert '"bilibili.request"' in _CHILD_WORKER
     assert "bilibili" in _CHILD_WORKER
-    # The child-side shim block: no Cookie composition anywhere near it.
-    shim_start = _CHILD_WORKER.index("def bilibili(self):")
+    # The child-side shim block: no Cookie composition anywhere near it. Since
+    # S-PLUG-12 the façade is a *property* returning this class (the in-process
+    # context has always been a property), so the block to inspect is the class.
+    assert "@property\n    def bilibili(self):" in _CHILD_WORKER
+    shim_start = _CHILD_WORKER.index("class _RemoteBilibili:")
     shim = _CHILD_WORKER[shim_start : shim_start + 900]
     assert "get_json" in shim
     assert "Cookie" not in shim

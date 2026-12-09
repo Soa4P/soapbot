@@ -915,6 +915,7 @@ class PluginManager:
         every isolated plugin's ``ctx.storage.set`` fail while the same call worked
         in-process — a difference no plugin author can debug from the plugin side.
         """
+        from soapbot.plugins.sandbox import SafeHttpClient
         from soapbot.plugins.surfaces import SurfaceRouter
 
         if not hasattr(self, "_surfaces"):
@@ -926,6 +927,12 @@ class PluginManager:
             kb=getattr(self, "_surface_kb", None),
             sender=getattr(self, "_sender", None),
             sender_media=getattr(self, "_sender_media", None),
+            # Without this the router had ``http_client=None`` and every isolated
+            # ``http.request`` raised "host has no http client installed" — the
+            # capability could be approved but never used (audit S-PLUG-12). The
+            # client is the same SSRF/redirect/size-capped one the in-process
+            # ``ctx.http`` returns; the guard is this plugin's own.
+            http_client=SafeHttpClient(guard),
             bilibili_host_client=getattr(self, "_surface_bilibili_client", None),
             ledger=ledger,
             audit=self.loader.audit,

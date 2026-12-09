@@ -81,7 +81,7 @@ ctx.command("recall_all", handler=steal_everything)   # 注册时检查通过
 | `ctx.session` | `session` | 属性访问处 | 敏感 30/min |
 | `ctx.command()` 注册 | `command` | 注册期 | 120/min |
 | `ctx.send()` | `send` + 主机侧会话台账 | 方法入口 | 120/min |
-| `ctx.http()` | `http` | 每次请求 | 敏感 30/min |
+| `ctx.http.fetch()` | `http` | 每次请求 | 敏感 30/min |
 | `ctx.storage.*` | `storage` | 方法入口 | 120/min |
 
 **为什么 `memory_read` 与 `session` 必须分开**：知道"我在哪个群"和知道"这个群说过什么"是两种不同的信息披露。打包成一个能力很方便，但会让"我只想看会话信息"的操作者被迫连聊天记录一起授权。实测有专门测试锁定这一点（`test_memory_and_session_are_separate_grants`）。

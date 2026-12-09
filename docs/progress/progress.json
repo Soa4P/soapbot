@@ -1,7 +1,7 @@
 {
   "title": "soapbot 完整化路线",
   "subtitle": "从「单链路可跑」到「可交付 + 对标 AstrBot」",
-  "updated_at": "2026-12-09T12:48:00+08:00",
+  "updated_at": "2026-12-09T13:30:20+08:00",
   "current": null,
   "phases": [
     {
@@ -4068,6 +4068,12 @@
           "name": "Low 第十五批（二）：隔离文档澄清 SIGKILL 边界（S-PLUG-10）",
           "status": "done",
           "note": "I4 表格的『主机存活』只对一次性 runner 成立；常驻 worker 的父进程就是宿主，未配置 PLUGIN_RUN_UID 时同 uid 子进程可 SIGKILL 宿主。docs/plugin-isolation.md 增加边界澄清段并修正 A4 判据：一次性 runner 成立，常驻 worker 只在独立 uid（POSIX）或容器下成立，Windows 无等价机制。"
+        },
+        {
+          "id": "a24-t29",
+          "name": "Low 第十六批：隔离开放面接线与 worker façade 对齐（S-PLUG-12 余项）",
+          "status": "done",
+          "note": "http.request 处理器原调不存在的 client.request 且两处 SurfaceRouter 都没传 http_client → http 能力永远不可用；现改调 SafeHttpClient.fetch、注入同一客户端、两种参数形状都接受。worker ctx.http/ctx.bilibili 由方法改属性（与进程内一致），ctx.http.fetch/ctx.bilibili.get_json 同一份代码；observe_images 解包为 list。tests/test_plugin_worker_http.py 6 项（含真实 worker 往返）。"
         }
       ],
       "goal": "把外部审计的结论变成可追溯的修复与登记，而不是一份报告"
@@ -4244,7 +4250,7 @@
     }
   ],
   "verification": {
-    "pytest": "2890 passed, 22 skipped",
+    "pytest": "2896 passed, 22 skipped",
     "ruff": "All checks passed",
     "contrast": "PASS（14 组色对）",
     "deploy_check": "静态 0 阻断 / 1 告警 / 36 通过（共 37 条 finding，含安装/部署层安全属性门禁）；真机容器部署 2026-10-30 实测通过（deploy-layer.md §8.1）",
