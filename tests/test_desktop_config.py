@@ -296,3 +296,17 @@ def test_a_capability_granting_filesystem_access_is_rejected(shell: Path) -> Non
     assert not finding.ok
     assert finding.code == "capabilities.no_shell_fs"
     assert "fs:allow-read-text-file" in finding.evidence
+
+def test_a_new_ipc_command_is_rejected(shell: Path) -> None:
+    """app commands bypass the capability ACL, so the registration itself is the gate."""
+    main = shell / "src-tauri" / "src" / "main.rs"
+    text = main.read_text(encoding="utf-8")
+    broken = text.replace("            probe_panel\n", "            probe_panel,\n            download_file\n")
+    assert broken != text, "could not add a command to the registration list"
+    main.write_text(broken, encoding="utf-8")
+
+    finding = check_desktop.check_ipc_surface()
+
+    assert not finding.ok
+    assert finding.code == "ipc.surface"
+    assert "download_file" in finding.detail

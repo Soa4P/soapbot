@@ -154,6 +154,12 @@ Python、自动化脚本、新的解释器入口）在合入前必须同时满�
 - 向量与原文同级：记忆向量由消息文本生成，`data/` 里的向量库与库内原文共享同一
   访问边界、同一备份、同一保留期。不把它当"脱敏后的派生数据"——从向量重构原文是
   已知攻击，所以它的保护级别按原文算，不按哈希算
+- 删除的物理性：连接级 `PRAGMA secure_delete=ON` + 删除后 `PRAGMA
+  wal_checkpoint(TRUNCATE)`（`Database.checkpoint()`）。**边界**：FTS5 的词项在
+  secure_delete 下仍可能以「叶页首词前缀」的形式留在活索引页里（这是索引结构，
+  不在被清零的空闲页上），只有 rebuild/optimize 才重写；因此**不要把凭据类内容
+  写进记忆或知识库**——那才是根本，清理是补救。备份若在删除前取得，仍包含那一行：
+  这是副本的物理事实，不由代码修复
 - 20 项契约：`scripts/check_security_boundaries.py` 在 CI 双矩阵与 `make check`
   中运行，逐条打印证据行
 - 移动端静态门禁：`scripts/check_mobile.py` 拦三类「构建与测试都发现不了」的发布期
@@ -185,6 +191,21 @@ soapbot doctor --strict
 
 生产环境必须做：反向代理终止 TLS、面板仅监听 loopback、`SOAPBOT_MASTER_KEY_FILE`
 指向独立密钥文件（或确保 `data/` 权限受限）、定期备份。
+
+## 怀疑被入侵时的顺序
+
+直觉上的第一步是「改密码」。顺序上有两件事要先于它：
+
+1. **先切断发放新凭据的能力**：撤销 GitHub App 安装 / OIDC 信任 / 发布 token 的
+   权限，再停服务（`systemctl stop soapbot soapbot-protocol-end`）、关隧道。能被攻陷
+   的构建系统申请到的**新**令牌，不会因为轮换静态密钥而失效。
+2. **轮换静态凭据**，从能扩散攻击的开始：Provider key → `MASTER_KEY`（换后库内
+   `enc:v1:` 值要重加密，别直接替换文件）→ 面板 bootstrap token（`soapbot token
+   --reset`）→ 服务器 SSH key。
+3. **清理被投毒的数据**：修好写入路径的代码**不会**让已经落地的记忆消失。删除后确认
+   物理性（`secure_delete` + `wal_checkpoint(TRUNCATE)` 已在删除路径里；备份副本若
+   在此之前取得，仍含那一行）。
+4. **复盘产出至少一条新门禁或新测试**，否则同类问题会以同样方式回来。
 
 ## 凭据轮换
 

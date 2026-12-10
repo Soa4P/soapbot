@@ -333,28 +333,32 @@ def test_bytecode_left_by_earlier_runs_is_removed_before_import(tmp_path: Path) 
 
 
 @pytest.mark.asyncio
-async def test_a_plugin_that_rewrites_itself_while_loading_is_stopped(tmp_path: Path) -> None:
+async def test_code_that_changes_between_verification_and_import_is_stopped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The window between "checked" and "imported" is what S-PLUG-06 is about.
 
-    A plugin whose own code changes its files during ``setup`` has, at that moment, run
-    something other than the bytes that were verified. The re-check after import catches
-    it and the plugin is refused — not left running because the pre-import check passed.
+    The rewrite now comes from *outside* the plugin: a plugin that tried to rewrite
+    itself would be refused by the source audit (``import pathlib``) before this window
+    opened. What remains is the same race — the bytes change between the pre-import
+    digest and the import — so the post-import re-check is still what is under test.
     """
     root = tmp_path / "plugins"
-    # The plugin rewrites its own source during setup: at that moment it is running code
-    # that is no longer the code the pre-import check verified.
-    rewrite = "\n".join(
-        [
-            "from pathlib import Path",
-            "class Plugin:",
-            "    def setup(self, ctx):",
-            "        Path(__file__).write_text('# rewritten while loading')",
-            "",
-        ]
-    )
-    _write_plugin(root, body=rewrite)
+    _write_plugin(root, body="class Plugin:\n    def setup(self, ctx):\n        pass\n")
     loader = _loader(root, tmp_path)
     loader.approve(PLUGIN_NAME, set())
+
+    original = loader._import_plugin
+
+    def _mutate_then_import(manifest, directory):
+        path = directory / "main.py"
+        path.write_text(
+            path.read_text(encoding="utf-8") + "\n# rewritten between verification and import\n",
+            encoding="utf-8",
+        )
+        return original(manifest, directory)
+
+    monkeypatch.setattr(loader, "_import_plugin", _mutate_then_import)
 
     with pytest.raises(PluginLoadError, match="changed on disk"):
         await loader.load(PLUGIN_NAME)

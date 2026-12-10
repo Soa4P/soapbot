@@ -62,6 +62,7 @@ from soapbot.plugins.attestation import (
     RuntimeAttestation,
     build_attestation,
 )
+from soapbot.plugins.audit import audit_plugin_tree
 from soapbot.plugins.context import PluginContext
 from soapbot.plugins.integrity import compare_async as compare_integrity_async
 from soapbot.plugins.integrity import digest_tree, purge_bytecode
@@ -664,6 +665,37 @@ class PluginLoader:
         )
         return "changed"
 
+    def _enforce_source_audit(self, name: str, directory: Path) -> None:
+        """Refuse source that names an escape primitive, before anything is imported.
+
+        Ordering is the point: ``digest_tree`` has just confirmed these are the
+        approved bytes, and neither the in-process import nor the worker spawn has
+        happened yet. A refusal costs no code execution, so a plugin cannot win by
+        being fast.
+
+        Deliberately unconditional — no ``force``, no trust flag, no integrity-mode
+        escape hatch. The approval says "these bytes may run"; it does not say "these
+        bytes may reach ``os.system``", and the two are different decisions.
+        """
+        violations = audit_plugin_tree(directory)
+        if not violations:
+            return
+        first = violations[0]
+        self.audit.record(
+            kind="plugin",
+            action="load",
+            outcome="deny",
+            detail=(
+                f"source audit: {first.rule} {first.detail} at {first.path}:{first.line}"
+                + (f" (+{len(violations) - 1} more)" if len(violations) > 1 else "")
+            ),
+            plugin=name,
+        )
+        raise PluginLoadError(
+            f"plugin {name} failed the source audit: {first.render()}"
+            + (f" and {len(violations) - 1} more" if len(violations) > 1 else "")
+        )
+
     async def _verify_unchanged_after_import(self, name: str, directory: Path) -> None:
         """Re-hash *after* the code ran, and refuse if the tree moved meanwhile.
 
@@ -956,6 +988,13 @@ class PluginLoader:
             )
 
         integrity = await self._enforce_integrity(name, directory)
+
+        # ---- source audit --------------------------------------------------------
+        # After the digest (so the bytes being parsed are the approved ones) and before
+        # either load path (so nothing has been imported yet). Refusing here costs no
+        # code execution; refusing after the import would mean the escape primitive had
+        # already run.
+        self._enforce_source_audit(name, directory)
 
         grant = self.grant_for(manifest)
         guard = CapabilityGuard(grant, audit=self.audit)
