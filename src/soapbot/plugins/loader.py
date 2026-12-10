@@ -665,7 +665,7 @@ class PluginLoader:
         )
         return "changed"
 
-    def _enforce_source_audit(self, name: str, directory: Path) -> None:
+    async def _enforce_source_audit(self, name: str, directory: Path) -> None:
         """Refuse source that names an escape primitive, before anything is imported.
 
         Ordering is the point: ``digest_tree`` has just confirmed these are the
@@ -677,7 +677,10 @@ class PluginLoader:
         escape hatch. The approval says "these bytes may run"; it does not say "these
         bytes may reach ``os.system``", and the two are different decisions.
         """
-        violations = audit_plugin_tree(directory)
+        # Off the loop: this reads and parses every ``.py`` in the plugin, and a load
+        # is reachable from the panel — an inline parse would stall chat and the UI for
+        # as long as the tree takes (the integrity check already runs in a thread).
+        violations = await asyncio.to_thread(audit_plugin_tree, directory)
         if not violations:
             return
         first = violations[0]
@@ -994,7 +997,7 @@ class PluginLoader:
         # either load path (so nothing has been imported yet). Refusing here costs no
         # code execution; refusing after the import would mean the escape primitive had
         # already run.
-        self._enforce_source_audit(name, directory)
+        await self._enforce_source_audit(name, directory)
 
         grant = self.grant_for(manifest)
         guard = CapabilityGuard(grant, audit=self.audit)

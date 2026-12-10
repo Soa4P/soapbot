@@ -339,8 +339,14 @@ def _origin_allowed(request: Request) -> bool:
     if not origin:
         # Non-browser clients (curl, TestClient, the CLI) send no Origin.
         return True
-    parts = urlsplit(origin)
-    host = parts.hostname or ""
+    try:
+        parts = urlsplit(origin)
+        host = parts.hostname or ""
+    except ValueError:
+        # A malformed Origin (``http://[::1`` is enough) raises inside ``urlsplit``.
+        # Letting it escape turned a refusal into a 500 the caller could trigger at
+        # will — and an error path that is *supposed* to be a closed door.
+        return False
     if not host:
         return False
     if host in _LOOPBACK_HOSTS:

@@ -488,6 +488,12 @@ class OneBot11Backend(ProtocolBackend):
         finally:
             if self._ws is ws:
                 self._ws = None
+                # ``_connected`` means "a runtime is attached", and it is what a
+                # reverse-mode start waits on. Leaving it set after the reader ends
+                # would keep reporting a connection that is gone — the next waiter
+                # would proceed to ``_call`` against ``_ws is None`` and fail with a
+                # message about the wrong thing.
+                self._connected.clear()
             self._fail_pending("OneBot connection lost")
 
     def _resolve(self, echo: str, payload: dict[str, Any]) -> None:

@@ -323,3 +323,22 @@ async def test_the_cli_loader_only_accepts_real_backends() -> None:
 async def test_the_service_refuses_to_start_without_a_token() -> None:
     with pytest.raises(ValueError, match="token"):
         await ProtocolEndService(token="", backend=FakeBackend()).start()
+
+
+async def test_a_listener_that_fails_to_bind_does_not_orphan_the_backend(monkeypatch) -> None:
+    """Bind failure happens *after* the backend starts, so the half-start must be undone.
+
+    Without the unwind, a backend that opened a socket or started a task is left running
+    and unreachable: the caller only calls ``stop()`` on a service that started.
+    """
+
+    async def boom(*_args, **_kwargs):
+        raise OSError("address already in use")
+
+    monkeypatch.setattr("soapbot.protocol.end_service.serve", boom)
+    backend = FakeBackend()
+    end = ProtocolEndService(token=TOKEN, backend=backend, heartbeat_interval=0)
+    with pytest.raises(OSError, match="in use"):
+        await end.start()
+    assert backend.end is not None, "the backend did start — that is why cleanup matters"
+    assert backend.stopped, "a failed start must stop the backend it already started"

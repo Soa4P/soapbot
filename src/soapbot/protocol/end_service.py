@@ -138,13 +138,22 @@ class ProtocolEndService:
                 "and expose it through a TLS proxy if soapbot runs on another machine"
             )
         await self.backend.start(self)
-        self._server = await serve(
-            self._handle,
-            self.host,
-            self.port,
-            max_size=contract.MAX_FRAME_BYTES,
-            ping_interval=None,
-        )
+        try:
+            self._server = await serve(
+                self._handle,
+                self.host,
+                self.port,
+                max_size=contract.MAX_FRAME_BYTES,
+                ping_interval=None,
+            )
+        except BaseException:
+            # The backend already started (it may be holding a websocket, a task or a
+            # socket of its own). A failed start that leaves it running orphans that
+            # resource, and the caller has no way to reach it: `stop()` is only called
+            # on a service that started. Undo the half-start before propagating.
+            with contextlib.suppress(Exception):
+                await self.backend.stop()
+            raise
         sockets = list(self._server.sockets)
         self.port = sockets[0].getsockname()[1]
         if self.heartbeat_interval > 0:

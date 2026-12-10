@@ -95,7 +95,8 @@ def test_a_syntax_error_is_left_to_the_import() -> None:
     assert audit_source("def broken(:\n", "main.py") == []
 
 
-def test_the_loader_refuses_a_plugin_whose_source_escapes(tmp_path: Path) -> None:
+@pytest.mark.asyncio
+async def test_the_loader_refuses_a_plugin_whose_source_escapes(tmp_path: Path) -> None:
     """End to end through the loader's audit hook, with the audit record checked."""
     from soapbot.plugins.loader import PluginLoader
 
@@ -114,7 +115,7 @@ def test_the_loader_refuses_a_plugin_whose_source_escapes(tmp_path: Path) -> Non
 
     loader = PluginLoader(plugins_dir=tmp_path / "plugins")
     with pytest.raises(Exception, match="source audit"):
-        loader._enforce_source_audit("evil", plugin)
+        await loader._enforce_source_audit("evil", plugin)
 
 def test_mro_traversal_is_refused() -> None:
     """type(()).__mro__[1].__subclasses__() is the PraisonAI escape in two steps."""
