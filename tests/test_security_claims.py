@@ -30,6 +30,7 @@ REQUIRED_CLAIMS = (
     "不可回放",
     "不满足 6 个月保留",
     "没有会话累积上限",
+    "换一个会话就重新开始一份",
     "committed",
     "reserved",
     "request_id",
@@ -62,11 +63,21 @@ def test_document_separates_trace_audit_and_budget() -> None:
     assert "src/soapbot/budget/store.py" in text
 
 
-def test_document_records_the_two_real_gaps() -> None:
+def test_document_records_the_gaps_that_remain() -> None:
+    """The document must keep saying which gaps are open, in the present tense.
+
+    The token ceiling exists now, so its old sentence is history — but the boundary it
+    leaves (one budget per session, not per deployment) is still a gap. Deleting that
+    sentence is how "per session" turns into "per deployment" in a reader's head.
+    """
     text = SECURITY.read_text(encoding="utf-8")
+    # Still open: traces are in-process and disappear on restart.
     assert "**不满足 6 个月保留**" in text
-    assert "**模型 token 没有会话累积上限**" in text
+    assert "轨迹没有持久化" in text
     assert "本轮没有做" in text
+    # Closed for one session, open for the deployment: both halves must be stated.
+    assert "没有会话累积上限" in text
+    assert "换一个会话就重新开始一份" in text
 
 
 def test_every_cited_path_exists() -> None:
@@ -114,6 +125,7 @@ def test_rewriting_a_gap_as_covered_is_detected() -> None:
     assert "不满足 6 个月保留" in claims_problems(tampered)
 
     tampered = text.replace(
-        "**模型 token 没有会话累积上限**", "**模型 token 已有会话累积上限**"
+        "换一个会话就重新开始一份", "所有会话共享同一份预算"
     )
-    assert "没有会话累积上限" in claims_problems(tampered)
+    assert tampered != text
+    assert "换一个会话就重新开始一份" in claims_problems(tampered)

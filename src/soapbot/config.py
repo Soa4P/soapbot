@@ -418,6 +418,17 @@ class Settings(BaseSettings):
     user complaining in the group.
     """
 
+    model_session_token_budget: int = 0
+    """Tokens one conversation may spend before the bot stops calling the model.
+
+    ``0`` means unlimited, which is what an unconfigured install gets: a ceiling that
+    changes whether the bot answers is a deployment decision. Counted per session and
+    approximate — the prompt side uses the compressor's estimate and the completion side
+    the provider's reported usage (or a length estimate when streaming reports none), so
+    this is a spend guard, not billing reconciliation. Starting a new session starts a
+    new budget; a daily ceiling would need persisted accounting.
+    """
+
     user_quota_calls: int = 30
     """How many model-backed turns one user may take per window.
 

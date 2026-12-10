@@ -21,6 +21,7 @@ from soapbot.ai.compressor import CompressionConfig, ContextCompressor
 from soapbot.ai.engine import AIEngine
 from soapbot.ai.persona import PersonaStore
 from soapbot.ai.stages import ModelStage, PersonaStage, SafetyStage
+from soapbot.ai.token_budget import SessionTokenBudget
 from soapbot.ai.vision import DescriptionCache
 from soapbot.config import settings
 from soapbot.core.bus import EventBus
@@ -325,6 +326,11 @@ def build_pipeline(
                 first_packet_deadline=settings.stream_first_packet_deadline,
                 send_interval=settings.stream_send_interval,
                 transcriber=transcriber,
+                token_budget=(
+                    SessionTokenBudget(settings.model_session_token_budget)
+                    if settings.model_session_token_budget > 0
+                    else None
+                ),
             )
         )
         pipeline.add(SafetyStage())

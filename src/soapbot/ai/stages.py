@@ -12,6 +12,7 @@ from soapbot.ai.compressor import ContextCompressor
 from soapbot.ai.engine import AIEngine, AIRequest, AIResult
 from soapbot.ai.persona import PersonaStore
 from soapbot.ai.streaming import SentenceAggregator
+from soapbot.ai.token_budget import estimate_tokens
 from soapbot.config import settings
 from soapbot.core.adapter import Capability
 from soapbot.core.message import MessageScene, MessageSegment, SegmentType
@@ -114,11 +115,18 @@ class ModelStage(Stage):
         first_packet_deadline: float = 1.2,
         send_interval: float = 0.35,
         transcriber=None,
+        token_budget=None,
     ) -> None:
         self.engine = engine
         self.compressor = compressor
         self.tools = tools
         self.transcriber = transcriber
+        self.token_budget = token_budget
+        """Optional :class:`soapbot.ai.token_budget.SessionTokenBudget`.
+
+        ``None`` means ``SOAPBOT_MODEL_SESSION_TOKEN_BUDGET`` is 0, which is the
+        default: a ceiling that stops replies is a deployment decision, not something
+        an upgrade should switch on."""
         """Optional inbound speech transcription. ``None`` keeps voice messages
         ignored, which is the behaviour before this feature existed — the alternative
         (answering a voice note with a guess about its contents) is worse than
@@ -233,6 +241,33 @@ class ModelStage(Stage):
         result = None
         rounds = 0
 
+        session_key = ctx.event.session_key
+        if self.token_budget is not None and self.token_budget.exceeded(session_key):
+            # Checked before the round, not after: a ceiling that reports after the
+            # expensive call is a log line, not a stop. The reply says why — a bot that
+            # silently stops answering looks broken to the group.
+            logger.warning(
+                "model token budget exhausted trace=%s session_tokens=%d limit=%d",
+                ctx.event.trace_id,
+                self.token_budget.used(session_key),
+                self.token_budget.limit,
+            )
+            get_audit_log().record(
+                kind="budget",
+                action="model_tokens",
+                outcome="deny",
+                detail=(
+                    f"session used {self.token_budget.used(session_key)} of "
+                    f"{self.token_budget.limit}"
+                ),
+                trace_id=ctx.event.trace_id,
+            )
+            ctx.model_reply = t("llm.budget_exhausted", ctx.locale)
+            ctx.extras["skip_model"] = True
+            ctx.extras["token_budget_exhausted"] = True
+            ctx.usage = {"prompt_tokens": 0, "completion_tokens": 0}
+            return StageResult()
+
         while True:
             req = AIRequest(
                 session_key=ctx.event.session_key,
@@ -283,6 +318,18 @@ class ModelStage(Stage):
                 logger.error("model stage failed trace=%s: %s", ctx.event.trace_id, exc)
                 ctx.extras["model_error"] = str(exc)
                 return StageResult(halt=True, reason="model_failed")
+
+            # Charged per round, not once per turn: a tool loop is several model calls
+            # and the budget is about spend, not about messages.
+            if self.token_budget is not None:
+                # Streaming replies usually report no usage, so the completion side is
+                # estimated from the delivered text. Without this the ceiling counted
+                # prompt tokens only, while the docstring promised a length estimate —
+                # a streaming conversation could then spend nearly nothing on paper.
+                completion = result.completion_tokens or estimate_tokens(result.text)
+                self.token_budget.charge(
+                    session_key, result.prompt_tokens + completion
+                )
 
             calls = result.tool_calls or []
             if not calls or rounds >= self.max_tool_rounds or self.tools is None:
