@@ -29,6 +29,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -97,7 +98,19 @@ def parse_compose(text: str) -> tuple[str, str]:
     return "", ""
 
 
+def _local_probe_url(url: str) -> bool:
+    """The guard watches a local service; it is not a general-purpose fetcher."""
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme not in ("http", "https"):
+        return False
+    if parts.username or parts.password:
+        return False
+    return (parts.hostname or "").lower() in {"127.0.0.1", "localhost", "::1"}
+
+
 def probe_health(url: str = HEALTH_URL, timeout: float = 5.0) -> str:
+    if not _local_probe_url(url):
+        return "unreachable"
     try:
         with urllib.request.urlopen(url, timeout=timeout) as response:
             body = response.read(512).decode("utf-8", "replace")
