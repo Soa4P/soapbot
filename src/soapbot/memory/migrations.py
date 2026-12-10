@@ -283,12 +283,48 @@ async def _v6_message_state_and_binding(conn: Any) -> None:
         )
 
 
+async def _v7_trace_log(conn: Any) -> None:
+    """Durable, metadata-only trace index (6-month retention, no content).
+
+    The in-memory ring in ``core/trace.py`` answers "what just happened" and is
+    deliberately lost on restart. This table answers "which decision, when" across
+    restarts, so it stores only the summary fields — no message text, no stage list.
+    ``created_at`` is the retention key; ``ts`` is the query key, because a clock skew
+    on one event must not pin its row forever.
+    """
+    await conn.execute(
+        text(
+            "CREATE TABLE IF NOT EXISTS trace_log ("
+            "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+            "trace_id VARCHAR(64) NOT NULL DEFAULT '', "
+            "ts FLOAT NOT NULL DEFAULT 0, "
+            "session_key VARCHAR(128) NOT NULL DEFAULT '', "
+            "total_ms FLOAT NOT NULL DEFAULT 0, "
+            "halted INTEGER NOT NULL DEFAULT 0, "
+            "halt_reason VARCHAR(64) NOT NULL DEFAULT '', "
+            "slowest_stage VARCHAR(32) NOT NULL DEFAULT '', "
+            "slowest_ms FLOAT NOT NULL DEFAULT 0, "
+            "stage_count INTEGER NOT NULL DEFAULT 0, "
+            "boot_id VARCHAR(32) NOT NULL DEFAULT '', "
+            "created_at FLOAT NOT NULL DEFAULT 0)"
+        )
+    )
+    for statement in (
+        "CREATE INDEX IF NOT EXISTS ix_trace_log_ts ON trace_log (ts)",
+        "CREATE INDEX IF NOT EXISTS ix_trace_log_created ON trace_log (created_at)",
+        "CREATE INDEX IF NOT EXISTS ix_trace_log_session_time ON trace_log (session_key, ts)",
+        "CREATE INDEX IF NOT EXISTS ix_trace_log_trace ON trace_log (trace_id)",
+    ):
+        await conn.execute(text(statement))
+
+
 #: ``{target_version: step}``. The step moves the database *to* ``target_version``.
 #:
 #: Version 1 was the first schema and needed no step. Version 2 adds the index above.
 #: Version 3 adds the scene layer (cards, portraits, links). Version 4 adds the memory
 #: layer metadata (summary windows, archive flag, self-notes, timeline). Version 5 adds
 #: the artifact index. Version 6 adds message delivery state and the QQ binding.
+#: Version 7 adds the durable trace index.
 #: ``tests/test_migrations.py`` monkeypatches this table to exercise the loop, the gap
 #: check and rollback independently of the real step.
 MIGRATIONS: dict[int, MigrationStep] = {
@@ -297,6 +333,7 @@ MIGRATIONS: dict[int, MigrationStep] = {
     4: _v4_memory_layers,
     5: _v5_artifact_index,
     6: _v6_message_state_and_binding,
+    7: _v7_trace_log,
 }
 
 

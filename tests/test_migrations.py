@@ -154,3 +154,46 @@ async def test_reopening_a_database_does_not_re_migrate(tmp_path) -> None:
         assert await second.schema_version() == SCHEMA_VERSION
     finally:
         await second.engine.dispose()
+
+
+async def test_the_trace_log_migration_matches_the_orm(tmp_path) -> None:
+    """A database upgraded from v6 gets ``trace_log`` from two places: ``create_all``
+    and the v7 step. The step's hand-written DDL therefore never runs on a normal
+    upgrade — which is exactly how it drifts from the ORM unnoticed, and an insert
+    against a missing column is a runtime failure in the diagnostics path.
+
+    Simulated: build the database, drop the table, pin the version back to 6, and
+    migrate. Rows are then written through the real store.
+    """
+
+    db = Database(f"sqlite+aiosqlite:///{tmp_path / 'upgrade.db'}")
+    try:
+        await db.init()
+        async with db.engine.begin() as conn:
+            await conn.execute(text("DROP TABLE IF EXISTS trace_log"))
+            await migrations._set_version(conn, 6)
+        async with db.engine.begin() as conn:
+            assert await migrations.migrate(conn, target=SCHEMA_VERSION) == SCHEMA_VERSION
+
+        from soapbot.core.trace_persistence import snapshot
+        from soapbot.memory.trace_log import TraceLogStore
+
+        store = TraceLogStore(db)
+        trace = type(
+            "T",
+            (),
+            {
+                "trace_id": "t-1",
+                "ts": 1.0,
+                "session_key": "s",
+                "total_ms": 1.0,
+                "halted": False,
+                "halt_reason": "",
+                "stages": [],
+                "slowest": lambda self: None,
+            },
+        )()
+        await store.record([snapshot(trace)])
+        assert await store.count() == 1
+    finally:
+        await db.engine.dispose()

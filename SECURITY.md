@@ -260,7 +260,7 @@ soapbot doctor --strict
 
 | 能力 | 实际位置 | 强到什么程度 |
 |---|---|---|
-| 决策轨迹 | `src/soapbot/core/trace.py` 的进程内环 | 容量上限 500 条，**重启即丢**；`summary()` 明确 `historical: false`、`recoverable: false`，并带 `boot_id`。**不满足 6 个月保留**，也**不可回放** |
+| 决策轨迹 | 即时视图：`src/soapbot/core/trace.py` 的进程内环；历史视图：`trace_log` 表（`src/soapbot/memory/trace_log.py`，schema v7） | 内存环保留最近 500 条完整轨迹（含逐阶段耗时），**重启即丢**；`trace_log` 只存**摘要元数据**（trace_id、时间、会话键、总耗时、最慢阶段、halt 原因、阶段数、boot_id），**默认保留 180 天**，重启后可查。持久化是批量异步写（不在消息路径上等磁盘），队列满时丢最旧的并计数 |
 | 人类审批记录 | `src/soapbot/security/audit.py` 的审计流；支付审批另在 `src/soapbot/budget/store.py` 的 SQLite 账本 | 记录谁在何时批准或拒绝了什么，可按 `request_id` 查；与轨迹用 `trace_id` 关联，不是一个对象 |
 | 支付成本预算 | `src/soapbot/budget/store.py` 的 `_totals(session_key, period)` | 按会话 + 周期累计 `committed` 与 `reserved`，剩余额度 = 上限 − 已提交 − 已预留 |
 
@@ -268,10 +268,16 @@ soapbot doctor --strict
 `message_id`，所以一次请求的日志、轨迹与审批记录可以交叉定位——但这靠三个字段拼起来，
 不是靠一个统一的事件存储。
 
-缺口清单，不写成已覆盖（本轮补上了第二条，但只补到「每会话」，按天/按月的仍没有）：
+缺口清单，不写成已覆盖（本轮补上了第一条与第二条，都有边界）：
 
-- **轨迹没有持久化，也没有 6 个月保留**。要回答「谁在什么时候审阅了哪一次决策」并保留
-  ≥6 个月，需要把轨迹（或至少审批与工具调用事件）落到数据库并加保留策略；本轮没有做。
+- ~~轨迹没有持久化，也没有 6 个月保留~~ → **已实现，边界写在这里**：`trace_log`
+  默认保留 180 天（`SOAPBOT_TRACE_RETENTION_DAYS`，0 = 不过期），每个处理完成的
+  消息写一行摘要。**它存的是摘要，不是轨迹**：没有正文、没有回复分片、没有逐阶段
+  列表，所以「哪一步慢」只在内存环的窗口内可答，历史只能答「什么时候、多久、是否
+  被拒、哪个阶段最慢」。**不可回放**：`summary()` 的 `recoverable` 仍为 false，
+  `historical` 在挂上持久化后为 true。硬崩溃会丢掉最后几秒未刷盘的行；`created_at`
+  是保留键，事件时间时钟漂移不会让某一行永久留存。`SOAPBOT_TRACE_PERSISTENCE=0`
+  退回纯内存模式（`/api/pipeline/traces/history` 回 503，而不是空历史）。
 - ~~模型 token 没有会话累积上限~~ → **已实现，边界写在这里**：`SOAPBOT_MODEL_SESSION_TOKEN_BUDGET`
   （默认 0 = 不限）按会话累计 prompt+completion token，超限时**在调用模型之前**拒绝并
   回一句降级话术 + 写审计（`ai/token_budget.py`）。它不是账单核对：prompt 用压缩器估算、

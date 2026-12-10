@@ -118,6 +118,8 @@
 | `OUTBOUND_USER_AGENT` | `soapbot/0.1 (+https://github.com/soapbot/soapbot)` | 出站 UA。默认值标识的是库而不是部署，会让本机器人的流量在提供方的滥用看板上和任何 httpx 客户端无法区分 |
 | `MODEL_ERROR_NOTICE` | 见下 | 所有提供方不可用时回复用户的降级话术 |
 | `MODEL_SESSION_TOKEN_BUDGET` | `0` | 单个会话允许累计的模型 token 上限；`0` = 不限。超限后不再调用模型、回一句降级话术并写审计。计数是近似值（prompt 用压缩器估算、completion 用 provider 报的用量，流式无用量时按长度估算），**换一个会话就重新开始一份预算**——它约束一次对话，不是整个部署 |
+| `TRACE_PERSISTENCE` | `true` | 把紧凑的轨迹元数据（trace_id、总耗时、最慢阶段、halt 原因）批量写入 SQLite，重启后仍可查。**只存摘要**：无正文、无回复分片、无逐阶段列表。关掉退回纯内存环，`/api/pipeline/traces/history` 返回 503 而不是空历史 |
+| `TRACE_RETENTION_DAYS` | `180` | 这些行的保留天数；`0` = 不过期（只适合由外部对数据库文件做保留）。删除按写入时间而不是事件时间，时钟漂移不会让某一行永久留存 |
 | `VOICE_ENABLED` | `false` | 入站语音转写。需要 Provider 声明 `transcribe` 槽位 |
 | `VOICE_TTS_ENABLED` / `VOICE_TTS_VOICE` | `false` / `zh-CN-XiaoxiaoNeural` | 回复转语音。需要 `pip install -e ".[voice]"` |
 | `VOICE_ALLOW_HOSTS` | 空 | 允许下载音频的内网主机，逗号分隔。**同机部署 NapCat 必须配**，见下 |

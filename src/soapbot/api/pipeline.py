@@ -134,6 +134,52 @@ async def traces(
     }
 
 
+@router.get("/traces/history")
+async def traces_history(
+    response: Response,
+    limit: int = Query(100, ge=1, le=500),
+    since: float | None = Query(None, description="unix ts, inclusive"),
+    until: float | None = Query(None, description="unix ts, inclusive"),
+    session_key: str = Query("", max_length=128),
+    halted: bool | None = Query(None),
+    _: dict[str, Any] = Depends(require_role(Role.ADMIN, require_credential=True)),
+) -> dict[str, Any]:
+    """Durable, metadata-only trace history from SQLite.
+
+    Distinct from ``GET /traces`` (the in-memory ring, which is richer and minutes
+    deep): this answers "what happened three weeks ago", and therefore carries only
+    summaries — no message text and no stage list. Admin + credential for the same
+    reason as the detail route: filtering by ``session_key`` reads across sessions.
+
+    Declared *before* ``/traces/{trace_id}`` on purpose: FastAPI matches in
+    declaration order, and the dynamic route would otherwise swallow ``history`` and
+    answer 404 "trace rolled out of the buffer".
+    """
+    response.headers["Cache-Control"] = "no-store"
+    store = _traces()
+    sink = getattr(store, "persistence", None)
+    if sink is None:
+        raise HTTPException(
+            status_code=503,
+            detail="durable trace index is not attached (SOAPBOT_TRACE_PERSISTENCE=0?)",
+        )
+    rows = await sink.store.query(
+        limit=limit,
+        since=since,
+        until=until,
+        session_key=session_key or None,
+        halted=halted,
+    )
+    return {
+        "traces": rows,
+        "retention_days": sink.retention_days,
+        # Say that these rows are summaries rather than letting a consumer infer a
+        # stage list from a field that does not exist.
+        "detail": "metadata_only",
+        "persistence": sink.stats(),
+    }
+
+
 @router.get("/traces/{trace_id}")
 async def trace_detail(
     trace_id: str,

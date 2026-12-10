@@ -46,7 +46,7 @@ from sqlalchemy.pool import NullPool
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 #: How long SQLite waits for a competing writer before giving up, in seconds.
 #:
@@ -303,6 +303,47 @@ class MemoryTimelineRow(Base):
     created_at: Mapped[float] = mapped_column(Float, default=0.0, index=True)
 
     __table_args__ = (Index("ix_timeline_session_time", "session_key", "created_at"),)
+
+
+class TraceLogRow(Base):
+    """Compact, metadata-only record of one processed message.
+
+    ``core/trace.py`` keeps the last few hundred full traces in memory, which answers
+    "which stage was slow just now" and loses everything on restart. The requirement
+    this table serves is different: answer "which decision, when" for months, which
+    means a row has to survive a restart and be cheap enough to keep for that long.
+
+    What is **not** here is the point of the table: no message text, no reply chunks,
+    no ``extras``, no per-stage list. The four summary fields (total, slowest stage,
+    stage count, halt reason) are what a "why was this slow / why was this refused"
+    query needs; everything else is either content or noise at six-month volume.
+    Correlation back to audit rows is by ``trace_id``, which the message archive and
+    the audit log already carry.
+    """
+
+    __tablename__ = "trace_log"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    trace_id: Mapped[str] = mapped_column(String(64), default="")
+    ts: Mapped[float] = mapped_column(Float, default=0.0, index=True)
+    """When the message was processed (event time), not when the row was written."""
+    session_key: Mapped[str] = mapped_column(String(128), default="")
+    total_ms: Mapped[float] = mapped_column(Float, default=0.0)
+    halted: Mapped[int] = mapped_column(Integer, default=0)
+    halt_reason: Mapped[str] = mapped_column(String(64), default="")
+    slowest_stage: Mapped[str] = mapped_column(String(32), default="")
+    slowest_ms: Mapped[float] = mapped_column(Float, default=0.0)
+    stage_count: Mapped[int] = mapped_column(Integer, default=0)
+    boot_id: Mapped[str] = mapped_column(String(32), default="")
+    created_at: Mapped[float] = mapped_column(Float, default=0.0, index=True)
+    """Write time. Retention keys on this, not on ``ts``: a clock skew that puts an
+    event in the future must not make its row immortal."""
+
+    __table_args__ = (
+        # Retention deletes by created_at; the cursor for history reads is ts.
+        Index("ix_trace_log_session_time", "session_key", "ts"),
+        Index("ix_trace_log_trace", "trace_id"),
+    )
 
 
 class SpendRequestRow(Base):

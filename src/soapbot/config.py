@@ -429,6 +429,24 @@ class Settings(BaseSettings):
     new budget; a daily ceiling would need persisted accounting.
     """
 
+    trace_retention_days: int = 180
+    """How long compact trace metadata is kept in SQLite.
+
+    Six months is the point: the durable index exists to answer "which decision,
+    when" after the in-memory ring has rolled over. ``0`` disables expiry and is
+    only sensible when another system enforces retention on the database file.
+    Only summaries are stored — no message text — so the window bounds identity
+    metadata (session keys, timings), not conversation content.
+    """
+
+    trace_persistence: bool = True
+    """Write compact trace metadata to SQLite at all.
+
+    On by default because the alternative is a documented 6-month-retention gap, and
+    the write is batched off the message path. Set to ``false`` to keep traces purely
+    in memory (no durable index; ``/api/pipeline/traces/history`` answers 503).
+    """
+
     user_quota_calls: int = 30
     """How many model-backed turns one user may take per window.
 

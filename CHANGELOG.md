@@ -10,6 +10,28 @@
 
 ## [Unreleased]
 
+### 功能：轨迹元数据落库 + 保留策略（SECURITY.md 里那条「本轮没有做」）
+
+原来的轨迹只有进程内环：回答「刚才哪个阶段慢」够用，回答「三周前谁被拒了」不行——
+重启即丢，也没有保留策略。现在多一张 `trace_log` 表（schema v6 → v7）：
+
+- 每条处理完的消息写一行**摘要**：`trace_id`、事件时间、会话键、总耗时、是否 halted、
+  halt 原因、最慢阶段与耗时、阶段数、`boot_id`。**不写正文、回复分片、`extras`、
+  逐阶段列表**——正文已经在 messages 表里，把它复制进诊断表只是让暴露面翻倍。
+- 批量异步写：`on_processed` 只入队（有界 deque，满则丢最旧并计数），后台每 2 秒或
+  50 行刷一次盘。消息路径不等磁盘；代价是硬崩溃会丢最后几秒的行，`summary()` 的
+  `recoverable` 仍是 false。
+- 保留：默认 180 天（`SOAPBOT_TRACE_RETENTION_DAYS`），启动时与每 6 小时按
+  `created_at` 删除。删除键是写入时间而不是事件时间，单个时钟漂移的事件不会永久留存。
+- 读取：`GET /api/pipeline/traces/history`（admin + 凭据，可按时间/会话/halted 过滤，
+  上限 500）。`SOAPBOT_TRACE_PERSISTENCE=0` 退回纯内存模式，该端点回 503 而不是空历史。
+- 迁移步骤的 DDL 与 ORM 列由测试比对（从 v6 库升级时 `create_all` 也会建表，两边
+  一旦漂移就是诊断路径上的运行时错误）。
+
+测试 +14（13 项新文件 + 1 项迁移一致性），`SECURITY.md` 的「轨迹没有持久化」改写为
+「已实现 + 边界」，`test_security_claims.py` 同步改为要求摘要边界句，反向用例改为把
+「摘要」篡改成「完整轨迹」必须被抓到。
+
 ### OneBot 桥：支持 reverse WS，并修掉 start() 重复连接
 
 两个改动都在同一个后端里：

@@ -203,6 +203,15 @@ class BotRuntime:
     async def start(self) -> None:
         self._running = True
         self.metrics["started_at"] = time.time()
+        # The durable trace sink starts before any adapter, so the retention pass runs
+        # at boot (a deployment that was down for months shrinks its table once) and
+        # no message can be processed before there is somewhere to enqueue it.
+        persistence = getattr(self.traces, "persistence", None)
+        if persistence is not None:
+            try:
+                await persistence.start()
+            except Exception as exc:  # pragma: no cover - diagnostics must not block boot
+                logger.warning("trace persistence failed to start: %s", exc)
         if self.mcp is not None:
             try:
                 await self.mcp.ensure_tools()
@@ -245,6 +254,14 @@ class BotRuntime:
 
     async def stop(self) -> None:
         self._running = False
+        # Flush before closing adapters/database: the final batch is already queued and
+        # the write path is about to be torn down underneath it.
+        persistence = getattr(self.traces, "persistence", None)
+        if persistence is not None:
+            try:
+                await persistence.stop()
+            except Exception as exc:  # pragma: no cover - shutdown must not raise
+                logger.warning("trace persistence stop failed: %s", exc)
         if self.mcp is not None:
             with contextlib.suppress(Exception):
                 await self.mcp.close()
