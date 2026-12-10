@@ -210,7 +210,7 @@ class _StubSender:
 # do what" quietly becomes "whatever the config file says last month".
 
 from fastapi import HTTPException, Request  # noqa: E402
-from pydantic import BaseModel  # noqa: E402
+from pydantic import BaseModel, ConfigDict  # noqa: E402
 
 from soapbot.api.admin import _role_of  # noqa: E402
 from soapbot.api.service_hint import restart_hint  # noqa: E402
@@ -219,6 +219,7 @@ from soapbot.security.principal import normalize_id  # noqa: E402
 
 
 class AuthorityPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     """Full replacement lists. Normalised and validated before anything is written."""
 
     owners: list[str] = []
@@ -227,6 +228,7 @@ class AuthorityPatch(BaseModel):
 
 
 class GroupScopePatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     """Where the bot speaks, and where it learns. Empty list means "everywhere"."""
 
     reply_groups: list[str] = []

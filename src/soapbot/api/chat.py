@@ -27,7 +27,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from soapbot.accounts import Account, has_access, list_memberships
 from soapbot.accounts.service import active_account_from_claims
@@ -155,6 +155,7 @@ async def messages(
 
 
 class NoteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     session_key: str = Field(..., min_length=1, max_length=128)
     content: str = Field(..., min_length=1, max_length=MAX_NOTE_LENGTH)
 
@@ -192,6 +193,7 @@ async def add_note(
 
 
 class TalkRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     content: str = Field(..., min_length=1, max_length=MAX_NOTE_LENGTH)
 
 

@@ -10,6 +10,43 @@
 
 ## [Unreleased]
 
+### 安全：API 请求模型全部拒绝未知字段（含枚举门禁）
+
+`extra='ignore'` 是 pydantic 的默认值，不是本项目的选择。之前只有未认证入口设了
+`extra="forbid"`；现在 `soapbot.api` 下每个 `BaseModel` 都设了（约 27 个），唯一例外是
+`AdapterEntry`——适配器选项本身就是透传袋，`extra="allow"` 是设计，并且门禁要求它
+**必须**显式写 `allow`，否则这条豁免会变成静默放行。
+
+新增 `tests/test_api_model_strictness.py`（36 项）：用 `pkgutil` 遍历 `soapbot.api.*`，
+对每个在该模块里定义的 `BaseModel` 断言 `extra == "forbid"`；先断言「至少扫到 20 个
+模型」，避免门禁空转；豁免表带理由。定向回归 165 项通过。
+
+### 安全：PR 上不注入升级签名密钥 + checkout 不持久化令牌
+
+原来错在哪：`desktop-bundle` job 里 `pip install -e ".[dev,sidecar]"` 会执行 PR 的
+`pyproject.toml` 构建后端，同一个 job 的 `npm ci` 会执行 PR 的安装脚本，而后面两个
+step 的 env 里有 `TAURI_SIGNING_PRIVATE_KEY`。今天密钥是**故意留空**的（私钥只在
+维护者机器上），所以暴露是零；但这是一条已经接好的线——哪天按注释把 secret 填上，
+一个 PR 就能把它偷走。现在两个 key 改成
+`github.event_name != 'pull_request' && secrets.X || ''`：PR 上一律为空，构建照旧
+产出未签名包并打印「未签名构建」提示，签名只在 push/tag 时发生。
+
+同一批给 8 个 `actions/checkout` 加了 `persist-credentials: false`：默认会把 job
+令牌写进 `.git/config` 的 extraheader，随后执行 PR 代码的步骤能读到它（`contents:
+read` 限制的是能做什么，不是能不能拿到）。
+
+`check_workflows.py` 新增两条规则并配 3 项测试：出现 `pull_request_target:` 即失败；
+`ref` 指向 `github.event.pull_request.head.sha|ref` 即失败（`head.repo.full_name`
+是**拒绝** fork 的比较，不在此列——第一版正则误伤了它，由测试钉住边界）。
+
+### 安全：钉住 starlette（Windows StaticFiles 的 UNC/NTLM 下限）
+
+FastAPI 只声明 `starlette>=0.46.0`，所以既有 venv（包括桌面 sidecar 冻结出的那份）
+可能停在 CVE-2026-48818 修复前的版本：Windows 上 `StaticFiles` 处理 UNC 路径会在
+404 之前发起 SMB 连接，泄露服务账户的 NTLM 凭证。面板用 `StaticFiles` 服务静态资源，
+而 Windows 是受支持的部署目标。`pyproject.toml` 与 `requirements.txt` 双边钉
+`starlette==1.10.0`（`check_deps` 保证两边一致）。
+
 ### 安全：未认证入口的请求体拒绝未知字段
 
 Pydantic v2 的默认 `extra='ignore'` 会把未声明字段静默丢掉。本仓库的处理函数只读

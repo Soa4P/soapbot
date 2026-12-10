@@ -35,7 +35,7 @@ import logging
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from soapbot.api.auth import require_api_auth, require_role
 from soapbot.api.errors import safe_detail
@@ -80,6 +80,7 @@ def _require_permission(auth: dict[str, Any], request: Request, permission: Perm
 
 
 class ProviderPatchEntry(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     """One provider in a patch. Every field except ``id`` is optional."""
 
     id: str = Field(..., min_length=1, max_length=64)
@@ -100,6 +101,7 @@ class ProviderPatchEntry(BaseModel):
 
 
 class ProvidersDiffRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     base_hash: str = ""
     providers: list[ProviderPatchEntry] = Field(default_factory=list)
 
@@ -308,6 +310,7 @@ def _audit(actor: str, outcome: str, action: str, fields: list[str]) -> None:
 
 
 class McpServerPatchEntry(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     """One server in a patch. Every field except ``name`` is optional."""
 
     name: str = Field(..., min_length=1, max_length=64)
@@ -322,6 +325,7 @@ class McpServerPatchEntry(BaseModel):
 
 
 class McpDiffRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     base_hash: str = ""
     servers: list[McpServerPatchEntry] = Field(default_factory=list)
 

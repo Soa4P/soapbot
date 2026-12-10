@@ -27,7 +27,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from soapbot.api.auth import require_role
 from soapbot.api.errors import safe_detail
@@ -85,6 +85,7 @@ def _authorize(request: Request) -> None:
 
 
 class ApproveRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     capabilities: list[str] = Field(default_factory=list)
     """Explicit capability grant. Empty means "approve nothing yet" — the operator
     must name what they are granting, so a fat-fingered click cannot hand out
@@ -290,6 +291,7 @@ async def install_from_index(body: InstallFromIndexRequest, request: Request) ->
 
 
 class InstallFromIndexRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     name: str = Field(..., min_length=1, max_length=64)
     version: str = Field(..., min_length=1, max_length=32)
 

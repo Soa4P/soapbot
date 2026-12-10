@@ -11,6 +11,9 @@
 #   edge-tts         voice output was never implemented; declaring it advertised a
 #                    capability the project does not have
 fastapi==0.162.5
+# Pinned directly: fastapi only asks for starlette>=0.46.0, and releases before 1.1.0
+# have the Windows StaticFiles UNC fix missing (CVE-2026-48818). See pyproject.toml.
+starlette==1.10.0
 uvicorn[standard]==0.54.0
 pydantic==2.14.3
 pydantic-settings==2.16.2

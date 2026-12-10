@@ -13,7 +13,7 @@ import logging
 from typing import Any
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from soapbot.api.auth import require_role
 from soapbot.config import settings
@@ -26,10 +26,12 @@ auth = Depends(require_role(Role.OWNER, require_credential=True))
 
 
 class KillRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     reason: str = Field(..., min_length=1, max_length=200)
 
 
 class GrantRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     minutes: int = Field(default=15, ge=1, le=60)
 
 

@@ -55,7 +55,7 @@ import time
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from soapbot import __version__
 from soapbot.api.auth import require_api_auth, require_role
@@ -390,6 +390,7 @@ async def list_personas(
 
 
 class PersonaBindingPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     """Which card applies in which group: ``群号:人格ID`` pairs, comma separated.
 
     A string rather than a map because that is the shape ``.env`` can hold, and the
@@ -487,6 +488,7 @@ async def write_persona_binding(
 
 
 class PersonaWrite(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     """One persona card, as the panel's editor holds it.
 
     ``system_prompt`` is the Markdown body verbatim — not a summary, not a preview.
@@ -870,6 +872,7 @@ async def list_knowledge(
 
 
 class KnowledgeDocumentIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     """One document as the operator types or pastes it."""
 
     title: str = Field(min_length=1, max_length=200)
@@ -1293,6 +1296,7 @@ def _skill_id_for(topic: str) -> str:
 
 
 class SkillGenerateIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     """One topic to promote into a skill."""
 
     scope: str = Field(min_length=1, max_length=200)
@@ -1431,6 +1435,7 @@ async def budget_view(
 
 
 class BudgetDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     session_key: str = Field(..., min_length=1, max_length=200)
     note: str = Field("", max_length=500)
 
