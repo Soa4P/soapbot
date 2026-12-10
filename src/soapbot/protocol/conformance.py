@@ -27,11 +27,16 @@ from soapbot.protocol import contract
 #: contract broke (close code, frame shape, field set) instead of only "fail".
 EXPECTED: dict[str, str] = {
     "auth.wrong_token_rejected": "close 1008 (or HTTP 4xx) before any hello_ok",
+    "auth.missing_token_rejected": "close 1008 (or HTTP 4xx) when no Authorization header is sent",
     "transport.wrong_path_rejected": "close 1008 for a path other than /v1",
+    "transport.deep_frame_rejected": "close 1008/1009 for JSON nested beyond the depth limit",
+    "transport.single_client_enforced": "second connection gets 1013; the first keeps working",
     "handshake.version_and_capabilities": "hello_ok with self.user_id and a capability set",
     "handshake.version_mismatch_rejected": "error frame code=version_mismatch then close 1008",
+    "handshake.action_before_hello_rejected": "close 1008 (or an error) without ever sending hello_ok",
     "actions.login_and_group_lookup": "ok results for get_login_info/get_group_info/get_group_member_info",
     "actions.unknown_action_rejected": "result ok=false code=unsupported_action (or close 1008/1011)",
+    "actions.segment_path_rejected": "result ok=false bad_segment/bad_request for a path segment",
     "transport.oversized_frame_rejected": "close 1009 or 1008 for a frame over 1 MiB",
     "actions.send_message": "ok result with a non-empty data.message_id",
     "events.message_delivery": "event=message with monotonic seq and a valid message object",
@@ -246,6 +251,114 @@ async def run_conformance(
         finally:
             await ws.close()
 
+    async def missing_token() -> str:
+        try:
+            ws = await connect(
+                url,
+                max_size=contract.MAX_FRAME_BYTES,
+                open_timeout=10,
+                ping_interval=None,
+            )
+        except InvalidStatus as exc:
+            return f"HTTP {exc.response.status_code}"
+        try:
+            code = await _expect_closed(ws)
+            if code != 1008:
+                raise AssertionError(f"missing token closed with {code}, expected 1008")
+            return "closed 1008"
+        finally:
+            await ws.close()
+
+    async def deep_frame() -> str:
+        """Depth is checked before parsing; a 20-deep frame must not be walked."""
+        ws = await _open(url, token)
+        try:
+            await ws.send(json.dumps(contract.build_hello()))
+            contract.parse_hello_ok(contract.parse_frame(await ws.recv()))
+            nested: Any = "leaf"
+            for _ in range(20):
+                nested = [nested]
+            await ws.send(
+                json.dumps(
+                    {
+                        "type": "action",
+                        "id": "conf-deep",
+                        "action": "get_login_info",
+                        "params": {"x": nested},
+                    }
+                )
+            )
+            code = await _expect_closed(ws, timeout=10)
+            if code not in (1008, 1009):
+                raise AssertionError(f"deep frame closed with {code}, expected 1008/1009")
+            return f"closed {code}"
+        finally:
+            await ws.close()
+
+    async def single_client() -> str:
+        first = await _open(url, token)
+        second = None
+        try:
+            await first.send(json.dumps(contract.build_hello()))
+            contract.parse_hello_ok(contract.parse_frame(await first.recv()))
+            second = await _open(url, token)
+            code = await _expect_closed(second, timeout=5)
+            if code != 1013:
+                raise AssertionError(f"second client closed with {code}, expected 1013")
+            result = await _action(first, "get_login_info", {})
+            if not result.ok:
+                raise AssertionError("the first client stopped working after a second arrived")
+            return "second closed 1013, first still served"
+        finally:
+            if second is not None:
+                await second.close()
+            await first.close()
+
+    async def before_hello() -> str:
+        ws = await _open(url, token)
+        try:
+            await ws.send(
+                json.dumps(contract.build_action("conf-early", "get_login_info", {}))
+            )
+            while True:
+                try:
+                    frame = contract.parse_frame(
+                        await asyncio.wait_for(ws.recv(), timeout=5)
+                    )
+                except ConnectionClosed as exc:
+                    if exc.code != 1008:
+                        raise AssertionError(
+                            f"pre-hello action closed with {exc.code}, expected 1008"
+                        ) from exc
+                    return "closed 1008 before hello_ok"
+                if frame.get("type") == "hello_ok":
+                    raise AssertionError("the end answered hello_ok before reading hello")
+        finally:
+            await ws.close()
+
+    async def segment_path() -> str:
+        """A host path in a segment is a contract violation, not something to read."""
+        ws = await _open(url, token)
+        try:
+            await ws.send(json.dumps(contract.build_hello()))
+            contract.parse_hello_ok(contract.parse_frame(await ws.recv()))
+            result = await _action(
+                ws,
+                "send_message",
+                {
+                    "scene": "group",
+                    "target": "1",
+                    "segments": [{"type": "image", "path": "/etc/passwd"}],
+                },
+            )
+            if result.ok:
+                raise AssertionError("a segment with a host path was accepted")
+            if result.code not in ("bad_segment", "bad_request"):
+                raise AssertionError(f"path segment refused with {result.code!r}")
+            return f"refused {result.code}"
+        finally:
+            await ws.close()
+
     async def send_message() -> str:
         if not send_test:
             return "skipped: pass --send-test target to enable"
@@ -302,11 +415,16 @@ async def run_conformance(
             return contract.parse_result(frame, expected_id=action_id)
 
     await check("auth.wrong_token_rejected", wrong_token())
+    await check("auth.missing_token_rejected", missing_token())
     await check("transport.wrong_path_rejected", wrong_path())
+    await check("transport.deep_frame_rejected", deep_frame())
+    await check("transport.single_client_enforced", single_client())
     await check("handshake.version_and_capabilities", handshake())
     await check("handshake.version_mismatch_rejected", version_mismatch())
+    await check("handshake.action_before_hello_rejected", before_hello())
     await check("actions.login_and_group_lookup", actions())
     await check("actions.unknown_action_rejected", unknown_action())
+    await check("actions.segment_path_rejected", segment_path())
     await check("transport.oversized_frame_rejected", oversized())
     # ``send_message`` is the one check with a real side effect, so it is opt-in.
     if send_test:

@@ -33,6 +33,20 @@ env-only（不是 Settings 字段，避免令牌随模型被 dump），`.env` �
 新增 `tests/test_protocol_end_service.py`（14 项）与 1 条配置回归。
 **仍不提供任何真实个人号后端**。
 
+### 增强: 一致性套件扩展到 14 项检查
+
+给"自研整个服务端"的检查单补上此前只靠人工的 4 项，套件现在自动覆盖：
+
+- `auth.missing_token_rejected`：不带 `Authorization` 也必须 1008（不能有回环免鉴权）；
+- `transport.deep_frame_rejected`：20 层嵌套必须在解析前被拒（1008/1009）；
+- `transport.single_client_enforced`：第二个连接 1013，第一个仍能正常动作；
+- `handshake.action_before_hello_rejected`：hello 前发动作必须从未收到 hello_ok；
+- `actions.segment_path_rejected`：段里带 `path` 必须 `bad_segment`/`bad_request`，
+  不读宿主文件。
+
+`--verbose` 对 14 项都打印 expected/observed；`docs/protocol-server-checklist.md`
+的 T3/T5/H1/H5/E3 已改为引用对应 check（不再是"人工"）。
+
 ### 文档: 服务端实现检查单 + 一致性套件 --verbose
 
 给"自研整个协议端服务端"补两份可操作的东西：
