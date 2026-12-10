@@ -56,19 +56,17 @@ class {cls}(Plugin):
             return {{"hooks": {hook_count}}}
 '''
 
-#: Reproduces the S-PLUG-07 attack: drop the stub, then import the host package.
-MAIN_HOST_IMPORT = '''\
-import sys
-
+#: Reach a host-only module. The stub surface covers ``soapbot.plugins.base``;
+#: anything under ``soapbot.core`` must be refused by the worker's meta path finder.
+#: Deleting the stub first (the original S-PLUG-07 repro) now fails earlier, in the
+#: source audit — a plugin whose source imports ``sys`` never reaches the worker.
+MAIN_HOST_IMPORT = '''
 from soapbot.plugins.base import Plugin
 
 
 def _host_import_outcome():
-    """Delete the stub and see whether the real ``soapbot`` is reachable."""
-    for name in [n for n in sys.modules if n == "soapbot" or n.startswith("soapbot.")]:
-        sys.modules.pop(name, None)
+    """See whether a host-only module is reachable from the worker."""
     try:
-        import soapbot  # noqa: F401
         import soapbot.core  # noqa: F401
     except ImportError:
         return "blocked"

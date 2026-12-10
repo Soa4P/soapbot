@@ -276,11 +276,11 @@ Windows 的 `SoapbotBot` 默认由安装脚本注册为 `SYSTEM`。插件加载�
 
 | 风险 | 等级 | 说明 | 部署层缓解 |
 |---|---|---|---|
-| 插件可读写文件系统 | 高 | 同用户权限，可读 `.env`、数据库、密钥文件 | 容器只读挂载 + 独立 uid |
-| 插件可自由出站 | 高 | `import requests` 可绕过 `SafeHttpClient` | 网络策略 / egress 白名单 |
-| 插件可 `ctypes` / 反射篡改 | 中 | 同进程无解 | 子进程 + seccomp |
+| 插件可读写文件系统 | 高 | 同用户权限，可读 `.env`、数据库、密钥文件 | 容器只读挂载 + 独立 uid；**源码审计已禁 `os`/`pathlib`/`open`**，静态写法进不来 |
+| 插件可自由出站 | 高 | `import requests` 可绕过 `SafeHttpClient` | 网络策略 / egress 白名单；**源码审计已禁 `socket`**（`httpx` 仍可用：`ctx.http` 是宿主面） |
+| 插件可 `ctypes` / 反射篡改 | 中 | 同进程无解 | 子进程 + seccomp；**源码审计已禁 `ctypes` 与魔术属性**，拼出来的名字仍靠进程边界 |
 | Windows 无内存配额 | 中 | 内存炸弹可耗尽机器 | 作业对象内存上限 / 容器 |
-| 插件加载即执行 | 中 | import 期任意代码 | 仅加载可信来源 + 审批 |
+| 插件加载即执行 | 中 | import 期任意代码 | 仅加载可信来源 + 审批；**加载前源码审计**（`plugins/audit.py`）在 import 之前拒绝 escape primitive |
 | 审计可被同进程插件关闭 | 中 | `monkeypatch` | 隔离模式 + 审计外送 |
 | 插件 API 无 JWT | 高（部署） | ✅ 已修复 | 非本机来源必须有 `Bearer` 令牌；loopback 免令牌只是便利 |
 | 正则脱敏可绕过 | 低 | base64/语义改写 | 纵深防御，不承担唯一职责 |

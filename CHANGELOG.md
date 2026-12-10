@@ -10,6 +10,40 @@
 
 ## [Unreleased]
 
+### 安全：插件加载前的源码审计（escape primitive 在 import 之前就被拒）
+
+digest 链路回答的是「这是我批准的那个包吗」，回答不了「这段代码能做什么」。今天
+的答案是「它的 OS 用户能做什么」：能力审批管住的是**宿主**面（send/http/storage…），
+而 `os.system` 或 `().__class__.__base__.__subclasses__()` 这类写法根本不向宿主申请
+任何东西。
+
+新增 `plugins/audit.py`，在 `_enforce_integrity` 之后、两条加载路径（进程内 import /
+worker spawn）**之前**运行，命中即 `PluginLoadError` + 审计：
+
+- 禁 import 根名：`os`、`sys`、`subprocess`、`socket`、`ctypes`、`importlib`、`pickle`、
+  `marshal`、`shutil`、`pathlib`、`pty`、`signal`、`resource`、`mmap`、`multiprocessing`、
+  `tempfile`；以及单独危险的 `asyncio.subprocess`（`asyncio` 本身允许）；
+- 禁调用：`eval` / `exec` / `compile` / `__import__` / `open`；
+- 禁魔术属性：`__class__` / `__subclasses__` / `__mro__` / `__base__` / `__bases__` /
+  `__globals__` / `__builtins__` / `__code__` / `__loader__` / `__spec__` 与
+  frame/gi_frame 系列；`getattr(x, "__…")` 的**字面量**形式同样拒（名字藏在字符串里
+  是同一扇门）。MRO 那三个是 PraisonAI 那条 PoC 的形状：`type(()).__mro__[1]
+  .__subclasses__()`——只禁 `__subclasses__` 会留下前半句，禁掉入口更直接。
+
+不做 `force` / trust / integrity-mode 例外——审批说的是「这些字节可以运行」，不是
+「这些字节可以够到 `os.system`」。**边界**：它不是沙箱。拼出来的名字（`getattr(x, name)`）
+要等运行时层；真正的边界仍是进程 + UID。副作用是两条既有测试的前提变了，已改写：
+「插件自己改源码」现在在审计就被拒，S-PLUG-06 那个竞态测试改成由外部在验证与导入之间
+改文件（这才是该层要测的东西）。
+
+10 项测试，含「8 个示例插件全部通过」（否则这条规则没人会留）与 loader 端到端拒绝。
+
+同批补了桌面壳的 IPC 命令 allowlist：`check_desktop.py` 新增 `ipc.surface`，解析
+`tauri::generate_handler!` 的注册表并与允许清单（`panel_url` / `restart_hint` /
+`probe_panel`）比对。Tauri 的 capability ACL 只覆盖 `plugin:` 前缀的命令，**app command
+完全不过 ACL**；这个壳又开着 `withGlobalTauri`（UI 没有打包器），所以新增一条命令
+必须在这里被看见。三条命令都只读、无参数——不是「我们小心」，是清单只允许这些。
+
 ### 安全：CSRF 的 Origin 校验不再拿 Host 头当信任锚
 
 原来错在哪：`_origin_allowed` 的最后一条是 `host == request.url.hostname`。而

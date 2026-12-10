@@ -149,15 +149,18 @@ async def test_plugin_runs_in_a_separate_process_from_the_production_builder(tmp
         "capabilities:\n  - command\n",
         encoding="utf-8",
     )
+    # The plugin cannot report its own pid any more: ``import os`` is refused by the
+    # source audit, which is the point of the audit. The worker's pid is read from the
+    # supervisor instead — the same claim ("a different process ran this") one layer up,
+    # and the fixture stays inside what a plugin is allowed to contain.
     (plugins / "iso" / "main.py").write_text(
         textwrap.dedent(
             """
-            import os
             class Plugin:
                 async def setup(self, ctx):
                     @ctx.command("where")
                     async def where(caller, args):
-                        return {"pid": os.getpid()}
+                        return {"isolated": True}
             """
         ),
         encoding="utf-8",
@@ -177,7 +180,11 @@ async def test_plugin_runs_in_a_separate_process_from_the_production_builder(tmp
         assert loaded.instance is None
 
         view = await loaded.context.commands["where"]["handler"](_Caller(), [])
-        assert view["pid"] != os.getpid(), "plugin ran inside the host process"
+        assert view["isolated"] is True
+        worker = manager.supervisor._workers["iso"]
+        assert worker._proc is not None and worker._proc.pid != os.getpid(), (
+            "plugin ran inside the host process"
+        )
     finally:
         await manager.supervisor.stop_all()
 

@@ -446,6 +446,45 @@ def check_capabilities() -> Finding:
     return Finding(True, "capabilities.minimal", "能力面只有默认 core 集合", evidence)
 
 
+#: Commands the webview may invoke. Tauri's ACL only covers ``plugin:`` commands;
+#: anything registered through ``generate_handler!`` is callable by any script that
+#: reaches IPC, with no capability entry to review. Three read-only, argument-less
+#: commands is the whole surface this shell needs, and an allowlist is the only way to
+#: notice a fourth one appearing.
+IPC_COMMANDS = frozenset({"panel_url", "restart_hint", "probe_panel"})
+
+
+def check_ipc_surface() -> Finding:
+    """The app-command surface is an allowlist, not "whatever main.rs registered".
+
+    ``withGlobalTauri`` is on in this shell (the UI has no bundler), so any script that
+    ends up in the webview can call ``window.__TAURI__.core.invoke``. The commands
+    registered here never pass through the capability system, so the review has to
+    happen at the only place that sees them all: the registration itself.
+    """
+    main = _text(MAIN_RS)
+    match = re.search(r"generate_handler!\[(.*?)\]", main, re.S)
+    if match is None:
+        return Finding(False, "ipc.handler", "找不到 generate_handler! 注册表")
+    registered = {
+        token.strip().rstrip(",")
+        for token in match.group(1).split()
+        if token.strip().rstrip(",")
+    }
+    unknown = sorted(registered - IPC_COMMANDS)
+    return Finding(
+        not unknown,
+        "ipc.surface",
+        (
+            f"新增 IPC 命令需要评审：{unknown}（app command 不经 capability 系统，"
+            "任何能触到 IPC 的脚本都可调用）"
+            if unknown
+            else "IPC 命令面与允许清单一致"
+        ),
+        "注册：" + ", ".join(sorted(registered)),
+    )
+
+
 def check_tray() -> Finding:
     main = _text(MAIN_RS)
     ok = "TrayIconBuilder" in main and "tray-icon" in _text(CARGO)
@@ -471,6 +510,7 @@ def main(argv: list[str]) -> int:
     findings.append(check_icons())
     findings.append(check_tray())
     findings.append(check_capabilities())
+    findings.append(check_ipc_surface())
 
     failed = [f for f in findings if not f.ok]
     for finding in findings:
