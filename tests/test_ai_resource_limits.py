@@ -14,6 +14,7 @@ path: an oversized image must be skipped with a note, not fail the whole turn.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
 from types import SimpleNamespace
@@ -22,6 +23,7 @@ import pytest
 from PIL import Image
 
 import soapbot.ai.vision as vision
+from soapbot.ai import stages as stages_mod
 from soapbot.ai.compressor import CompressionConfig, ContextCompressor
 from soapbot.ai.engine import MAX_IMAGES_PER_MESSAGE, AIEngine
 from soapbot.ai.persona import Persona, PersonaStore
@@ -79,6 +81,59 @@ async def test_tool_calls_per_turn_are_bounded() -> None:
     assert tools.invoked == [f"t{i}" for i in range(MAX_TOOL_CALLS_PER_TURN)]
     assert ctx.extras["tools_used"] == tools.invoked
     assert "未执行" in note and str(len(calls) - MAX_TOOL_CALLS_PER_TURN) in note
+
+
+@pytest.mark.asyncio
+async def test_a_slow_tool_is_reported_as_not_completed(monkeypatch) -> None:
+    """A hung in-process tool must not hold the reply (owner decision: 15s/call)."""
+    monkeypatch.setattr(stages_mod, "TOOL_CALL_TIMEOUT_S", 0.05)
+
+    class _Tools:
+        async def invoke(self, name, arguments, *, principal=None, session_key=""):
+            await asyncio.sleep(1.0)
+            return "should never be read"
+
+    stage = ModelStage(engine=None, tools=_Tools())
+    ctx = SimpleNamespace(extras={}, event=SimpleNamespace(session_key="s", trace_id="t"))
+
+    note = await stage._run_tools(
+        ctx, [{"function": {"name": "slow", "arguments": "{}"}}], principal=None
+    )
+
+    assert "未完成" in note and "结果未知" in note
+    assert ctx.extras["tools_used"] == []
+
+
+@pytest.mark.asyncio
+async def test_the_turn_budget_stops_later_calls(monkeypatch) -> None:
+    """45s total per turn: once spent, the rest are refused and said so."""
+    monkeypatch.setattr(stages_mod, "TOOL_TURN_BUDGET_S", 0.1)
+    monkeypatch.setattr(stages_mod, "TOOL_CALL_TIMEOUT_S", 5.0)
+
+    class _Tools:
+        def __init__(self) -> None:
+            self.invoked: list[str] = []
+
+        async def invoke(self, name, arguments, *, principal=None, session_key=""):
+            self.invoked.append(name)
+            await asyncio.sleep(0.06)
+            return "ok"
+
+    tools = _Tools()
+    stage = ModelStage(engine=None, tools=tools)
+    ctx = SimpleNamespace(extras={}, event=SimpleNamespace(session_key="s", trace_id="t"))
+
+    note = await stage._run_tools(
+        ctx,
+        [
+            {"function": {"name": "first", "arguments": "{}"}},
+            {"function": {"name": "second", "arguments": "{}"}},
+        ],
+        principal=None,
+    )
+
+    assert tools.invoked == ["first"], "the second call must not run after the budget"
+    assert "预算" in note and "未执行" in note
 
 
 def test_an_oversized_image_header_is_refused_before_decoding(monkeypatch) -> None:
