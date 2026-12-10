@@ -4,11 +4,12 @@ Why this exists
 ---------------
 A security document is most dangerous where it is *slightly* true. "Traces are kept"
 reads the same whether the ring holds 500 entries for a process or a database holds six
-months of them. The four claims added here have two real gaps (no retention, no token
-budget); the point of this file is that turning a gap into a pass fails the suite.
+months of them. The claims added here have one real gap (no token budget); the point of
+this file is that turning a gap into a pass — or turning "summary metadata" into "full
+traces" — fails the suite.
 
-Nothing here starts a service or touches the database: three text assertions, one
-source-order assertion, one budget-scope assertion, and one in-memory trace check.
+Nothing here starts a service or touches the database: text assertions, one
+source-order assertion, one budget-scope assertion, and in-memory trace checks.
 """
 
 from __future__ import annotations
@@ -20,15 +21,16 @@ ROOT = Path(__file__).resolve().parents[1]
 SECURITY = ROOT / "SECURITY.md"
 
 #: Statements that must survive future edits. Each is a fact about this repository,
-#: not a wish: the first two are implemented, the last two are the gaps we refuse to
-#: paper over.
+#: not a wish: most are implemented, the rest are the gaps (and their boundaries) we
+#: refuse to paper over.
 REQUIRED_CLAIMS = (
     "提示最终会被提取",
     "不依赖提示保密",
     "输出侧过滤",
     "重启即丢",
     "不可回放",
-    "不满足 6 个月保留",
+    "默认保留 180 天",
+    "它存的是摘要，不是轨迹",
     "没有会话累积上限",
     "换一个会话就重新开始一份",
     "committed",
@@ -69,12 +71,15 @@ def test_document_records_the_gaps_that_remain() -> None:
     The token ceiling exists now, so its old sentence is history — but the boundary it
     leaves (one budget per session, not per deployment) is still a gap. Deleting that
     sentence is how "per session" turns into "per deployment" in a reader's head.
+    The trace gap is closed for *metadata* only; the document must keep saying the
+    ring is lossy, the durable index is summaries, and nothing is replayable.
     """
     text = SECURITY.read_text(encoding="utf-8")
-    # Still open: traces are in-process and disappear on restart.
-    assert "**不满足 6 个月保留**" in text
-    assert "轨迹没有持久化" in text
-    assert "本轮没有做" in text
+    # Closed for summaries, open for full traces: both halves must be stated.
+    assert "默认保留 180 天" in text
+    assert "它存的是摘要，不是轨迹" in text
+    assert "重启即丢" in text
+    assert "不可回放" in text
     # Closed for one session, open for the deployment: both halves must be stated.
     assert "没有会话累积上限" in text
     assert "换一个会话就重新开始一份" in text
@@ -110,19 +115,30 @@ def test_budget_totals_are_scoped_by_session_and_period() -> None:
 
 
 def test_trace_summary_denies_recoverability() -> None:
+    from types import SimpleNamespace
+
     from soapbot.core.trace import TraceStore
 
+    # No durable sink: no history at all.
     summary = TraceStore().summary()
     assert summary["historical"] is False
+    assert summary["recoverable"] is False
+    assert summary["persistence"] == {"enabled": False}
+
+    # With a sink: history exists, but a stored row is a summary, not a replay.
+    store = TraceStore()
+    store.persistence = SimpleNamespace(stats=lambda: {"enabled": True})
+    summary = store.summary()
+    assert summary["historical"] is True
     assert summary["recoverable"] is False
 
 
 def test_rewriting_a_gap_as_covered_is_detected() -> None:
     """The reverse case: if the gap sentence changes, the suite must notice."""
     text = SECURITY.read_text(encoding="utf-8")
-    tampered = text.replace("**不满足 6 个月保留**", "**已满足 6 个月保留**")
+    tampered = text.replace("它存的是摘要，不是轨迹", "它存的是完整轨迹")
     assert tampered != text
-    assert "不满足 6 个月保留" in claims_problems(tampered)
+    assert "它存的是摘要，不是轨迹" in claims_problems(tampered)
 
     tampered = text.replace(
         "换一个会话就重新开始一份", "所有会话共享同一份预算"

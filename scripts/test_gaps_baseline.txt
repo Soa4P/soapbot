@@ -2,7 +2,6 @@
 # adding a line here means accepting that nobody looks at that module.
 
 soapbot.api.bilibili
-soapbot.api.pipeline
 soapbot.bilibili.wbi
 soapbot.core.progressive
 soapbot.core.session

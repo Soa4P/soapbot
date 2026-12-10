@@ -266,6 +266,10 @@ class TraceStore:
         # Naming the boot makes "this window cannot be replayed from before the
         # restart" explicit in the payload rather than something a reader infers.
         self.boot_id = _BOOT_ID
+        #: Optional durable sink (:class:`soapbot.core.trace_persistence.TracePersistence`).
+        #: When attached, every promoted trace is enqueued for a batched write. The ring
+        #: stays the read path for the panel; the sink is append-only and never awaited.
+        self.persistence: Any = None
 
     # ------------------------------------------------------------- ingestion
 
@@ -369,6 +373,7 @@ class TraceStore:
                     )
                 }
         self._traces.append(trace)
+        self._persist(trace)
         self._maybe_sample()
 
     def note_failure(self, ctx: Any = None) -> None:
@@ -399,6 +404,22 @@ class TraceStore:
         trace.stages.sort(key=lambda s: s.order)
         trace.extras = {"error": True}
         self._traces.append(trace)
+        self._persist(trace)
+
+    def _persist(self, trace: MessageTrace) -> None:
+        """Hand a finished trace to the durable sink, if one is attached.
+
+        Kept separate from ``on_processed`` so the failure mode is one place: a sink
+        that raises must lose a diagnostic row, not a delivered reply. The sink's own
+        ``enqueue`` is already non-blocking and never awaits disk.
+        """
+        sink = self.persistence
+        if sink is None:
+            return
+        try:
+            sink.enqueue(trace, boot_id=self.boot_id)
+        except Exception:  # pragma: no cover - defensive
+            logger.debug("trace persistence enqueue failed", exc_info=True)
 
     def _maybe_sample(self) -> None:
         now = time.time()
@@ -437,6 +458,11 @@ class TraceStore:
 
     def summary(self) -> dict[str, Any]:
         durations = list(self._durations)
+        persistence = self.persistence
+        # ``historical`` is about the *ring*'s window, and a durable sink changes the
+        # answer: metadata beyond the ring is queryable for months. ``recoverable``
+        # stays false either way — persisted rows are summaries, and a full trace
+        # (stage list, chunks) still cannot be reconstructed after a restart.
         return {
             "traces_kept": len(self._traces),
             "counters": dict(self.counters),
@@ -445,14 +471,19 @@ class TraceStore:
             "max_ms": round(max(durations), 2) if durations else 0.0,
             # Stated in the payload rather than only in the docs: a consumer that
             # renders "0 ms" without this would report a missing feature as a fast one.
-            "historical": False,
-            # Trajectory-level recoverability signal: there is no replay, no persisted
-            # event stream, and no way to reconstruct a window from a previous boot.
-            # Say so in the payload instead of leaving "0 traces" to look like a fast,
-            # healthy system with nothing to report.
+            "historical": persistence is not None,
+            # Trajectory-level recoverability signal: there is no replay and no
+            # persisted event stream. Say so in the payload instead of leaving
+            # "0 traces" to look like a fast, healthy system with nothing to report.
             "recoverable": False,
+            "persistence": persistence.stats() if persistence is not None else {"enabled": False},
             "boot_id": self.boot_id,
-            "note": "仅保留最近若干条，重启即清空；本窗口不可回放，历史查询请用审计日志",
+            "note": (
+                "内存保留最近若干条用于即时诊断；元数据（无正文）已持久化并可查询历史，"
+                "但完整轨迹不可回放"
+                if persistence is not None
+                else "仅保留最近若干条，重启即清空；本窗口不可回放，历史查询请用审计日志"
+            ),
         }
 
     def clear(self) -> None:

@@ -4104,6 +4104,12 @@
           "name": "依赖升级 + 发版决策：Tauri 2.13 / glib 0.22；安装包保持未签名（S-SEC-03、S-FE-10）",
           "status": "done",
           "note": "cargo update：tauri 2.12.5→2.13.0、wry 0.58.2、webkit2gtk 3.1、glib 0.22.11（RUSTSEC-2024-0429 修复）、proc-macro-error 移除；cargo check --locked + 7 项 cargo test + check_desktop 20/20 通过。chrono/zbus_names/zvariant 已是最新但上游 deprecated，仅 Linux 传递依赖，登记接受。S-FE-10：保持未签名（需证书），分发仅本仓 release/CI artifact 附 SHA-256，决策写入 desktop-signing.md。"
+        },
+        {
+          "id": "a24-t35",
+          "name": "Security.md 缺口收口：轨迹摘要落库 + 180 天保留 + 历史查询端点",
+          "status": "done",
+          "note": "schema v6→v7 新增 trace_log（摘要元数据，无正文/分片/逐阶段列表）；on_processed 只入有界队列，后台批量写，队列满丢最旧并计数；启动与每 6 小时按 created_at 删除过期行；GET /api/pipeline/traces/history（admin+凭据，上限 500，无 sink 时 503）；SOAPBOT_TRACE_PERSISTENCE / TRACE_RETENTION_DAYS。测试 +14（含 v6→v7 DDL 与 ORM 一致性）；SECURITY.md 改写为「已实现 + 边界」，不可回放仍为 false。"
         }
       ],
       "goal": "把外部审计的结论变成可追溯的修复与登记，而不是一份报告"
@@ -4280,7 +4286,7 @@
     }
   ],
   "verification": {
-    "pytest": "3062 passed, 22 skipped",
+    "pytest": "3076 passed, 22 skipped",
     "ruff": "All checks passed",
     "contrast": "PASS（14 组色对）",
     "deploy_check": "静态 0 阻断 / 1 告警 / 36 通过（共 37 条 finding，含安装/部署层安全属性门禁）；真机容器部署 2026-10-30 实测通过（deploy-layer.md §8.1）",

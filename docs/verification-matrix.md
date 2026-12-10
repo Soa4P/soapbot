@@ -42,7 +42,7 @@
 | 记忆召回新鲜度衰减 | `memory/store.py`（recall 打分循环：半衰期按重要度分档 30+150×importance 天，R(t)=0.5^(age/S)） | `tests/test_wave3_memory.py`（+3 项：同相似度旧沉底新浮起、重要度分档衰减差异、无时间戳行不惩罚不炸） | — | **仅自动**（fish-memory「淡忘≠删除」+ SeekMemory R(t)=exp(-t/S) 设计输入落地；真实长期部署的排序收益待观测） |
 | 闲置边界折叠（调度器第三单元） | `memory/idle_fold.py`（IdleFoldRunner：双门 → 引擎增量折叠 → save_summary 水印写入；Dream 提炼步：候选对 → LIGHT 槽模型提炼 → L2 + vet）、`core/scheduler.py`（第三单元 + docstring/purpose 更新）、`core/builder.py`（engine+memory 就绪时装配；dream 双门构造 extractor） | `tests/test_idle_fold.py`（10 项：门三态经 runner 体现、折叠写入水印且 `latest_summary_meta` 读回非 epoch、无新候选不写重复行、compressor 失败隔离、每轮上限、调度器驱动与异常隔离、builder 接线静态断言）；`tests/test_dream_extraction.py`（6 项：提炼先于折叠且不阻断、dream 关闭零提炼、vet 隔离+审计、当日预算上限、失败不阻断、水印协同只提炼新候选）；`tests/test_memory_layers.py` 保留门语义（写路径职责移交 runner） | — | **仅自动**（真机长对话前缀缓存收益待部署实测） |
 | 可访问性静态规则 | `scripts/check_a11y.py` | 32 个组件 × 4 条规则（按钮名称、点击目标可聚焦、img 有 alt、对话框有语义） | 规则查出两处表格行只能鼠标点击，已补 `tabindex` 与 Enter/Space。**但这两行的键盘路径只由模板断言覆盖**：本机没有已配置的人格与会话，表格为空，浏览器里按不到那一行 | **仅自动**（键盘实测缺数据） |
-| 测试断层扫描 | `scripts/check_test_gaps.py` | 孤儿模块基线（12 个）+ 文档数字与看板一致性 | 扫出 19 个无人引用的模块与 1 处过期数字；补测后逐步降为 9（`core/bus.py` 有了 `test_event_bus_contract.py` 就该从基线里删掉，否则「没人看」成了常态）；新增 `qzone-diary` / `qzone-watch` 与 `warmth-observer` 三个示例插件的 `main.py` 与既有示例插件同等对待，基线升为 12 | **自动 + 实测** |
+| 测试断层扫描 | `scripts/check_test_gaps.py` | 孤儿模块基线（11 个）+ 文档数字与看板一致性 | 扫出 19 个无人引用的模块与 1 处过期数字；补测后逐步降为 9（`core/bus.py` 有了 `test_event_bus_contract.py` 就该从基线里删掉，否则「没人看」成了常态）；新增 `qzone-diary` / `qzone-watch` 与 `warmth-observer` 三个示例插件的 `main.py` 与既有示例插件同等对待，基线升为 12 | **自动 + 实测** |
 | 容器部署 | `deploy/docker-compose.yml`、`deploy/Dockerfile` | `scripts/check_deploy.py`（静态，37 项：36 通过 + 1 告警，含安装/部署层安全属性门禁） | 雨云 Ubuntu 24.04 真机：镜像 430 MB、`Up (healthy)`、`uid=10001`、只读根、`tini`、`doctor: PASS`、`down/up` 后 `/data` 数据不变、设置写入后 `/data/.env` 落盘且重启可读回。§8 九条全过，见 `deploy-layer.md` §8.1 | **自动 + 实测** |
 | 上游连通性静态检查 | `security/posture.py` | `tests/test_posture.py`（7 项：空配置、缺文件、坏 YAML、本机端点、明文 http、远端、进报告） | `python -m soapbot.cli doctor` 实跑，输出 `[warn] provider.upstream (medium)` | **自动 + 实测** |
 | `doctor --probe` 网络探测 | `security/posture.py`、`cli.py` | `test_posture.py`：401 ⇒ 可达、503 ⇒ 不可达（mock transport，规则本身）；另有本地回环服务端的 Socket 测试 | 只对本地回环跑过。**本机回环被拦截返回 502，那条 Socket 测试在此环境会 skip**，规则由 mock 版覆盖 | **仅自动**（真实云端探测**未验证**） |
@@ -96,6 +96,7 @@
 | 多用户账号与只读聊天存档 | `accounts/service.py`、`api/accounts.py`、`api/chat.py`、`memory/db.py`、`memory/store.py`、`webui/src/views/ChatView.vue`、`mobile/lib/screens/*.dart` | `tests/test_accounts.py`（17 项：首个所有者唯一且不可重复创建、密码只存 scrypt 哈希与独立盐、明文密码不出现在库里、正确密码唯一通过、停用账号拒绝登录、短密码在哈希前被拒、用户名白名单、邀请码只存哈希、兑换邀请即写入成员映射、邀请默认一次性、过期邀请拒绝、未知邀请码拒绝、成员映射是唯一授权来源）、`tests/test_chat_api.py`（17 项：所有者见全部会话、成员只见被授权会话、授权在 SQL 里先于 limit 生效、未授权会话 404、消息按 after_id 游标而非 offset、`latest` 返回最新一页升序且 `has_older` 为真、短会话首页 `has_older` 为假、`before_id` 逐页向前翻到历史尽头、三种翻页模式互斥 400、`latest` 遵守会话隔离、备注入库且 `delivered=false` 不调用适配器、空备注拒绝、SSE 从游标重放积压、bootstrap token 不能读存档、surfaces 含 talk 键且三端全关时 `/api/chat/*` 变 404、`Settings` 默认只开网页端且 talk 默认关、停用成员立刻失去存档读取）、`tests/test_accounts_api.py`（23 项：第二个所有者 409 且正文是作者手写原因、未知邀请码 400、成员列账号 403、成员签发邀请 403、无凭据签发邀请 401、`/me` 只回被授权会话、账号被删后旧 token 401、按文档里的 curl 从 bootstrap 令牌一路走到账号读存档、停用账号后旧 cookie 立刻 401、owner 可停用与启用成员、成员无权停用、最后一个 owner 不可停用、同一 IP 上另一个账号不被连坐、换用户名喷洒受地址上限约束、同一账号跨 10 个地址后仍被账号名上限拒绝） | 未做浏览器与真机实测：本轮跑的是 `pytest` 与 `npm run typecheck/lint/build`；debug APK 已在 CI 构建并作为 artifact 提供（见 `mobile/README.md`），但未在实体手机 / 服务器 A 上做端到端实测 | **仅自动** |
 
 | 多端对话与历史翻页 | `adapters/web.py`、`api/chat.py`、`core/stages.py`（WhitelistStage web 分支）、`memory/store.py`（`messages_page`）、`webui/src/views/ChatView.vue`、`webui/src/views/AccountsView.vue`、`mobile/lib/` | `tests/test_chat_talk.py`（10 项：talk 关闭时端点 404、无 web 适配器 503、owner 直聊且 user/assistant 两行落档、无授权成员 404、有授权成员可聊、halted 无回复 429、空白内容 400、pydantic 边界 422、白名单放行 web 事件而 QQ 私聊仍拒绝）、`webui/src/views/ChatView.spec.ts`（5 项：latest 首屏、加载更早 prepend 且按钮消失、对话发送经 POST 并同步尾部、非对话会话仍是备注框、30 秒会话轮询）、`webui/src/views/AccountsView.spec.ts`（4 项：列表渲染、停用调状态端点并重载、一键对话授权推导 `web:private:account-<id>`、邀请码生成与一次性展示） | 手动 E2E（起服务→授权→对话收回复→关 flag 404）待跑；CI 已做 `flutter analyze` / `flutter test` 与 debug APK 构建 | **仅自动**（本轮） |
+| 轨迹持久化与保留策略 | `core/trace.py`、`core/trace_persistence.py`、`memory/trace_log.py`、`memory/db.py`（schema v7）、`memory/migrations.py`、`runtime.py`、`builder.py`、`api/pipeline.py` | `tests/test_trace_persistence.py`（13 项：快照只含摘要且不含正文/分片/extras、行经新连接仍可查、查询过滤与倒序、按写入时间而非事件时间过期、窗口内不删、TraceStore→队列→批量落库且 `historical` 变真、队列满丢最旧并计数、写失败丢批次不重排、`retention_days=0` 不过期、启动即保留扫描且后台循环自动刷盘与 stop 最终刷盘、`/traces/history` 不被 `{trace_id}` 路由遮蔽、无 sink 时 503、loopback 无凭据 401）、`tests/test_migrations.py`（v6→v7 的 DDL 与 ORM 列一致，走真实 store 写入）、`tests/test_security_claims.py`（摘要边界、不可回放） | 本机 `pytest`；**未做 6 个月量级的真实数据量实测**（容量按每天消息数线性增长，估算见 `SECURITY.md`） | **仅自动** |
 
 ## 二、没有变化的能力（沿用上几轮结论）
 
@@ -132,7 +133,7 @@ python -m soapbot.cli start
 ## 四、复现这套结论
 
 ```bash
-# 全量测试（本机基线：3062 passed / 22 skipped；另有 1 条 opt-in 的真实 MCP 测试）
+# 全量测试（本机基线：3076 passed / 22 skipped；另有 1 条 opt-in 的真实 MCP 测试）
 PYTHONPATH=src SOAPBOT_ENABLE_RUNTIME=false python -m pytest -q
 
 # 静态门禁

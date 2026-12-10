@@ -718,6 +718,17 @@ def build_runtime(
     # by a script, which is exactly the runtime nobody watches.
     bus = EventBus()
     traces = TraceStore()
+    # Durable trace index. Attached only when there is a database to write to and the
+    # deployment has not turned it off; the ring alone is the no-DB/test shape, and
+    # the panel's ``summary()`` reports which one it got rather than pretending.
+    if memory is not None and settings.trace_persistence:
+        from soapbot.core.trace_persistence import TracePersistence
+        from soapbot.memory.trace_log import TraceLogStore
+
+        traces.persistence = TracePersistence(
+            TraceLogStore(memory.db),
+            retention_days=settings.trace_retention_days,
+        )
     pipeline.observe(_observe_stage(traces))
     bus.subscribe("message.processed", lambda ctx: _record_trace(traces, ctx))
 
