@@ -1,7 +1,7 @@
 # 安全模型：越权防护与信息泄露控制
 
 > 本文回答一个问题：**未获白名单授权的用户，能否通过敏感词绕过或指令注入，获取受限信息或实施提权？**
-> 答案必须是"不能"，且必须可验证。验证方式见 `tests/test_security_*.py`（179 项）。
+> 答案必须是"不能"，且必须可验证。验证方式见 `tests/test_security_*.py`（180 项）。
 >
 > 角色、permission、HTTP 接口与插件能力的完整对照表见
 > [`permission-matrix.md`](permission-matrix.md)。
@@ -218,7 +218,7 @@ SOAPBOT_ALLOW_UNKNOWN_PRIVATE=false
 $env:PYTHONPATH="f:/soapbot/src"
 .\.venv\Scripts\python.exe -m pytest tests/test_security_authz.py tests/test_security_e2e.py `
     tests/test_security_whitelist_bypass.py tests/test_security_api.py -q
-# 93 passed
+# 94 passed
 ```
 
 全量：`207 passed`，`ruff check` 无告警。
@@ -314,6 +314,26 @@ $env:PYTHONPATH="f:/soapbot/src"
 
 邀请码明文只出现一次意味着：所有者把码发错人之后**无法取回**，只能作废重发。这是刻意的，
 可被再次读出的邀请码等于一个永久后门。
+
+### 9.4 登录限流是三层，不是一层
+
+`/api/accounts/login` 在**校验密码之前**依次查三个预算（滑动窗口，见
+`security/ratelimit.py`）：
+
+| 维度 | 键 | 预算 | 挡的是什么 |
+|---|---|---|---|
+| 地址 | 客户端地址 | 20 次 / 5 分钟 | 一台机器换用户名喷洒 |
+| 地址 + 账号 | `address\|username` | 5 次 / 5 分钟 | 单机猜一个账号 |
+| 账号名 | `username` | 10 次 / 10 分钟 | 多机（僵尸网络）猜同一个账号 |
+
+只有前两层时，换一个地址就重新拿到一份预算，这正好是凭证填充的形状而不是猜解的形状。
+第三层显式接受一个代价：知道用户名的人可以花掉这份预算，让该账号等最多 10 分钟——
+所以阈值远高于「人打错密码」的量级，且是短暂等待而不是永久锁定。登录成功会清掉该账号
+名与 `address|username` 两层的计数（地址层保留，它同时约束喷洒）。
+
+限流器本身有键上限（`max_keys`，默认 5000，LRU 逐出）。登录路径的键含**未认证调用方
+自选的用户名**，不设上限就是一条内存耗尽路径；逐出的代价是旧键重新获得预算，这比
+无界增长好，也比「假装已限制」诚实。
 
 ## 10. 错误响应与日志的分工
 

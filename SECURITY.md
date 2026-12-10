@@ -125,6 +125,9 @@ Python、自动化脚本、新的解释器入口）在合入前必须同时满�
   `X-CSRF-Token` 与同源 `Origin`。脚本/CLI 仍可用 Bearer，两者共用同一套撤销与过期
 - 认证分级：管理路由按 `OWNER / ADMIN / MEMBER` 声明最低角色；回环只读不再等于
   owner，写操作一律要凭据（`SOAPBOT_STRICT_LOOPBACK_AUTH` 默认开）
+- 登录限流三层：地址 20/5min、`地址|账号` 5/5min、账号名 10/10min（跨 IP 的凭证
+  填充维度），都在密码校验之前判定；限流器按键数上限（默认 5000）LRU 逐出，避免
+  未认证调用方自选用户名把内存撑大
 - 错误响应：全局 `AppError` 映射，只回稳定短句与类别标签，完整异常进服务端日志；
   响应不含堆栈、不含异常原文
 - 日志出口：`json.dumps` 序列化，控制字符（含换行）转义后再写；结构化字段带
@@ -148,8 +151,19 @@ Python、自动化脚本、新的解释器入口）在合入前必须同时满�
 - 归档即凭据：里面含 `data/secret.key`、`data/jwt.key` 与 `data/.env`（否则库内
   `enc:v1:` 值无法还原）。归档必须按密钥管理：`0600`、不放共享目录、不进对象存储
   的公开桶、不随工单附件传递
+- 向量与原文同级：记忆向量由消息文本生成，`data/` 里的向量库与库内原文共享同一
+  访问边界、同一备份、同一保留期。不把它当"脱敏后的派生数据"——从向量重构原文是
+  已知攻击，所以它的保护级别按原文算，不按哈希算
 - 20 项契约：`scripts/check_security_boundaries.py` 在 CI 双矩阵与 `make check`
   中运行，逐条打印证据行
+- 移动端静态门禁：`scripts/check_mobile.py` 拦三类「构建与测试都发现不了」的发布期
+  自伤——令牌进 `SharedPreferences`（iOS 明文 plist / Android 明文 XML）、
+  `badCertificateCallback`（等于关闭证书校验）、webview 上的 `JavaScriptChannel`；
+  在 `make check` 与 CI backend job 中运行
+- 本地模型供应链：Ollama 条目可用 `extra: model_digest` 钉住权重，首次调用前核对
+  `/api/tags`，不一致/模型缺失/daemon 不可达都拒绝调用；**留空 = 显式未钉住**，
+  不是默认安全（见 `docs/model-providers.md`）。这里防的是「同名 tag 被换权重」，
+  不防拥有 Ollama 数据目录的攻击者——他能直接改文件，也能改 daemon 的答复
 
 20 项逐条证据与残余风险见 [docs/security-boundaries.md](docs/security-boundaries.md)，
 认证行为见 [docs/security-model.md](docs/security-model.md)。

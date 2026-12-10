@@ -100,6 +100,16 @@ class AuthState:
         default_factory=lambda: SlidingWindowLimiter(limit=20, window_seconds=300.0)
     )
     account_user_limiter: SlidingWindowLimiter = field(default_factory=_new_login_limiter)
+    #: One budget per *account name*, whatever address it comes from (S-AUTH-13's other
+    #: half). The two limiters above key on the address, so a botnet trying one account
+    #: from many machines pays the per-account cost only once per address — that is the
+    #: credential-stuffing shape, not the single-machine guess. The price is explicit:
+    #: an attacker who knows a username can spend this budget and make that account
+    #: wait, which is why the window is short and the threshold is far above what a
+    #: person mistyping a password produces.
+    account_name_limiter: SlidingWindowLimiter = field(
+        default_factory=lambda: SlidingWindowLimiter(limit=10, window_seconds=600.0)
+    )
 
     #: A fresh bootstrap token means a fresh login budget: carrying a previous app
     #: instance's failed attempts into this one would lock out the operator for five
@@ -109,6 +119,7 @@ class AuthState:
         self.register_limiter = _new_login_limiter()
         self.account_host_limiter = SlidingWindowLimiter(limit=20, window_seconds=300.0)
         self.account_user_limiter = _new_login_limiter()
+        self.account_name_limiter = SlidingWindowLimiter(limit=10, window_seconds=600.0)
 
     def clear(self) -> None:
         """Forget every installed object, including any login throttling."""

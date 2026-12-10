@@ -150,6 +150,32 @@ providers:
     priority: 30
 ```
 
+### 钉住本地模型的 digest（可选，但建议）
+
+按名字拉模型意味着「registry 当时给的是什么就用什么」：tag 被重新推送或仓库被投毒时，
+本地换的是哪份权重没人检查。原生协议可以钉住 digest：
+
+```yaml
+providers:
+  - id: local-embed
+    kind: ollama
+    base_url: http://127.0.0.1:11434
+    model: llama3.1
+    extra:
+      model_digest: sha256:0123456789abcdef…
+```
+
+值取自 `ollama list` 的 `DIGEST` 列。配置后，第一次调用前会请求
+`GET /api/tags` 核对本地模型的 digest：
+
+- 一致 → 正常调用，结果按进程缓存；
+- 不一致 → **拒绝调用**并报 `ollama model digest mismatch`，消息里带两个 digest
+  （digest 是公开标识，不是凭据）；
+- 模型不存在或 Ollama 不可达 → 同样拒绝，不回落到「先用着」。
+
+`extra.model_digest` 留空表示**未钉住**，这是显式选择而不是默认安全：需要跟随上游更新
+的模型（例如定期 `ollama pull` 的开发环境）应把这一条写进部署说明。
+
 LM Studio、vLLM、llama.cpp 之类只要开了 OpenAI 兼容服务，就按上一节「表里没有的厂商」
 处理：填它给你的地址和端口，Key 留空或随便填一个占位值（有些服务端要求非空）。
 

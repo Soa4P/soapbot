@@ -310,6 +310,30 @@ def test_schema_from_the_future_is_refused(data_dir: Path) -> None:
         restore_backup(rebuilt, data_dir)
 
 
+def test_a_backup_whose_snapshot_fails_integrity_check_is_not_produced(
+    data_dir: Path, tmp_path: Path, monkeypatch
+) -> None:
+    """``integrity_check`` must run at backup time, not only at restore.
+
+    The online backup API copies a corrupt source faithfully, and every byte-level
+    check downstream (sidecar, manifest digests) would certify the same corruption.
+    Failing here is the only point where "this backup is usable" is measured rather
+    than assumed — and it must leave no archive behind for an operator to trust.
+    """
+    from soapbot import backup as backup_module
+
+    def _corrupt(_path: Path) -> None:
+        raise BackupError("备份中的数据库完整性检查失败：database disk image is malformed")
+
+    monkeypatch.setattr(backup_module, "_assert_sqlite_ok", _corrupt)
+    out = tmp_path / "out"
+
+    with pytest.raises(BackupError, match="完整性检查失败"):
+        create_backup(data_dir, out)
+
+    assert list(out.glob("*.zip")) == [], "失败的备份不应留下归档"
+
+
 def test_list_backups_newest_first_with_digest(data_dir: Path) -> None:
     first = create_backup(data_dir).path
     second = create_backup(data_dir).path

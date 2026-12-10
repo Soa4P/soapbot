@@ -33,6 +33,51 @@ class OllamaProvider(BaseProvider):
     def __init__(self, config: ProviderConfig) -> None:
         super().__init__(config)
         self._base = (config.base_url or "http://127.0.0.1:11434").rstrip("/")
+        self._pinned = str(config.extra.get("model_digest") or "").strip()
+        self._verified: set[str] = set()
+
+    async def _require_pinned_digest(self, model: str) -> None:
+        """Fail closed when the local model no longer matches the pinned digest.
+
+        Pulling by name (``llama3.1``) trusts whatever the registry served at that
+        moment, so a poisoned or re-pushed tag silently becomes the model. A pinned
+        ``extra: model_digest`` turns that into a mismatch error instead of silent use.
+        Empty means "not pinned", which the deployment chose explicitly (see
+        ``docs/model-providers.md``); we do not guess a digest from /api/tags for it,
+        because reading the value from the same server we are trying to verify would
+        prove nothing.
+        """
+        if not self._pinned or model in self._verified:
+            return
+        try:
+            resp = await self._request("GET", f"{self._base}/api/tags")
+        except httpx.HTTPError as exc:
+            raise ProviderError("ollama digest check failed: daemon unreachable") from exc
+        if resp.status_code >= 400:
+            raise ProviderError(f"ollama digest check HTTP {resp.status_code}")
+        try:
+            models = resp.json().get("models") or []
+        except (ValueError, AttributeError) as exc:
+            raise ProviderError("ollama digest check: /api/tags is not a model list") from exc
+
+        found = ""
+        for item in models:
+            if not isinstance(item, dict):
+                continue
+            names = {str(item.get("name") or ""), str(item.get("model") or "")}
+            if model in names or f"{model}:latest" in names:
+                found = str(item.get("digest") or "")
+                break
+        if not found:
+            raise ProviderError(
+                f"ollama model {model!r} not found; cannot verify the pinned digest"
+            )
+        if found != self._pinned:
+            # Digests are public identifiers, not credentials: no prompt, no body.
+            raise ProviderError(
+                f"ollama model digest mismatch for {model!r}: pinned {self._pinned}, found {found}"
+            )
+        self._verified.add(model)
 
     def _messages(self, request: ChatRequest) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
@@ -63,8 +108,10 @@ class OllamaProvider(BaseProvider):
         return out
 
     async def chat(self, request: ChatRequest) -> ChatResponse:
+        model = request.model or self.config.model or "llama3.1"
+        await self._require_pinned_digest(model)
         payload = {
-            "model": request.model or self.config.model or "llama3.1",
+            "model": model,
             "messages": self._messages(request),
             "stream": False,
             "options": {"temperature": request.temperature, "num_predict": request.max_tokens},
@@ -102,8 +149,10 @@ class OllamaProvider(BaseProvider):
     async def stream(self, request: ChatRequest) -> AsyncIterator[str]:
         import json
 
+        model = request.model or self.config.model or "llama3.1"
+        await self._require_pinned_digest(model)
         payload = {
-            "model": request.model or self.config.model or "llama3.1",
+            "model": model,
             "messages": self._messages(request),
             "stream": True,
             "options": {"temperature": request.temperature, "num_predict": request.max_tokens},
