@@ -30,7 +30,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
 
-from sqlalchemy import delete, func, select, text, update
+from sqlalchemy import func, select, text, update
 
 from soapbot.config import settings
 from soapbot.memory.db import (
@@ -971,15 +971,21 @@ class MemoryStore:
             )
 
     async def delete_memory(self, memory_id: int) -> bool:
+        deleted = False
         async with self.db.write() as session:
             row = await session.get(MemoryRow, memory_id)
-            if row is None:
-                return False
-            await session.execute(
-                text("DELETE FROM memories_fts WHERE row_id = :r"), {"r": memory_id}
-            )
-            await session.delete(row)
-            return True
+            if row is not None:
+                await session.execute(
+                    text("DELETE FROM memories_fts WHERE row_id = :r"), {"r": memory_id}
+                )
+                await session.delete(row)
+                deleted = True
+        # After the commit, not inside the transaction: a checkpoint cannot run while
+        # the write lock is held. Without it the deleted row's bytes stay in ``-wal``
+        # (and in zeroed-but-present free pages) long after the row is gone.
+        if deleted:
+            await self.db.checkpoint()
+        return deleted
 
 
 class KnowledgeBase:
@@ -1209,6 +1215,7 @@ class KnowledgeBase:
         return [{"doc_id": r[0], "title": r[1], "chunks": r[2]} for r in rows]
 
     async def delete_document(self, doc_id: str) -> int:
+        removed = 0
         async with self.db.write() as session:
             ids = (
                 await session.execute(
@@ -1218,6 +1225,8 @@ class KnowledgeBase:
             # One DELETE with an IN subquery, not one per chunk. The document is still
             # present at this point, so the subquery resolves exactly the rows that are
             # about to be removed — no need to ship their ids back to Python first.
+            # Both statements bind the id: the operator-supplied string never becomes
+            # part of the SQL text.
             await session.execute(
                 text(
                     "DELETE FROM knowledge_fts WHERE row_id IN "
@@ -1225,8 +1234,15 @@ class KnowledgeBase:
                 ),
                 {"doc": doc_id},
             )
-            await session.execute(delete(KnowledgeRow).where(KnowledgeRow.doc_id == doc_id))
-            return len(ids)
+            await session.execute(
+                text("DELETE FROM knowledge WHERE doc_id = :doc"), {"doc": doc_id}
+            )
+            removed = len(ids)
+        if removed:
+            # Same reason as ``delete_memory``: the WAL keeps the deleted chunks until
+            # something checkpoints, and a knowledge document is operator-supplied text.
+            await self.db.checkpoint()
+        return removed
 
 
 

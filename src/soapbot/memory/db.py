@@ -55,6 +55,11 @@ SCHEMA_VERSION = 6
 #: writer raises immediately". Applied per connection — see ``Database.__init__``.
 _BUSY_TIMEOUT_S = 5.0
 
+#: Built once from a module constant. PRAGMA arguments cannot be bound as parameters,
+#: and keeping the interpolation out of the ``execute`` call makes it obvious that no
+#: request data ever reaches this string.
+_BUSY_TIMEOUT_PRAGMA = f"PRAGMA busy_timeout={int(_BUSY_TIMEOUT_S * 1000)}"
+
 
 class Base(DeclarativeBase):
     pass
@@ -457,10 +462,11 @@ class Database:
         def _per_connection_pragmas(dbapi_conn, _record) -> None:  # pragma: no cover
             cursor = dbapi_conn.cursor()
             try:
-                cursor.execute(f"PRAGMA busy_timeout={int(_BUSY_TIMEOUT_S * 1000)}")
+                cursor.execute(_BUSY_TIMEOUT_PRAGMA)
                 cursor.execute("PRAGMA journal_mode=WAL")
                 cursor.execute("PRAGMA synchronous=NORMAL")
                 cursor.execute("PRAGMA foreign_keys=ON")
+                cursor.execute("PRAGMA secure_delete=ON")
             finally:
                 cursor.close()
 
@@ -592,6 +598,29 @@ class Database:
                         raise
             finally:
                 self._write_owner = None
+
+    async def checkpoint(self) -> None:
+        """Fold the write-ahead log back into the database and truncate it.
+
+        Deleted rows are not gone from disk when the transaction commits: their bytes
+        sit in ``-wal`` (and in free pages) until a checkpoint copies the surviving
+        pages across and resets the log. Without this, ``/forget`` removes the row from
+        every query while the text stays readable in the file — which is the difference
+        between a delete and a delete that looks like one.
+
+        ``TRUNCATE`` rather than the default ``PASSIVE``: PASSIVE merely lets the log be
+        reused, and the point here is to remove its contents. Runs after the write lock
+        is released; a checkpoint cannot proceed while this connection holds it.
+
+        Best-effort by design: a busy database returns instead of raising, and failing a
+        user's delete because a checkpoint could not run immediately would be worse than
+        leaving the log for the next one.
+        """
+        try:
+            async with self.engine.begin() as conn:
+                await conn.exec_driver_sql("PRAGMA wal_checkpoint(TRUNCATE)")
+        except Exception:
+            logger.warning("wal checkpoint skipped", exc_info=True)
 
     async def close(self) -> None:
         await self.engine.dispose()

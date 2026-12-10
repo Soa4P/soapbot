@@ -10,6 +10,37 @@
 
 ## [Unreleased]
 
+### 安全：CSRF 的 Origin 校验不再拿 Host 头当信任锚
+
+原来错在哪：`_origin_allowed` 的最后一条是 `host == request.url.hostname`。而
+`request.url` 是从**未校验的 Host 头**重建的（CVE-2026-48710 的形状），所以一个解析到
+本机的域名会让 `https://evil.example` 与它自己相等——攻击者把等号两边都写好了。今天
+它不可利用，因为会话 Cookie 与 CSRF Cookie 都按主机名作用域，伪造 Host 的页面拿不到
+凭据；但这是一条锚在攻击者输入上的授权判断。
+
+现在信任集合是封闭的：回环源，加上可选的 `SOAPBOT_PUBLIC_ORIGIN`（精确匹配
+scheme://host[:port]，启动时校验形状，带路径/查询直接拒绝）。反代部署必须显式配这一项，
+否则写请求一律 403——这与「生产必须反代 + TLS」的既有要求一致，并且写在
+`.env.example` 与 `docs/configuration.md` 里。
+
+测试 5 项：Host 与 Origin 同为攻击者域名 → 403（旧实现会 200）；配置的公共源 → 200；
+相似域名/换 scheme/换端口 → 403；`Origin: null` 仍拒绝；`public_origin` 形状校验。
+
+### 安全：删除是物理的——`secure_delete` + WAL checkpoint
+
+原来错在哪：`journal_mode=WAL` 开着，但 `secure_delete` 是**编译期默认**（CPython 的
+SQLite 未启用 `SQLITE_SECURE_DELETE`，实测 `PRAGMA secure_delete` 返回 0），且全仓
+没有任何 `wal_checkpoint`。`/forget` 之后行从查询里消失了，字节仍在空闲页与 `-wal` 里。
+
+现在：连接初始化加 `PRAGMA secure_delete=ON`；`delete_memory` / `delete_document`
+提交后执行 `PRAGMA wal_checkpoint(TRUNCATE)`（用一个新增的 `Database.checkpoint()`，
+失败只告警——不能因为 checkpoint 忙就把用户的删除操作判失败）。知识库的两条删除语句
+统一改成 `text(...)` + 绑定参数。
+
+测试 2 项，用**字节搜索**而不是查询断言：写入唯一 sentinel → 删除 → 断言 db/wal/shm
+里都不含该字符串。已做红绿验证——撤掉源码改动后两条都失败，说明测的是这个修复而不是
+SQL 可见性。
+
 ### 安全：API 请求模型全部拒绝未知字段（含枚举门禁）
 
 `extra='ignore'` 是 pydantic 的默认值，不是本项目的选择。之前只有未认证入口设了

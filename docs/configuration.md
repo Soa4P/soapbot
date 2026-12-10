@@ -251,6 +251,7 @@ pip install -e ".[dev]"           # pytest / ruff / mypy / respx
 | `SOAPBOT_STRICT_LOOPBACK_AUTH` | `true` | 回环客户端可以读，但任何写操作都要有效凭据。关掉它等于恢复「本机即管理员」的旧行为，只应在测试里出现；`tests/conftest.py` 就是这么做的，认证边界本身由 `tests/test_auth_cookie.py` 在严格模式下验证 |
 | `SOAPBOT_TRUSTED_HOSTS` | 空 | 额外的 `Host` 头取值，逗号分隔。免凭据的本机读取还要求 `Host` 指向本机（`127.0.0.1` / `localhost` / `::1`）——DNS rebinding 能让外部页面发出真正的本机连接，只是 `Host` 写着攻击者的域名（审计 S-AUTH-10）。只有**同一台机器上**用反代以域名访问面板时才需要登记那个域名；带凭据的请求不走这条判断，登录后照常可用 |
 | `SOAPBOT_COOKIE_SECURE` | `false` | 放在 HTTPS 反代后面时设为 `true`。本地纯 HTTP 打开时设 `true` 会让浏览器不回传会话 Cookie，表现为「登录没反应」 |
+| `SOAPBOT_PUBLIC_ORIGIN` | 空 | 反代部署时写浏览器实际访问的源，例如 `https://bot.example`（scheme + host + 可选端口，**不能带路径**）。Cookie 写操作的 `Origin` 校验只信任回环源与这一项；留空等于「只信回环」，此时反向代理部署的每次写都会 403。旧实现拿 `Origin` 主机名与请求自己的 `Host` 头比较——那个值来自请求本身（CVE-2026-48710 的形状），是攻击者可以两边都写的等式 |
 | `SOAPBOT_STRICT_STARTUP` | `true` | 已启用的适配器构造失败就在启动阶段中止，而不是几小时后表现为「连不上」。面板专用、允许可选适配器坏掉也要起服务的部署才设 `false` |
 | `SOAPBOT_SLOW_CALL_MS` | `3000` | Provider 调用超过这个毫秒数才记 WARNING；低于阈值记 DEBUG。每次成功调用都记 INFO 会让真正慢的那一次淹没在数字里 |
 | `SOAPBOT_MAX_REGEX_INPUT_CHARS` | `20000` | 任何跑在用户或运维输入上的正则，匹配前先按这个长度截断。标准库 `re` 没有超时参数，这是不加依赖时唯一可验证的上界 |

@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 from typing import Annotated, Any, Literal
+from urllib.parse import urlsplit
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -964,6 +965,17 @@ class Settings(BaseSettings):
     the same visual weight as the other five thousand."""
 
     # ---- request / auth boundary ----
+    public_origin: str = ""
+    """The exact browser origin the panel is reached by, e.g. ``https://bot.example``.
+
+    Only needed behind a reverse proxy. The CSRF/origin check trusts loopback origins
+    by construction; anything else must match this value exactly (scheme, host, port).
+    Before this setting the check compared the ``Origin`` host with the request's own
+    ``Host`` header — which is attacker-controlled on the one path that matters, since
+    a browser will send a forged ``Host`` when a name resolves to this machine.
+    Empty means "loopback only", which is the default deployment.
+    """
+
     strict_loopback_auth: bool = True
     """When true, a loopback client needs a credential for any mutating request.
     Reads stay open so ``http://127.0.0.1:6185`` still renders before login. Turning
@@ -1090,6 +1102,32 @@ class Settings(BaseSettings):
         "it looked like it worked" is indistinguishable from "it worked".
         """
         return str(value or "").strip().lower()
+
+    @model_validator(mode="after")
+    def _validate_public_origin(self) -> Settings:
+        """``public_origin`` must be a bare http(s) origin — no path, query or fragment.
+
+        The value is compared against a request's ``Origin`` header with exact matching,
+        so a trailing slash or a path would silently never match: the operator would see
+        every write refused with no hint about why. Rejecting the shape at startup turns
+        that into a message that names the variable.
+        """
+        origin = str(self.public_origin or "").strip()
+        if not origin:
+            return self
+        parsed = urlsplit(origin)
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+            raise ValueError(
+                "SOAPBOT_PUBLIC_ORIGIN 必须是 http(s)://host[:port] 形式的源，"
+                f"收到 {origin!r}"
+            )
+        if parsed.path not in {"", "/"} or parsed.query or parsed.fragment or parsed.username:
+            raise ValueError(
+                "SOAPBOT_PUBLIC_ORIGIN 只能是源（scheme://host[:port]），"
+                "不能带路径、查询、片段或凭据"
+            )
+        self.public_origin = f"{parsed.scheme}://{parsed.netloc}".lower()
+        return self
 
     @model_validator(mode="after")
     def _reject_unknown_soapbot_keys(self) -> Settings:
