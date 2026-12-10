@@ -5,7 +5,9 @@
 **不要开公开 issue。**
 
 优先用 GitHub 的私密漏洞报告（仓库 Security 标签页 → Report a vulnerability）。
-若不适用，发邮件给维护者，标题以 `[SECURITY]` 开头。
+若不适用，发邮件到 **`h62taspe@foxmail.com`**，标题以 `[SECURITY]` 开头。
+
+这是当前的**唯一两个**披露渠道；其他地址/群/私信不保证被看到。
 
 请包含：
 

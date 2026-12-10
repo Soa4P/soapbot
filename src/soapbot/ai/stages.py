@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -36,13 +37,23 @@ logger = logging.getLogger(__name__)
 
 MAX_TOOL_CALLS_PER_TURN = 8
 """Executed tool calls per assistant turn (audit S-AIM-11).
-
 Nothing bounded this before: a model (or a relay) could return hundreds of calls, each
 running a handler with its own timeout and each appending a 1200-character note to the
 system prompt. Eight covers every real multi-tool turn and keeps one reply from turning
 into an unbounded spend and an oversized prompt. The excess is reported to the model so
 it can narrow the request instead of silently believing its calls ran.
 """
+
+TOOL_CALL_TIMEOUT_S = 15.0
+"""Wall clock for one tool call (owner decision, 2026-12-10).
+
+Plugin workers had their own timeout; in-process tools and MCP sources had none, so a
+hung handler could hold the whole reply. A timed-out call is reported as *not
+completed* — the model must not present a result it never received.
+"""
+
+TOOL_TURN_BUDGET_S = 45.0
+"""Total tool wall clock per assistant turn (three calls at the per-call cap)."""
 
 
 class PersonaStage(Stage):
@@ -470,10 +481,19 @@ class ModelStage(Stage):
         lines: list[str] = []
         executed: list[str] = []
         budget = MAX_TOOL_CALLS_PER_TURN
-        refused = 0
+        refused_count = 0
+        refused_time = 0
+        timed_out = 0
+        turn_deadline = asyncio.get_running_loop().time() + TOOL_TURN_BUDGET_S
         for call in calls:
             if budget <= 0:
-                refused += 1
+                refused_count += 1
+                continue
+            remaining = turn_deadline - asyncio.get_running_loop().time()
+            if remaining <= 0.1:
+                # The turn budget is spent. Report it instead of silently pretending
+                # the rest ran; the model may still answer with what it has.
+                refused_time += 1
                 continue
             budget -= 1
             fn = call.get("function") if isinstance(call, dict) else None
@@ -502,13 +522,30 @@ class ModelStage(Stage):
             # established structure only — it made no authorisation decision.
             arguments = ToolArguments(arguments, provenance=Provenance(origin=MODEL))
 
+            call_timeout = min(TOOL_CALL_TIMEOUT_S, remaining)
             try:
-                output = await self.tools.invoke(
-                    name,
-                    arguments,
-                    principal=principal,
-                    session_key=ctx.event.session_key,
+                output = await asyncio.wait_for(
+                    self.tools.invoke(
+                        name,
+                        arguments,
+                        principal=principal,
+                        session_key=ctx.event.session_key,
+                    ),
+                    timeout=call_timeout,
                 )
+            except TimeoutError:
+                timed_out += 1
+                logger.warning(
+                    "tool timed out trace=%s tool=%s budget=%.1fs",
+                    ctx.event.trace_id,
+                    name,
+                    call_timeout,
+                )
+                # "Not completed" is the only honest wording: a handler may have run
+                # with side effects before the deadline, and the model must not claim
+                # a result it never saw.
+                lines.append(f"工具 {name}：超过 {call_timeout:.0f}s 未完成，结果未知。")
+                continue
             except Exception as exc:
                 logger.warning(
                     "tool invocation failed trace=%s tool=%s err=%s",
@@ -521,12 +558,18 @@ class ModelStage(Stage):
             lines.append(f"工具 {name} 返回：{str(output)[:1200]}")
 
         ctx.extras["tools_used"] = executed
-        if refused:
+        if refused_count:
             # Say it in the note: a model told nothing assumes the rest ran, and may
             # report results it never received.
             lines.append(
-                f"单轮工具调用超过 {MAX_TOOL_CALLS_PER_TURN} 次上限，其余 {refused} 个未执行。"
+                f"单轮工具调用超过 {MAX_TOOL_CALLS_PER_TURN} 次上限，其余 {refused_count} 个未执行。"
             )
+        if refused_time:
+            lines.append(
+                f"本轮工具预算 {TOOL_TURN_BUDGET_S:.0f}s 已用尽，其余 {refused_time} 个未执行。"
+            )
+        if timed_out:
+            lines.append(f"其中 {timed_out} 个工具调用超时，结果未知。")
         return "\n".join(lines)
 
 

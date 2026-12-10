@@ -110,6 +110,19 @@ def test_the_protocol_token_is_env_only_and_not_a_typo(
     assert unknown_env_keys(env) == []
 
 
+def test_code_exec_needs_an_explicit_image() -> None:
+    """Enabling the model code-execution tool without an image must fail startup.
+
+    A default image would mean trusting whatever that registry serves; the operator
+    names one explicitly.
+    """
+    from soapbot.config import Settings
+
+    with pytest.raises(ValidationError, match="CODE_EXEC_IMAGE"):
+        Settings(code_exec_enabled=True)
+    Settings(code_exec_enabled=True, code_exec_image="python:3.12-slim")  # must not raise
+
+
 # ---------------------------------------------------------- .env file audit
 
 
