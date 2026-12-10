@@ -10,6 +10,26 @@
 
 ## [Unreleased]
 
+### 安全：依赖哈希锁（`requirements.lock` + `--require-hashes`）
+
+`requirements.txt` 只钉直接依赖、不带哈希：`pip install -r` 会接受 PyPI 当时提供的
+`anyio`/`httpcore`/`certifi` 等传递依赖（也是依赖混淆与「同名包重新上传」的落点）。
+
+- 新增 `requirements.lock`：uv 以 **universal** 模式解析整个闭包，38 个依赖逐条带 sha256；
+  Windows 专属与 Linux 专属（如 `uvloop`）用环境 marker 分开，一份锁两端可用。生成命令写在
+  文件头；`requirements.in` 是它唯一的输入。
+- 新增 `scripts/check_requirements_lock.py`（进 `make check` 与 CI backend）：
+  `requirements.txt` 的每个 pin 必须出现在锁里且版本一致、每条依赖必须恰好钉住且带哈希、
+  不接受范围与重复项。它**不重新解析**——那会把确定性门禁变成 PyPI 可用性检查。
+- 安装器新增 `--require-hashes`：先 `pip install --require-hashes -r requirements.lock`，
+  再 `pip install --no-deps -e .`。与 `--extra` 同时使用会明确报错（锁不覆盖 extras），
+  而不是悄悄忽略这个开关。
+- `SECURITY.md` 里「不防供应链」那条改写：锁挡的是「工件被换掉」，挡不住依赖源码里的
+  后门，也不挡锁生成那一刻对 PyPI 的信任。
+
+测试 +12（`tests/test_requirements_lock.py`：缺项/版本漂移/无哈希/范围/重复、extras 不影响
+包名、安装器三条路径）。
+
 ### 修复：畸形 Origin 变成 500、插件源码审计阻塞事件循环
 
 两条都是自查发现的缺陷，不是新功能。

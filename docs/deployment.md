@@ -58,6 +58,24 @@ venv 建好之后、服务启动之前，安装器会对**服务实际使用的�
 `SECURITY.md`「怀疑被入侵时的顺序」轮换凭据——删文件不够，它已经运行过。`--check` 也跑这项，
 有命中时退出码为 1。
 
+### 哈希锁安装（可选，偏执部署用）
+
+`requirements.txt` 只钉直接依赖、不带哈希，`pip install -r` 会接受 PyPI 当时给的
+`anyio`/`httpcore`/`certifi` 等传递依赖。`requirements.lock`（由 uv 以 universal 模式生成）
+钉出整个闭包、每个工件带 sha256，跨平台（Windows/Linux 的专属分支用 marker 分开）：
+
+```bash
+python scripts/bootstrap.py --require-hashes
+# 等价于：
+#   pip install --require-hashes -r requirements.lock
+#   pip install --no-deps -e .
+```
+
+- `--require-hashes` **不能和 `--extra` 同用**：锁只覆盖基础依赖，安装器会明确拒绝而不是
+  悄悄忽略这个开关。
+- 升级依赖后要重新生成锁，命令写在 `requirements.lock` 头部；不重新生成，CI 的
+  `python scripts/check_requirements_lock.py` 会因为两份清单版本不一致而失败。
+
 两端唯一真正不同的地方在最后一步：
 
 | 平台 | 谁来托管进程 | `--autostart` 做什么 |

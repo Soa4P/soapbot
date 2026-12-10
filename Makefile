@@ -167,7 +167,7 @@ progress:
 # Contrast rides along with `check` because it is the one accessibility rule that can
 # be verified mechanically. Auditing focus order or ARIA still needs a human; a
 # palette regression does not, and a palette regression is what actually happens.
-check: lint version check-deps console-encoding deploy-check contrast a11y gaps doclinks orphan-docs ipc-audit boundary-audit desktop-check mobile-check workflows-check site-packages-check protocol-check mypy-baseline test
+check: lint version check-deps lock-check console-encoding deploy-check contrast a11y gaps doclinks orphan-docs ipc-audit boundary-audit desktop-check mobile-check workflows-check site-packages-check protocol-check mypy-baseline test
 
 # `npm ci` when a lockfile exists so CI and a fresh clone resolve identically.
 webui:
@@ -190,6 +190,12 @@ doctor:
 # dependency set nobody tested.
 check-deps:
 	$(BIN)/python scripts/check_deps.py
+
+# requirements.txt pins the direct dependencies only, without hashes; the lock names
+# the whole closure with a sha256 per artefact. This gate keeps the two from drifting
+# and refuses a lock that lost its hashes or picked up a range.
+lock-check:
+	$(BIN)/python scripts/check_requirements_lock.py
 
 # The protocol contract is only real if the reference end still implements it. The
 # suite binds an ephemeral loopback port and makes no external connection.
