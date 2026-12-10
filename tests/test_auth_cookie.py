@@ -112,6 +112,76 @@ def test_opaque_origin_is_not_treated_as_loopback(strict_client: TestClient) -> 
     assert response.status_code == 403
 
 
+def test_an_origin_matching_the_host_header_is_not_trusted(
+    strict_client: TestClient, monkeypatch
+) -> None:
+    """The old check compared the Origin host with ``request.url``, which is Host.
+
+    A name that resolves to this machine makes that comparison always true — the
+    browser sends the attacker's Host — so "Origin == Host" is a tautology an attacker
+    writes both sides of. Trust is now a closed set: loopback, or the configured
+    public origin.
+    """
+    _login(strict_client)
+
+    response = strict_client.post(
+        "/api/auth/logout",
+        headers={
+            CSRF_HEADER: _csrf(strict_client),
+            "Origin": "https://evil.example",
+            "Host": "evil.example",
+        },
+    )
+
+    assert response.status_code == 403
+
+
+def test_a_configured_public_origin_is_accepted(
+    strict_client: TestClient, monkeypatch
+) -> None:
+    """A reverse proxy deployment sets its own origin instead of being refused."""
+    monkeypatch.setattr(settings, "public_origin", "https://bot.example")
+    _login(strict_client)
+
+    response = strict_client.post(
+        "/api/auth/logout",
+        headers={CSRF_HEADER: _csrf(strict_client), "Origin": "https://bot.example"},
+    )
+
+    assert response.status_code == 200
+
+
+def test_a_similar_public_origin_is_refused(strict_client: TestClient, monkeypatch) -> None:
+    """Exact match, including the scheme and the port: ``evil.example`` is not a prefix."""
+    monkeypatch.setattr(settings, "public_origin", "https://bot.example")
+    _login(strict_client)
+
+    for origin in (
+        "https://bot.example.evil.com",
+        "http://bot.example",
+        "https://bot.example:8443",
+    ):
+        response = strict_client.post(
+            "/api/auth/logout",
+            headers={CSRF_HEADER: _csrf(strict_client), "Origin": origin},
+        )
+        assert response.status_code == 403, origin
+
+
+def test_public_origin_must_be_a_bare_origin() -> None:
+    """A path or trailing slash would silently never match; reject it at startup."""
+    from pydantic import ValidationError
+
+    from soapbot.config import Settings
+
+    for bad in ("https://bot.example/panel", "https://bot.example?x=1", "bot.example"):
+        with pytest.raises(ValidationError):
+            Settings(public_origin=bad)
+
+    ok = Settings(public_origin="https://bot.example/")
+    assert ok.public_origin == "https://bot.example"
+
+
 def test_refresh_without_csrf_is_refused(strict_client: TestClient) -> None:
     """Refresh rotates cookies, so it is a state change like any other POST."""
     _login(strict_client)

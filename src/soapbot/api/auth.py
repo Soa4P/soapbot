@@ -325,16 +325,30 @@ def _origin_allowed(request: Request) -> bool:
     because ``urlsplit("null").hostname`` is None and the empty string was in the
     loopback set. An opaque origin is not a loopback origin: it means we cannot
     tell where the request came from, which is a reason to refuse, not to trust.
+
+    The trust set is closed: loopback origins, plus ``SOAPBOT_PUBLIC_ORIGIN`` when the
+    operator runs behind a reverse proxy. It deliberately does **not** trust "the
+    Origin host equals the request's Host header". That comparison looks reasonable and
+    is not: ``request.url`` is rebuilt from the unvalidated Host header (the shape of
+    CVE-2026-48710), so a name that resolves to this machine — a browser will send the
+    attacker's Host — makes ``https://evil.example`` compare equal to itself. Cookie
+    scoping means such a request carries no session today, which is why this was not
+    exploitable; it was still an authorization decision anchored to attacker input.
     """
     origin = request.headers.get("Origin", "") or ""
     if not origin:
         # Non-browser clients (curl, TestClient, the CLI) send no Origin.
         return True
-    host = urlsplit(origin).hostname or ""
+    parts = urlsplit(origin)
+    host = parts.hostname or ""
     if not host:
         return False
-    own_host = getattr(request.url, "hostname", "") or ""
-    return host in _LOOPBACK_HOSTS or host == own_host
+    if host in _LOOPBACK_HOSTS:
+        return True
+    configured = str(getattr(settings, "public_origin", "") or "").strip().lower()
+    if not configured:
+        return False
+    return f"{parts.scheme}://{parts.netloc}".lower() == configured
 
 
 def _verify_csrf(request: Request) -> None:
