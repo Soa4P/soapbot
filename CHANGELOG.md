@@ -10,6 +10,40 @@
 
 ## [Unreleased]
 
+### 安全：路由鉴权枚举门禁——「默认受保护」变成可验证的事实
+
+FastAPI 的 `include_router` 不要求 `dependencies=`，所以一个新路由（甚至一整个新
+`APIRouter()`）在有人给它加鉴权之前就是公开的——CVE-2026-50027 就是整个路由器没有
+认证。本仓此前是「97 处逐路由 `Depends` + `admin.py` 一处路由器级」，没有任何测试
+保证新增路由默认受保护。
+
+新增 `tests/test_route_auth.py`（4 项）：遍历 `app.routes`（**必须展开
+`_IncludedRouter.original_router`**，否则只看得到 5 条），对每条 `APIRoute` 递归检查
+依赖树里是否出现 `soapbot.api.auth` 的 `require_*` / `authenticate`。现状：**124 条
+路由，9 条公开**，每条公开路由都在 `PUBLIC` 表里带理由（登录、注册、状态、健康探针、
+`/api/chat/surfaces`、SPA 兜底）。三条断言：扫描至少看到 100 条（防空转）、非豁免
+路由必须鉴权、豁免表不得有已不存在的路由。第 4 条是反向用例——同一检测函数对一个
+无依赖路由必须返回 False。
+
+### 安全：`.pth` 启动执行检查（`make check` + CI）
+
+`site-packages` 里的 `.pth` 在**每次解释器启动时**执行，早于应用代码，且与「包是否被
+import」无关；删除包也不会删除它（LiteLLM 事件的持久化机制）。新增
+`scripts/check_site_packages.py`：一个文件要么是纯路径（editable/命名空间包的正常形态），
+要么含 `import`/`exec`/`subprocess` 形态——后者只有 setuptools 的
+`distutils-precedence.pth` 在白名单里（带理由），其余一律报 `file:line` 并给出结论：
+「删文件不够，按 SECURITY.md 的顺序先轮换凭据」。接进 `make check` 与 CI backend
+（位置在依赖安装之后）。6 项测试覆盖纯路径/import/子进程/白名单/注释/多文件。
+
+### CI：每周 pip-audit（`audit.yml`）
+
+`ci.yml` 只在有人推东西时跑，所以没人动的仓库就停止被审计，而 advisory 库继续增长——
+三月的绿勾是「三月安全」。新增带 `schedule`（周一 03:00 UTC）与 `workflow_dispatch`
+的 `audit.yml`：只装 `pip_audit`（不装项目，不执行仓库代码），对
+`requirements.txt` 用 `-r` 审计（不需要安装，审计的正是裸 `pip install -r` 会装的
+集合）。已知盲区写在注释里：Git URL / 本地路径的 wheel 无法匹配 advisory——本仓没有
+这类依赖。
+
 ### 安全：插件加载前的源码审计（escape primitive 在 import 之前就被拒）
 
 digest 链路回答的是「这是我批准的那个包吗」，回答不了「这段代码能做什么」。今天

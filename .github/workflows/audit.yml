@@ -1,0 +1,45 @@
+name: audit
+
+# Why a separate workflow with a schedule
+# --------------------------------------
+# `ci.yml` runs on pushes and pull requests. Both are events *somebody causes*, which
+# means a repository nobody is touching stops being audited — while the advisory
+# database keeps growing. A pinned dependency that was clean in March can be a known
+# CVE by June without a single byte changing here, and the green tick from March is
+# then a statement about March.
+#
+# This job re-runs the same `pip-audit` against the same `requirements.txt` weekly.
+# It audits the pinned list rather than an environment: `-r` needs no install, so the
+# result describes what a deployment would install, not what happens to be resolved on
+# the runner.
+on:
+  schedule:
+    - cron: "0 3 * * 1"  # Mondays 03:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pip-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.12"
+
+      - name: Install pip-audit only
+        # The audit tool, not the project: this job must not execute repository code,
+        # and installing the project would run its build backend for no benefit.
+        run: python -m pip install --quiet pip-audit
+
+      - name: Audit the pinned runtime set
+        # `-r` reads requirements.txt, so the audited set is exactly what a bare
+        # `pip install -r` deployment gets. Known blind spot, stated rather than
+        # hidden: wheels built from a Git URL or a local path cannot be matched to an
+        # advisory — this repository has none (SECURITY.md records the rule).
+        run: python -m pip_audit --progress-spinner off -r requirements.txt
