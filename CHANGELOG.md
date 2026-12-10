@@ -33,6 +33,18 @@ env-only（不是 Settings 字段，避免令牌随模型被 dump），`.env` �
 新增 `tests/test_protocol_end_service.py`（14 项）与 1 条配置回归。
 **仍不提供任何真实个人号后端**。
 
+### 安全门禁: surface 能力地板 + digest 覆盖能力声明
+
+把“审批能力 = 运行时能力”从文档承诺变成会失败的测试：
+
+- `tests/test_security_invariants.py`：逐个 surface 用**零授予**的 guard 调用，除
+  `log.write`（有意不设能力门，但有审计与限频）外必须 `CapabilityDeniedError`；
+  参数校验在 guard 之前的 surface 用最小合法参数，避免 ValueError 掩盖漏授权。
+- 同一文件：改 `plugin.yaml` 的 `capabilities` 必须改变 `digest_tree`——证明审批
+  字节包含权限声明；否则“批准 command、digest 不变、manifest 却要求 http”成立。
+- `SECURITY.md` 增加“引入新执行能力前的四条硬约束”：单一沙箱入口、不可用即
+  fail-closed、网络默认阻断、加载源=校验源；并注明插件是进程边界而非容器边界。
+
 ### 新增: 模型代码执行沙箱（`code.run`）+ 工具超时预算 + 权限矩阵
 
 - **`code.run`（默认关闭）**：模型可在一次性容器里跑 python/bash。容器参数：
