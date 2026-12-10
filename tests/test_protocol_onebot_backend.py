@@ -299,3 +299,152 @@ async def test_a_blocked_action_never_reaches_the_socket() -> None:
 
     assert ws.sent == []
     assert BLOCKED_ACTIONS, "the list itself must not be empty"
+
+# ---------------------------------------------------------------- reverse WS mode
+
+
+def _free_port() -> int:
+    import socket
+
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+async def _wait_listening(backend: OneBot11Backend, timeout: float = 2.0) -> None:
+    """Wait for the reverse listener to accept, not just for serve() to return."""
+    await asyncio.wait_for(backend._listening.wait(), timeout=timeout)
+
+
+async def _wait_for_ws(backend: OneBot11Backend, timeout: float = 2.0) -> None:
+    for _ in range(200):
+        if backend._ws is not None:
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("reverse listener never registered a connection")
+
+
+async def test_reverse_mode_rejects_a_missing_or_wrong_token() -> None:
+    from websockets.exceptions import ConnectionClosed
+
+    backend = OneBot11Backend("ws://127.0.0.1:1", token=ONEBOT_TOKEN)
+    backend.reverse_port = _free_port()
+    await backend._start_reverse()
+    await _wait_listening(backend)
+    try:
+        for target in (
+            f"ws://127.0.0.1:{backend.reverse_port}/",
+            f"ws://127.0.0.1:{backend.reverse_port}/?access_token=nope",
+        ):
+            ws = await connect(target)
+            with pytest.raises(ConnectionClosed) as closed:
+                await ws.recv()
+            assert closed.value.rcvd is not None and closed.value.rcvd.code == 1008
+    finally:
+        await backend.stop()
+
+
+async def test_reverse_mode_accepts_a_query_token_and_serves_actions() -> None:
+    backend = OneBot11Backend("ws://127.0.0.1:1", token=ONEBOT_TOKEN)
+    backend.reverse_port = _free_port()
+    await backend._start_reverse()
+    await _wait_listening(backend)
+    ws = await connect(
+        f"ws://127.0.0.1:{backend.reverse_port}/?access_token={ONEBOT_TOKEN}"
+    )
+    try:
+        await _wait_for_ws(backend)
+
+        async def responder() -> None:
+            raw = await ws.recv()
+            payload = json.loads(raw)
+            await ws.send(
+                json.dumps(
+                    {
+                        "status": "ok",
+                        "retcode": 0,
+                        "data": {"user_id": "10000", "nickname": "reverse-runtime"},
+                        "echo": payload["echo"],
+                    }
+                )
+            )
+
+        task = asyncio.create_task(responder())
+        data = await backend._call("get_login_info", {})
+        await task
+
+        assert data["user_id"] == "10000"
+    finally:
+        await ws.close()
+        await backend.stop()
+
+
+async def test_a_second_reverse_connection_is_refused() -> None:
+    from websockets.exceptions import ConnectionClosed
+
+    backend = OneBot11Backend("ws://127.0.0.1:1", token=ONEBOT_TOKEN)
+    backend.reverse_port = _free_port()
+    await backend._start_reverse()
+    await _wait_listening(backend)
+    first = await connect(
+        f"ws://127.0.0.1:{backend.reverse_port}/?access_token={ONEBOT_TOKEN}"
+    )
+    try:
+        await _wait_for_ws(backend)
+        second = await connect(
+            f"ws://127.0.0.1:{backend.reverse_port}/?access_token={ONEBOT_TOKEN}"
+        )
+        with pytest.raises(ConnectionClosed) as closed:
+            await second.recv()
+        assert closed.value.rcvd is not None and closed.value.rcvd.code == 1013
+    finally:
+        await first.close()
+        await backend.stop()
+
+async def test_reverse_mode_does_not_start_the_outbound_reconnect_loop() -> None:
+    """The runtime owns reconnection in reverse mode.
+
+    Starting the dial loop anyway would have us open an outbound connection to
+    SOAPBOT_ONEBOT_URL (default 127.0.0.1:3001) alongside the listener — a second
+    runtime socket nobody configured, and two sockets means two echo tables.
+    """
+
+    class _End:
+        self_id = ""
+        nickname = ""
+
+        async def publish_message(self, **_kwargs: object) -> None:
+            return None
+
+    backend = OneBot11Backend("ws://127.0.0.1:1", token=ONEBOT_TOKEN)
+    backend.reverse_port = _free_port()
+    start = asyncio.create_task(backend.start(_End()))
+    await _wait_listening(backend)
+    ws = await connect(
+        f"ws://127.0.0.1:{backend.reverse_port}/?access_token={ONEBOT_TOKEN}"
+    )
+    try:
+        await _wait_for_ws(backend)
+
+        async def responder() -> None:
+            raw = await ws.recv()
+            payload = json.loads(raw)
+            await ws.send(
+                json.dumps(
+                    {
+                        "status": "ok",
+                        "retcode": 0,
+                        "data": {"user_id": "10000", "nickname": "reverse-runtime"},
+                        "echo": payload["echo"],
+                    }
+                )
+            )
+
+        task = asyncio.create_task(responder())
+        await asyncio.wait_for(start, timeout=5)
+        await task
+
+        assert backend._run_task is None, "reverse mode must not dial out"
+    finally:
+        await ws.close()
+        await backend.stop()
