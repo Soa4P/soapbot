@@ -10,6 +10,42 @@
 
 ## [Unreleased]
 
+### 安全：常驻插件 worker 的 PEP 578 审计钩子（观察态）
+
+静态 AST 审计拒绝的是**写法**；运行时钩子记录的是**实际发生的事**——包括 AST 看不到的
+`__import__("sub" + "process")`、`eval` 一段字符串、连到一个没在代码里出现过的地址。
+
+- 在常驻 worker 里装 `sys.addaudithook`，覆盖 `os.system` / `os.exec` / `os.fork` /
+  `subprocess.Popen` / `socket.connect` / `socket.getaddrinfo` / `ctypes.*` /
+  `pickle.find_class`，以及 `subprocess`/`ctypes`/`pickle`/`marshal`/`pty`/`mmap`/
+  `multiprocessing`/`tempfile` 的导入。
+- 每个事件**首次**出现时发一条 `plugin audit: <event>` 警告帧（宿主日志可见）；计数留在
+  worker 内，重复事件不再刷屏。
+- **只记录、不阻断**：从审计钩子里抛异常会取消被审计的操作，分类器还没调好之前，阻断会
+  弄坏能用的插件。阶段二（阻断）单独做，带自己的误报预算。
+- `exec` 只计数不记录：stdlib 自己就用 `eval` 生成代码（`namedtuple`/`enum`/`dataclasses`），
+  任何一次 `import socket` 都会触发；记录它等于训练运维忽略这条通道。
+- `os`/`socket`/`signal` 的导入不在报告集合里：httpx 及其依赖会导入它们，报它等于给每个
+  发出站请求的插件贴标签。
+
+测试 +5（`tests/test_plugin_audit_hook.py`：钩子在插件加载前安装、动态导入被报告、`exec`
+计数而不记录、钩子不打断被审计操作、普通导入不报告）。
+
+### 安全：安装器对 venv 跑 `.pth` 审计（CI 门禁扫不到的那一步）
+
+CI 已经有 `.pth` 执行检测，但它审计的是 runner 上那个 venv，说明不了 `pip install` 刚刚
+往**这台机器**里加了什么。而 `.pth` 在每次解释器启动时运行，早于 soapbot 自己的任何代码。
+
+- `bootstrap.py` 在 venv 建好、服务启动之前，让**服务实际使用的解释器**报出自己的
+  site-packages（`site.getsitepackages()`），再用与 CI 同一份规则扫描；允许项来自
+  `check_site_packages.ALLOWED_EXECUTABLE`，不复制第二份。
+- 命中即中止安装，并给出正确处置：删文件不够，先按 `SECURITY.md`「怀疑被入侵时的顺序」
+  在干净设备上轮换凭据。
+- `--check` 也跑这一项；有命中时退出码为 1（与「面板不应答」同一语义）。
+- 解析不到 site-packages 算**问题**而不是通过：最不可信的状态不能拿到最安全的结论。
+
+测试 +8（`tests/test_bootstrap_pth.py`）。
+
 ### 功能：轨迹元数据落库 + 保留策略（SECURITY.md 里那条「本轮没有做」）
 
 原来的轨迹只有进程内环：回答「刚才哪个阶段慢」够用，回答「三周前谁被拒了」不行——

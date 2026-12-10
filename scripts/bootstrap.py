@@ -149,6 +149,59 @@ def which(name: str) -> str | None:
     return _which(name)
 
 
+#: Third-party files that may appear in a freshly built venv and legitimately execute.
+#: The list lives in the CI gate (``scripts/check_site_packages.py``); the installer
+#: imports it rather than keeping a second copy that could drift into a wider allowlist.
+def site_packages_of(python: Path) -> list[Path]:
+    """The site-packages directories of the interpreter the service will actually run.
+
+    Asked of *that* interpreter, not of ``sys.executable``: the installer may run on a
+    system Python while the venv is what executes soapbot, and a ``.pth`` only matters
+    in the interpreter that starts on every boot.
+    """
+    probe = run(
+        str(python),
+        "-c",
+        "import json, site; print(json.dumps(site.getsitepackages()))",
+        check=False,
+        quiet=True,
+    )
+    try:
+        items = json.loads(probe.stdout or "[]")
+    except ValueError:
+        return []
+    return [Path(str(item)) for item in items if Path(str(item)).is_dir()]
+
+
+def pth_problems(directories: list[Path]) -> list[str]:
+    """``.pth`` files that run code, scanned with the same rules as the CI gate.
+
+    Why the installer runs it too: CI audits the venv it built on a runner, which says
+    nothing about what ``pip install`` just added to *this* machine. A ``.pth`` executes
+    on every interpreter start, before soapbot's own code — so an install is the last
+    moment at which the file can still be removed before the service relies on the
+    interpreter, and the first moment the operator can see it at all.
+    """
+    if not directories:
+        return [f"could not resolve site-packages of {sys.executable}"]
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        from check_site_packages import findings
+    finally:
+        sys.path.pop(0)
+    return findings(directories)
+
+
+def report_pth(python: Path) -> list[str]:
+    problems = pth_problems(site_packages_of(python))
+    if not problems:
+        print("      site-packages: no .pth runs code on interpreter start")
+        return []
+    for problem in problems:
+        print(f"      [FAIL] {problem}")
+    return problems
+
+
 def ensure_source(args: argparse.Namespace) -> Path:
     target = Path(args.dir).expanduser().resolve() if args.dir else Path.cwd().resolve()
 
@@ -564,6 +617,9 @@ def check_only(root: Path, port: int) -> int:
     python = python_in(root)
     interpreter = str(python) if python.exists() else sys.executable
     say("check", f"python {interpreter}")
+    # The .pth audit runs against the installer's own interpreter when the venv is
+    # missing — that is still the interpreter a `python -m soapbot` would use here.
+    pth = report_pth(python if python.exists() else Path(interpreter))
     # Printed rather than captured: `--check` exists so a person can read the verdict, and
     # swallowing it would leave the one command that reports problems silent.
     doctor = run(interpreter, "-m", "soapbot.cli", "doctor", cwd=root, check=False, quiet=True)
@@ -571,10 +627,16 @@ def check_only(root: Path, port: int) -> int:
     say("check", f"http://127.0.0.1:{port}/api/health")
     ok = health_ok(port)
     print("      ok" if ok else "      not answering — is the panel running?")
-    return 0 if ok else 1
+    return 0 if ok and not pth else 1
 
 
 def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            # The .pth finding is printed in Chinese; a cp1252 console would raise
+            # UnicodeEncodeError at the exact moment the installer is reporting a
+            # security problem.
+            stream.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(
         description="Install (or upgrade) soapbot on this machine, Windows or Linux."
     )
@@ -623,6 +685,14 @@ def main(argv: list[str] | None = None) -> int:
     say("1/6", f"installing from {root}")
 
     python = ensure_venv(root, args.extra)
+    # Before the service starts, and before the operator is told "done": a .pth runs on
+    # every start of this interpreter, and the response to one is to rotate credentials
+    # (SECURITY.md "怀疑被入侵时的顺序"), not merely to delete a file.
+    if report_pth(python):
+        die(
+            "site-packages 里有会在解释器启动时运行代码的 .pth。删除文件不够：它已经运行过，"
+            "请按 SECURITY.md「怀疑被入侵时的顺序」先在干净设备上轮换凭据，再重跑安装。"
+        )
     ensure_ui(root)
     env_path = ensure_env(root, python, args.host, args.port)
 
