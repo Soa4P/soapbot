@@ -120,6 +120,12 @@ desktop-check:
 mobile-check:
 	$(BIN)/python scripts/check_mobile.py
 
+# A tag is a mutable ref: the 2026 scanner-action compromise force-pushed 76 of 77 tags.
+# Every `uses:` must be a 40-hex SHA (or a local path / digest-pinned image), and the
+# workflow must declare its token permissions instead of inheriting the default.
+workflows-check:
+	$(BIN)/python scripts/check_workflows.py
+
 # Needs Rust + WebView2. Not part of `check`; run it when touching desktop/.
 desktop:
 	cd desktop && npm install && npm run build
@@ -154,7 +160,7 @@ progress:
 # Contrast rides along with `check` because it is the one accessibility rule that can
 # be verified mechanically. Auditing focus order or ARIA still needs a human; a
 # palette regression does not, and a palette regression is what actually happens.
-check: lint version check-deps console-encoding deploy-check contrast a11y gaps doclinks orphan-docs ipc-audit boundary-audit desktop-check mobile-check protocol-check mypy-baseline test
+check: lint version check-deps console-encoding deploy-check contrast a11y gaps doclinks orphan-docs ipc-audit boundary-audit desktop-check mobile-check workflows-check protocol-check mypy-baseline test
 
 # `npm ci` when a lockfile exists so CI and a fresh clone resolve identically.
 webui:

@@ -41,6 +41,7 @@ def shell(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(check_desktop, "CARGO", target / "src-tauri" / "Cargo.toml")
     monkeypatch.setattr(check_desktop, "MAIN_RS", target / "src-tauri" / "src" / "main.rs")
     monkeypatch.setattr(check_desktop, "UI", target / "ui")
+    monkeypatch.setattr(check_desktop, "CAPABILITIES", target / "src-tauri" / "capabilities")
     return target
 
 
@@ -254,3 +255,44 @@ def test_update_progress_without_a_listener_is_rejected(shell: Path) -> None:
     findings = check_desktop.check_updater()
 
     assert any(not f.ok and f.code == "updater.surface" for f in findings)
+
+
+def test_a_shell_or_fs_plugin_is_rejected(shell: Path) -> None:
+    """Capabilities are the only boundary; the plugin dependency is how it appears.
+
+    A webview that cannot reach the plugin cannot call it, and a dependency added
+    "for later" is exactly how that stops being true.
+    """
+    cargo = shell / "src-tauri" / "Cargo.toml"
+    cargo.write_text(
+        cargo.read_text(encoding="utf-8") + '\ntauri-plugin-fs = "2"\n',
+        encoding="utf-8",
+    )
+
+    finding = check_desktop.check_capabilities()
+
+    assert not finding.ok
+    assert finding.code == "capabilities.no_shell_fs"
+    assert "tauri-plugin-fs" in finding.evidence
+
+
+def test_a_capability_granting_filesystem_access_is_rejected(shell: Path) -> None:
+    """The permission is what the frontend can actually call, so it is checked too."""
+    capabilities = shell / "src-tauri" / "capabilities"
+    capabilities.mkdir()
+    (capabilities / "default.json").write_text(
+        json.dumps(
+            {
+                "identifier": "default",
+                "windows": ["main"],
+                "permissions": ["core:default", "fs:allow-read-text-file"],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    finding = check_desktop.check_capabilities()
+
+    assert not finding.ok
+    assert finding.code == "capabilities.no_shell_fs"
+    assert "fs:allow-read-text-file" in finding.evidence

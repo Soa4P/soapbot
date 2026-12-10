@@ -160,6 +160,13 @@ Python、自动化脚本、新的解释器入口）在合入前必须同时满�
   自伤——令牌进 `SharedPreferences`（iOS 明文 plist / Android 明文 XML）、
   `badCertificateCallback`（等于关闭证书校验）、webview 上的 `JavaScriptChannel`；
   在 `make check` 与 CI backend job 中运行
+- 桌面壳能力面：`scripts/check_desktop.py` 除 CSP/远程资源/sidecar 外，还断言没有
+  fs/shell/http 插件依赖、`capabilities/*.json` 里没有 `shell:`/`fs:`/`http:` 授权
+  （能力面只有默认 core 集合）；壳与后端的通信走面板 HTTP API（回环 + 令牌/Cookie +
+  CSRF），不是无认证的私有端口 IPC
+- CI 供应链：`scripts/check_workflows.py` 要求每个 `uses:` 是 40 位 commit SHA（或本地
+  路径、`@sha256` 摘要镜像），并要求 workflow 声明顶层 `permissions:`；tag 可被强推
+  覆盖，SHA 不会。也在 `make check` 与 CI 中运行
 - 本地模型供应链：Ollama 条目可用 `extra: model_digest` 钉住权重，首次调用前核对
   `/api/tags`，不一致/模型缺失/daemon 不可达都拒绝调用；**留空 = 显式未钉住**，
   不是默认安全（见 `docs/model-providers.md`）。这里防的是「同名 tag 被换权重」，

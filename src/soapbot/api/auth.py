@@ -29,7 +29,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from soapbot.config import settings
 from soapbot.security.audit import get_audit_log
@@ -569,6 +569,12 @@ _admin_credential = _admin_credential_dependency()
 
 # ----------------------------------------------------------------- endpoint
 class LoginRequest(BaseModel):
+    # The one request an unauthenticated caller can send. Rejecting unknown fields keeps
+    # a body of ``{"init_token": ..., "role": "owner"}`` a 422 rather than a silently
+    # narrowed login — the field had no effect, but "ignored" and "accepted" must not
+    # look the same from the client side.
+    model_config = ConfigDict(extra="forbid")
+
     init_token: str = Field(..., min_length=1, max_length=512)
     """The bootstrap token from ``SOAPBOT_INIT_TOKEN`` or the startup log."""
 

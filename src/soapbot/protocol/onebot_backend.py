@@ -172,6 +172,49 @@ def segments_to_onebot(segments: Iterable[dict[str, Any]]) -> list[dict[str, Any
     return out
 
 
+#: OneBot 11 actions this bridge must never send, whatever a future call path builds.
+#:
+#: None of these are reachable today: every action name below is a literal in this
+#: module. The set exists because "the name is a literal" is a property of the current
+#: code, not a boundary — the moment someone adds a generic passthrough (a debug
+#: endpoint, a plugin surface, "just relay whatever the model asked for"), these names
+#: become reachable, and the consequences are not recoverable by editing config:
+#:
+#: * credential actions hand over the account (`get_cookies` is a login token);
+#: * presence actions take the bot offline or make it look like a different client;
+#: * social actions act as the account owner in public, mostly irreversibly.
+#:
+#: Names are compared after stripping an optional vendor prefix (`napcat.get_cookies`),
+#: because runtimes namespace their extensions that way and a prefix is not a
+#: permission.
+BLOCKED_ACTIONS: frozenset[str] = frozenset(
+    {
+        # account credentials — one of these is enough to take the account over
+        "get_cookies",
+        "get_credentials",
+        "get_csrf_token",
+        "get_clientkey",
+        "get_rkey_server",
+        "request_decrypt_key",
+        # presence / lifecycle
+        "bot_exit",
+        "set_online_status",
+        "set_diy_online_status",
+        "set_input_status",
+        # public, mostly irreversible social actions performed as the owner
+        "send_like",
+        "set_qzone_ban",
+        "delete_qzone_msg",
+    }
+)
+
+
+def blocked_action(action: str) -> bool:
+    """True when ``action`` is on the never-send list, vendor prefix ignored."""
+    name = str(action or "").strip()
+    return name.rsplit(".", 1)[-1].lower() in BLOCKED_ACTIONS
+
+
 class OneBot11Backend(ProtocolBackend):
     """``ProtocolBackend`` that speaks OneBot 11 forward WS to an external runtime."""
 
@@ -355,6 +398,10 @@ class OneBot11Backend(ProtocolBackend):
         self._pending.clear()
 
     async def _call(self, action: str, params: dict[str, Any]) -> dict[str, Any]:
+        # The single outbound exit. A blocked name never reaches the socket: refusing
+        # after sending would already have asked the runtime to hand over the account.
+        if blocked_action(action):
+            raise RuntimeError(f"OneBot action {action} is blocked by policy")
         ws = self._ws
         if ws is None:
             raise RuntimeError("OneBot backend is not connected")

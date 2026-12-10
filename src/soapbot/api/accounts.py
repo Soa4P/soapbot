@@ -17,7 +17,7 @@ import logging
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from soapbot.accounts import (
     Account,
@@ -82,6 +82,13 @@ def _audit(*, action: str, outcome: str, detail: str, actor: Account | None = No
 
 
 class Credentials(BaseModel):
+    # ``extra='ignore'`` is pydantic's default and it is the wrong default at an
+    # unauthenticated boundary: a body carrying ``role`` or ``session_keys`` would be
+    # silently dropped rather than rejected, so a client bug looks like a server
+    # decision. These endpoints are the only ones reachable without a credential, which
+    # is why the strictness starts here.
+    model_config = ConfigDict(extra="forbid")
+
     username: str = Field(..., min_length=3, max_length=32)
     password: str = Field(..., min_length=8, max_length=128)
 
@@ -91,6 +98,8 @@ class RegisterRequest(Credentials):
 
 
 class InviteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     role: str = Field("member", pattern="^(member|owner)$")
     hours: int = Field(72, ge=1, le=24 * 30)
     max_uses: int = Field(1, ge=1, le=100)
@@ -98,11 +107,15 @@ class InviteRequest(BaseModel):
 
 
 class GrantRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     account_id: int = Field(..., ge=1)
     session_key: str = Field(..., min_length=1, max_length=128)
 
 
 class StatusRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     status: str = Field(..., pattern="^(active|disabled)$")
 
 

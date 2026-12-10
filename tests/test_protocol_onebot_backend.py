@@ -19,7 +19,9 @@ from websockets.asyncio.server import serve
 from soapbot.protocol import contract
 from soapbot.protocol.end_service import ProtocolEndService
 from soapbot.protocol.onebot_backend import (
+    BLOCKED_ACTIONS,
     OneBot11Backend,
+    blocked_action,
     segments_from_onebot,
     segments_to_onebot,
 )
@@ -248,3 +250,52 @@ async def test_a_contract_send_becomes_onebot_send_group_msg() -> None:
         await end.stop()
         fake.server.close()
         await fake.server.wait_closed()
+
+
+def test_the_six_credential_actions_are_on_the_block_list() -> None:
+    """Losing the account is the one outcome no config change can undo.
+
+    All six hand over something that is a login credential in disguise; `get_cookies`
+    alone is enough to resume the session elsewhere.
+    """
+    for name in (
+        "get_cookies",
+        "get_credentials",
+        "get_csrf_token",
+        "get_clientkey",
+        "get_rkey_server",
+        "request_decrypt_key",
+    ):
+        assert blocked_action(name), f"{name} must never be sent"
+
+    # A vendor namespace is not a permission: runtimes expose extensions that way.
+    assert blocked_action("napcat.get_cookies")
+    assert blocked_action("GET_COOKIES")
+    # And the names this bridge legitimately uses are not blocked by accident.
+    assert not blocked_action("get_login_info")
+    assert not blocked_action("send_group_msg")
+
+
+async def test_a_blocked_action_never_reaches_the_socket() -> None:
+    """The check must run before the frame is sent, not after.
+
+    Refusing after sending would already have asked the runtime for the credential;
+    "no request left the process" is the property that makes the block meaningful.
+    """
+
+    class _WS:
+        def __init__(self) -> None:
+            self.sent: list[str] = []
+
+        async def send(self, payload: str) -> None:
+            self.sent.append(payload)
+
+    backend = OneBot11Backend("ws://127.0.0.1:3001", token=ONEBOT_TOKEN)
+    ws = _WS()
+    backend._ws = ws  # type: ignore[assignment]  # test double: only send() is used
+
+    with pytest.raises(RuntimeError, match="blocked"):
+        await backend._call("get_cookies", {})
+
+    assert ws.sent == []
+    assert BLOCKED_ACTIONS, "the list itself must not be empty"

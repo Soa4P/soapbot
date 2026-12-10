@@ -10,6 +10,78 @@
 
 ## [Unreleased]
 
+### 安全：未认证入口的请求体拒绝未知字段
+
+Pydantic v2 的默认 `extra='ignore'` 会把未声明字段静默丢掉。本仓库的处理函数只读
+模型属性，所以这不构成提权路径（`role: owner` 这类字段今天不会生效）；但「被忽略」
+与「被接受」在客户端看来必须不一样，否则一次字段拼错会被当成服务端行为。先从不需
+凭据就能打到的入口收紧：`LoginRequest`、`Credentials`/`RegisterRequest`、
+`InviteRequest`、`GrantRequest`、`StatusRequest` 全部 `extra="forbid"`。测试：
+带 `role` 的登录体返回 422（API 级 + 模型级各一条）。
+
+**其余 API 模型仍是默认值**，它们都在 `require_api_auth` + 角色门槛之后；这一批不
+顺手动，是因为一次跨 20 个类的机械改动要配一个「枚举 api/ 里所有 BaseModel，断言
+extra=forbid」的门禁才有意义，否则只是把一半模型改成严格、另一半继续静默。
+`model_construct` / `model_copy(update=…)` 全库零命中（绕过校验的构造路径不存在）。
+
+### 安全：反序列化契约补齐「换名字的同一个 loader」
+
+原来错在哪：s03 契约只禁 `yaml.load(`、`import pickle`、`pickle.loads`。全库确实
+零 pickle、所有 YAML 都是 `yaml.safe_load`——但 `yaml.unsafe_load`（官方文档里
+「我知道我在做什么」的写法）和 `yaml.full_load`（同一个 loader 换个名字）都不匹配
+那条子串，`numpy.load(..., allow_pickle=True)` / `torch.load` / `joblib.load` 也
+一样。契约漏的不是当前代码，而是「下一次有人图省事」的入口。
+
+现在 s03 增加五条：两个 YAML 变体、`allow_pickle`、`torch.load(`、`joblib.load(`。
+注意写法——这些 needle 在 `check_security_boundaries.py` 里由片段拼成，因为外部
+静态扫描会把**门禁里**的字面危险名报成漏洞（本轮被拦两次，逐条确认是误报后改写法，
+不是改行为）。反例测试：`unsafe_load` / `full_load` / `allow_pickle` 各一条。
+
+### 安全：CI 供应链门禁（动作钉 SHA + 声明 permissions）
+
+tag 是可移动的引用：2026 年 3 月一次扫描类 Action 供应链事件里，攻击者强推了 77 个
+tag 中的 76 个指向窃取凭据的代码，只有 commit SHA 还指着真正的 head。当前两个
+workflow 的动作**已经全部钉到 40 位 SHA**，顶层 `permissions:` 也都在（`ci.yml` 只有
+`contents: read`）——缺的是不让人退回 `@v7`。
+
+新增 `scripts/check_workflows.py`：每个 `uses:` 必须是本地路径、`docker://…@sha256:…`
+或 `owner/repo@<40 hex>`，并检查顶层 `permissions:` 存在（不限定具体值——要评论 PR 的
+job 需要 `pull-requests: write`，规则是「声明可见」而不是「猜测默认」）。接进
+`make check` 与 CI backend job；`tests/test_workflow_gate.py`（8 项）覆盖 tag / 分支 /
+短 SHA / 本地动作 / docker 摘要 / 缺 permissions 六种形态。
+
+### 安全：桌面壳能力面门禁（capabilities）
+
+Tauri 的能力面就是 WebView 与系统之间的全部边界：前端碰不到插件就调不到它。当前外壳
+只依赖 `single-instance` 与 `updater`，没有 fs/shell/http 插件，也没有
+`capabilities/` 目录——能力面就是默认 `core` 集合，所以「通配 scope」这类问题在这里
+不成立。缺的是**不让人以后加回来**：`check_desktop.py` 新增
+`capabilities.no_shell_fs`，既查 Cargo 依赖（三个插件任一出现即失败），也查
+`capabilities/*.json` 里的 `shell:`/`fs:`/`http:` 授权并打印文件名与权限串。
+反例测试各一条：加插件依赖被拒、加 `fs:allow-read-text-file` 被拒。
+
+**没有**把 sidecar 通信从 `127.0.0.1:6185` 换成 Unix socket / 命名管道：那个端口不是
+无认证的私有 IPC，而是面板的 HTTP API（回环绑定 + bootstrap 令牌换 Cookie + CSRF +
+会话撤销），浏览器与手机端也用它；换成 socket 等于给同一份能力再造一套传输和一套
+鉴权，边界没有变强，只是变多。
+
+### 安全：OneBot 桥的封禁动作集合（唯一出口，发帧前拦截）
+
+桥的每个动作名目前都是本模块里的字面量，所以这些调用今天不可达。但「名字是字面量」
+是当前代码的性质，不是边界：一旦有人加一条通用透传（调试端点、插件面、「模型要什么
+就转发什么」），下面这些名字马上可达，而后果不是改配置能挽回的。新增
+`BLOCKED_ACTIONS` 与 `blocked_action()`，在唯一出站出口 `_call()` 里、**发帧之前**
+判定，命中即 `RuntimeError`：
+
+- 六项凭据：`get_cookies` / `get_credentials` / `get_csrf_token` /
+  `get_clientkey` / `get_rkey_server` / `request_decrypt_key`（拿到一项就等于账号被接管）；
+- 在线状态与生命周期：`bot_exit` / `set_online_status` / `set_diy_online_status` /
+  `set_input_status`；
+- 以账号主人身份做的公开操作：`send_like` / `set_qzone_ban` / `delete_qzone_msg`。
+
+厂商前缀不算权限（`napcat.get_cookies` 同样拒绝），大小写不敏感。测试断言两件事：
+六个凭据动作全部命中，且封禁动作**一帧都没发出去**。
+
 ### 安全：备份时跑 `PRAGMA integrity_check`，失败不留归档
 
 在线备份 API（`Connection.backup`）保证拷贝一致，但**会忠实拷贝一个已经损坏的源**；

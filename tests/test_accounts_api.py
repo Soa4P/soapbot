@@ -400,3 +400,31 @@ async def test_a_qq_binding_is_recorded(env) -> None:
     events = _events("qq_bind")
     assert events and events[-1]["outcome"] == "allow"
     assert "qq=100012345" in events[-1]["detail"]
+
+
+async def test_an_unknown_field_is_rejected_not_ignored(env) -> None:
+    """`extra='ignore'` is pydantic's default, not a decision.
+
+    A body carrying ``role`` has no effect today — the handler reads only the model's
+    fields — but "silently dropped" and "accepted" must not look the same to a client,
+    and a future handler that reads ``payload.__dict__`` would inherit the surprise.
+    """
+    response = await env.client.post(
+        "/api/accounts/login",
+        json={
+            "username": "alice",
+            "password": "correct horse battery",
+            "role": "owner",
+        },
+    )
+
+    assert response.status_code == 422
+
+
+def test_the_bootstrap_login_model_rejects_unknown_fields() -> None:
+    from pydantic import ValidationError
+
+    from soapbot.api.auth import LoginRequest
+
+    with pytest.raises(ValidationError):
+        LoginRequest.model_validate({"init_token": "one-time", "role": "owner"})
