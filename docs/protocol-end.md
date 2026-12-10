@@ -127,6 +127,7 @@ SOAPBOT_ONEBOT_BRIDGE_TOKEN="<运行时启动时用的 token>" \
 | `SOAPBOT_ONEBOT_URL` | 否 | 默认 `ws://127.0.0.1:3001`；非回环必须 `wss://` 且显式 `SOAPBOT_ONEBOT_ALLOW_REMOTE=1` |
 | `SOAPBOT_ONEBOT_BRIDGE_TOKEN` | **是** | 运行时配置的 access token；没有"回环所以免鉴权"模式 |
 | `SOAPBOT_ONEBOT_ALLOW_REMOTE` | 否 | `1` 才允许非回环运行时（仍要求 `wss://`） |
+| `SOAPBOT_ONEBOT_REVERSE_PORT` | 否 | 设成端口就走 **reverse WS**：我们监听 `127.0.0.1:<port>`，运行时连进来（很多 OneBot 实现只做这个方向）。**永远只绑回环**；token 可用 header 或 `?access_token=`，恒时比较；单连接，第二个连接 1013。设了它就不再用 `SOAPBOT_ONEBOT_URL` 出站拨号，启动时会等运行时接入（超过动作超时则启动失败） |
 
 行为：
 

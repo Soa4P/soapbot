@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hmac
 import json
 import logging
 import os
@@ -37,6 +38,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from websockets.asyncio.client import connect as ws_connect
+from websockets.asyncio.server import serve as ws_serve
 
 from soapbot.core.jsonguard import depth_of
 from soapbot.protocol import contract
@@ -47,6 +49,10 @@ logger = logging.getLogger(__name__)
 TOKEN_ENV = "SOAPBOT_ONEBOT_BRIDGE_TOKEN"
 URL_ENV = "SOAPBOT_ONEBOT_URL"
 ALLOW_REMOTE_ENV = "SOAPBOT_ONEBOT_ALLOW_REMOTE"
+#: Port for reverse WS: the runtime connects *to us* instead of us dialing it. Many
+#: OneBot implementations only implement this direction, and refusing to support it
+#: made "use OneBot" mean "find a runtime that dials out". 0/empty = forward mode.
+REVERSE_PORT_ENV = "SOAPBOT_ONEBOT_REVERSE_PORT"
 DEFAULT_URL = "ws://127.0.0.1:3001"
 ACTION_TIMEOUT = 20.0
 RECONNECT_INITIAL = 1.0
@@ -249,6 +255,18 @@ class OneBot11Backend(ProtocolBackend):
             allow_remote = os.environ.get(ALLOW_REMOTE_ENV, "").strip() in ("1", "true", "yes")
         self.allow_remote = allow_remote
         self.action_timeout = action_timeout
+        raw_port = os.environ.get(REVERSE_PORT_ENV, "").strip()
+        try:
+            self.reverse_port = int(raw_port) if raw_port else 0
+        except ValueError as exc:
+            raise ValueError(f"{REVERSE_PORT_ENV} must be a port number") from exc
+        self._server: Any = None
+        self._connected = asyncio.Event()
+        #: Set once the reverse listener is accepting. Callers that want to connect a
+        #: runtime themselves (tests, a supervisor probing readiness) must wait for
+        #: this: ``serve()`` returns before the socket is necessarily accepting, and
+        #: connecting first fails with ECONNREFUSED on a fast runner.
+        self._listening = asyncio.Event()
         self._end: ProtocolEndService | None = None
         self._ws: Any = None
         self._run_task: asyncio.Task[Any] | None = None
@@ -264,13 +282,31 @@ class OneBot11Backend(ProtocolBackend):
     # ------------------------------------------------------------------ lifecycle
     async def start(self, end: ProtocolEndService) -> None:
         self._end = end
-        await asyncio.wait_for(self._connect(), timeout=self.action_timeout)
-        # Fail fast at boot: a wrong URL/token should surface in the unit status, not
-        # as a running end that can never answer hello.
-        await asyncio.wait_for(self._connect(), timeout=self.action_timeout)
+        if self.reverse_port:
+            await self._start_reverse()
+            # No outbound dial to fail on: wait for the runtime to connect, so a
+            # misconfigured unit still fails at boot instead of answering hello with
+            # an empty identity.
+            try:
+                await asyncio.wait_for(
+                    self._connected.wait(), timeout=self.action_timeout
+                )
+            except TimeoutError as exc:
+                raise RuntimeError(
+                    f"no OneBot runtime connected to {REVERSE_PORT_ENV}={self.reverse_port} "
+                    f"within {self.action_timeout:.0f}s"
+                ) from exc
+        else:
+            # Fail fast at boot: a wrong URL/token should surface in the unit status,
+            # not as a running end that can never answer hello.
+            await asyncio.wait_for(self._connect(), timeout=self.action_timeout)
         self._login = await self._call("get_login_info", {})
         await self._adopt_identity()
-        self._run_task = asyncio.create_task(self._reconnect_loop())
+        if not self.reverse_port:
+            # Forward mode dials, so it needs a loop that re-dials. In reverse mode the
+            # runtime owns reconnection; starting this task here would have us dial
+            # SOAPBOT_ONEBOT_URL forever alongside the listener we just opened.
+            self._run_task = asyncio.create_task(self._reconnect_loop())
 
     async def stop(self) -> None:
         self._stopping = True
@@ -280,6 +316,11 @@ class OneBot11Backend(ProtocolBackend):
             with contextlib.suppress(asyncio.CancelledError):
                 await task
         await self._close_ws()
+        server, self._server = self._server, None
+        if server is not None:
+            server.close()
+            with contextlib.suppress(Exception):
+                await server.wait_closed()
         self._fail_pending("backend stopped")
 
     def _validate_target(self) -> None:
@@ -311,6 +352,69 @@ class OneBot11Backend(ProtocolBackend):
             self._end.nickname = nickname[: contract.MAX_NAME_CHARS]
 
     # ------------------------------------------------------------------ transport
+    async def _start_reverse(self) -> None:
+        """Listen for the runtime instead of dialing it (reverse WS).
+
+        Always loopback, whatever the configuration says: an externally reachable
+        listener would let anyone who guesses the token feed events into the bot, and
+        the token is the only thing standing between a stranger and the pipeline.
+
+        One connection at a time, and a second one is refused rather than replacing the
+        first: both would answer the same echoes, and the pending map is keyed by id.
+        """
+        if not 0 < self.reverse_port < 65536:
+            raise ValueError(f"{REVERSE_PORT_ENV} must be a TCP port (1-65535)")
+
+        async def handler(ws: Any) -> None:
+            if not self._reverse_authorized(ws):
+                await ws.close(code=1008, reason="unauthorized")
+                return
+            if self._ws is not None:
+                await ws.close(code=1013, reason="runtime already connected")
+                return
+            self._ws = ws
+            self._connected.set()
+            # Stay inside the handler for the life of the socket: returning would close
+            # the connection the reader is using.
+            await self._read_loop(ws)
+
+        self._server = await ws_serve(
+            handler,
+            "127.0.0.1",
+            self.reverse_port,
+            max_size=contract.MAX_FRAME_BYTES,
+            ping_interval=30,
+            ping_timeout=30,
+        )
+        self._listening.set()
+        logger.info("onebot reverse listener on 127.0.0.1:%d", self.reverse_port)
+
+    def _reverse_authorized(self, ws: Any) -> bool:
+        """Constant-time token check over the header or the query string.
+
+        The query string is accepted here because that is how OneBot clients send it in
+        reverse mode; the header is preferred and checked first.
+        """
+        expected = f"Bearer {self.token}"
+        request = getattr(ws, "request", None)
+        header = ""
+        path = ""
+        if request is not None:
+            header = request.headers.get("Authorization", "")
+            path = request.path or ""
+        if header:
+            return hmac.compare_digest(header.encode(), expected.encode())
+        supplied = ""
+        if "?" in path:
+            for part in path.split("?", 1)[1].split("&"):
+                key, _, value = part.partition("=")
+                if key == "access_token":
+                    supplied = value
+                    break
+        if not supplied:
+            return False
+        return hmac.compare_digest(supplied.encode(), self.token.encode())
+
     async def _connect(self) -> None:
         await self._close_ws()
         ws = await ws_connect(

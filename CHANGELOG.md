@@ -10,6 +10,24 @@
 
 ## [Unreleased]
 
+### OneBot 桥：支持 reverse WS，并修掉 start() 重复连接
+
+两个改动都在同一个后端里：
+
+1. **`SOAPBOT_ONEBOT_REVERSE_PORT`**：设成端口就由我们监听 `127.0.0.1:<port>`、运行时
+   连进来。很多 OneBot 实现只做 reverse 方向，此前「用 OneBot」等于「找一个会出站拨号
+   的实现」。约束写死：**永远只绑回环**；token 支持 header 与 `?access_token=`（reverse
+   模式下客户端的通行写法），两者都走 `hmac.compare_digest`；**单连接**，第二个连接
+   1013（两个连接会争同一张 echo 表）；启动时等运行时接入，超过动作超时即启动失败，
+   而不是带着空身份起来。设了它就不再使用 `SOAPBOT_ONEBOT_URL` 出站拨号，也**不创建
+   出站重连循环**——那是反向模式下多出来的一条没人配置的连接。
+2. **修 `start()` 里重复的 `_connect()`**：两次调用等于连上后立刻关掉重连一遍，注释还
+   读起来像只有一次。这条在 master 上存在，属于浪费一次握手并留一个竞态窗口的缺陷。
+
+测试 +4（其中一条是 CI 在 Ubuntu 上抓到的竞态：监听未绑定就连接 → 统一等 `_listening`
+事件），覆盖错/缺 token 1008、query token 动作往返、第二连接 1013、reverse 不启动出站
+重连。
+
 ### 安全：会话级模型 token 上限（SECURITY.md 里那条「本轮没有做」）
 
 钱包攻击不需要任何漏洞：一场长对话本身就是开销，而此前 `max_tokens` 只约束一次回复、
