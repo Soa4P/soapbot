@@ -136,6 +136,22 @@ def test_an_origin_matching_the_host_header_is_not_trusted(
     assert response.status_code == 403
 
 
+def test_a_malformed_origin_is_refused_not_a_server_error(
+    strict_client: TestClient,
+) -> None:
+    """``urlsplit("http://[::1")`` raises; a 500 there is still a refusal, but the
+    wrong one: the caller can trigger it at will and it lands in the error log as a
+    server fault rather than a blocked request."""
+    _login(strict_client)
+
+    response = strict_client.post(
+        "/api/auth/logout",
+        headers={CSRF_HEADER: _csrf(strict_client), "Origin": "http://[::1"},
+    )
+
+    assert response.status_code == 403
+
+
 def test_a_configured_public_origin_is_accepted(
     strict_client: TestClient, monkeypatch
 ) -> None:

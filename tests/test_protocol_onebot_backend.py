@@ -448,3 +448,34 @@ async def test_reverse_mode_does_not_start_the_outbound_reconnect_loop() -> None
     finally:
         await ws.close()
         await backend.stop()
+
+
+async def test_a_disconnected_runtime_is_no_longer_reported_as_connected() -> None:
+    """``_connected`` is the reverse-mode "a runtime is attached" flag.
+
+    It was set on connect and never cleared, so after a runtime dropped the flag still
+    claimed a connection and the next waiter would proceed to ``_call`` against a dead
+    socket. Observed here as: connect, close from the runtime side, and the flag must
+    fall on its own.
+    """
+    backend = OneBot11Backend("ws://127.0.0.1:1", token=ONEBOT_TOKEN)
+    backend.reverse_port = _free_port()
+    await backend._start_reverse()
+    await _wait_listening(backend)
+    ws = await connect(
+        f"ws://127.0.0.1:{backend.reverse_port}/?access_token={ONEBOT_TOKEN}"
+    )
+    try:
+        await _wait_for_ws(backend)
+        assert backend._connected.is_set()
+        await ws.close()
+        for _ in range(200):
+            if not backend._connected.is_set() and backend._ws is None:
+                break
+            await asyncio.sleep(0.01)
+        assert backend._ws is None
+        assert not backend._connected.is_set(), (
+            "a closed runtime must clear the connected flag, not leave a phantom"
+        )
+    finally:
+        await backend.stop()

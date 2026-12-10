@@ -10,6 +10,50 @@
 
 ## [Unreleased]
 
+### 修复：畸形 Origin 变成 500、插件源码审计阻塞事件循环
+
+两条都是自查发现的缺陷，不是新功能。
+
+1. **`_origin_allowed` 对畸形 `Origin` 抛 `ValueError`**：`urlsplit("http://[::1")`
+   会抛，于是「拒绝」变成 500——虽然仍是 fail-closed，但调用方可以随手触发、日志里
+   记成服务端故障而不是被拒绝的请求。改为捕获后返回 False（拒绝）。
+2. **插件源码审计在事件循环上同步读文件 + AST 解析**：加载可达panel，大插件会把聊天
+   和界面卡住。`_enforce_source_audit` 改成 async，审计体走 `asyncio.to_thread`
+   （与 integrity 的 `digest_tree` 同一处理）。
+3. **`ProtocolEndService.start()` 绑端口失败时不回收已启动的 backend**：`backend.start()`
+   在前、`serve()` 在后，后者抛异常（端口被占、权限不足）就留下一个仍在运行的 backend；
+   而调用方只会对「启动成功」的服务调 `stop()`，等于把它变成不可达的孤儿。改为失败时
+   尽力 `await self.backend.stop()` 再抛出。
+4. **reverse 模式下运行时断开后 `_connected` 仍为真**：这个事件的意思是「有个运行时接上了」,
+   reverse 启动正是等它；读循环结束时只清了 `_ws`，于是下一个等待者会对着 `None` 的
+   连接发动作，报错还报在错的地方。读循环的 finally 里按 `self._ws is ws` 一并清掉。
+
+测试 +3：畸形 Origin 得到 403 而不是 500；绑端口失败后 backend 已被停止；运行时断开后
+`_connected` 自行落下（三条都红绿验证：撤掉修复对应用例失败）。
+
+
+### 功能：轨迹元数据落库 + 保留策略（SECURITY.md 里那条「本轮没有做」）
+
+原来的轨迹只有进程内环：回答「刚才哪个阶段慢」够用，回答「三周前谁被拒了」不行——
+重启即丢，也没有保留策略。现在多一张 `trace_log` 表（schema v6 → v7）：
+
+- 每条处理完的消息写一行**摘要**：`trace_id`、事件时间、会话键、总耗时、是否 halted、
+  halt 原因、最慢阶段与耗时、阶段数、`boot_id`。**不写正文、回复分片、`extras`、
+  逐阶段列表**——正文已经在 messages 表里，把它复制进诊断表只是让暴露面翻倍。
+- 批量异步写：`on_processed` 只入队（有界 deque，满则丢最旧并计数），后台每 2 秒或
+  50 行刷一次盘。消息路径不等磁盘；代价是硬崩溃会丢最后几秒的行，`summary()` 的
+  `recoverable` 仍是 false。
+- 保留：默认 180 天（`SOAPBOT_TRACE_RETENTION_DAYS`），启动时与每 6 小时按
+  `created_at` 删除。删除键是写入时间而不是事件时间，单个时钟漂移的事件不会永久留存。
+- 读取：`GET /api/pipeline/traces/history`（admin + 凭据，可按时间/会话/halted 过滤，
+  上限 500）。`SOAPBOT_TRACE_PERSISTENCE=0` 退回纯内存模式，该端点回 503 而不是空历史。
+- 迁移步骤的 DDL 与 ORM 列由测试比对（从 v6 库升级时 `create_all` 也会建表，两边
+  一旦漂移就是诊断路径上的运行时错误）。
+
+测试 +14（13 项新文件 + 1 项迁移一致性），`SECURITY.md` 的「轨迹没有持久化」改写为
+「已实现 + 边界」，`test_security_claims.py` 同步改为要求摘要边界句，反向用例改为把
+「摘要」篡改成「完整轨迹」必须被抓到。
+
 ### 安全：常驻插件 worker 的 PEP 578 审计钩子（观察态）
 
 静态 AST 审计拒绝的是**写法**；运行时钩子记录的是**实际发生的事**——包括 AST 看不到的
