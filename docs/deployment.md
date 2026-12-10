@@ -52,6 +52,12 @@ python scripts/bootstrap.py --dir D:\soapbot --port 6185
 「怎么把这枚令牌读出来、重启后找不到文件怎么办」见
 [部署 · 第一次登录](deploy-quickstart.md)。幂等：再跑一次等于升级。
 
+venv 建好之后、服务启动之前，安装器会对**服务实际使用的那个解释器**跑一次 `.pth` 审计
+（规则与 CI 的 `scripts/check_site_packages.py` 是同一份）：site-packages 里一个会在每次
+解释器启动时执行代码的 `.pth`，会在 soapbot 自己的代码之前运行。命中即中止安装并提示先按
+`SECURITY.md`「怀疑被入侵时的顺序」轮换凭据——删文件不够，它已经运行过。`--check` 也跑这项，
+有命中时退出码为 1。
+
 两端唯一真正不同的地方在最后一步：
 
 | 平台 | 谁来托管进程 | `--autostart` 做什么 |

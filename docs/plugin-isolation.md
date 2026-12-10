@@ -281,6 +281,7 @@ Windows 的 `SoapbotBot` 默认由安装脚本注册为 `SYSTEM`。插件加载�
 | 插件可 `ctypes` / 反射篡改 | 中 | 同进程无解 | 子进程 + seccomp；**源码审计已禁 `ctypes` 与魔术属性**，拼出来的名字仍靠进程边界 |
 | Windows 无内存配额 | 中 | 内存炸弹可耗尽机器 | 作业对象内存上限 / 容器 |
 | 插件加载即执行 | 中 | import 期任意代码 | 仅加载可信来源 + 审批；**加载前源码审计**（`plugins/audit.py`）在 import 之前拒绝 escape primitive |
+| 拼接出来的名字绕过静态扫描 | 中 | `__import__("sub"+"process")`、`eval` 一段字符串：AST 看不到运行时才出现的目标 | **常驻 worker 的 PEP 578 审计钩子（观察态）**：记录实际发生的 `os.system`/`subprocess.Popen`/`socket.connect`/`ctypes.*`/受限模块导入，每个事件首次出现时发一条 `plugin audit:` 警告日志。阶段一只记录、不阻断；`exec` 只计数不记录（stdlib 自己也会 eval 生成的代码） |
 | 审计可被同进程插件关闭 | 中 | `monkeypatch` | 隔离模式 + 审计外送 |
 | 插件 API 无 JWT | 高（部署） | ✅ 已修复 | 非本机来源必须有 `Bearer` 令牌；loopback 免令牌只是便利 |
 | 正则脱敏可绕过 | 低 | base64/语义改写 | 纵深防御，不承担唯一职责 |

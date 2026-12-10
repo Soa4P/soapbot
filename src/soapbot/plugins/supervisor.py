@@ -332,6 +332,80 @@ def _send(msg):
     _stdout.flush()
 
 
+# -- audit-hook (observe-only) --
+# PEP 578 visible half of the plugin sandbox. The static AST audit refuses the obvious
+# spellings *before load*; this records what actually ran, which is the part static
+# analysis cannot see: a dynamic ``__import__("sub" + "process")``, an ``eval`` of a
+# string, a connect to a host it never mentioned. Installed after this script's own
+# imports so the worker's bootstrap does not count itself.
+#
+# Observe-only on purpose: raising from an audit hook cancels the audited operation, and
+# a classifier that is not yet right would break working plugins for a signal nobody has
+# tuned. Phase two (blocking) is a separate change with its own false-positive budget.
+#
+# ``os``, ``socket`` and ``signal`` are deliberately NOT in the import set: httpx and
+# anything using it import them, so reporting them would flag every plugin that makes an
+# HTTP call. The set below is what third-party libraries rarely pull in unasked.
+_AUDIT_EVENTS = frozenset({
+    "os.system", "os.exec", "os.fork", "os.posix_spawn", "os.spawn",
+    "subprocess.Popen",
+    "socket.connect", "socket.getaddrinfo",
+    "ctypes.dlopen", "ctypes.dlsym", "ctypes.call_function", "ctypes.cdata",
+    "pickle.find_class",
+})
+_AUDIT_IMPORTS = frozenset({
+    "subprocess", "ctypes", "pickle", "marshal", "pty", "mmap",
+    "multiprocessing", "tempfile",
+})
+_audit_counts = {}
+_audit_reported = set()
+
+
+def _audit_hook(event, args):
+    try:
+        if event == "import":
+            root = (args[0] if args else "").split(".")[0]
+            if root not in _AUDIT_IMPORTS:
+                return
+            label = "import:" + root
+        elif event == "exec":
+            # CPython raises ``exec`` for *every* code object, including the import
+            # system executing a module. The cheap discriminator is the filename:
+            # generated code is compiled from a synthetic source (``<string>``,
+            # ``<console>``), module code has a real path, and frozen stdlib modules
+            # are ``<frozen ...>`` — neither of which is a signal.
+            code = args[0] if args else None
+            filename = getattr(code, "co_filename", "")
+            if not filename.startswith("<") or filename.startswith("<frozen "):
+                return
+            label = "exec"
+        elif event in _AUDIT_EVENTS:
+            label = event
+        else:
+            return
+        _audit_counts[label] = _audit_counts.get(label, 0) + 1
+        if label == "exec":
+            # Counted but never logged: the stdlib itself evals generated code
+            # (``namedtuple``, ``enum``, ``dataclasses`` all do), so any import of
+            # ``socket``/``selectors`` produces one. A per-event log line here would
+            # fire for every plugin that makes an HTTP call and teach operators to
+            # ignore the channel. The static audit still refuses the literal spellings.
+            return
+        if label in _audit_reported:
+            return
+        _audit_reported.add(label)
+        _send({"type": "log", "level": "warning",
+               "message": "plugin audit: " + label})
+    except Exception:
+        # An audit hook that raises kills the operation it was watching. This one must
+        # never be the reason a plugin call fails.
+        pass
+
+
+sys.addaudithook(_audit_hook)
+# -- audit-hook end --
+
+
 _next_cid = [0]
 
 
