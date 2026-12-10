@@ -22,6 +22,39 @@ def test_the_repository_workflows_pass() -> None:
     assert check() == []
 
 
+def test_pull_request_target_is_rejected() -> None:
+    """The trigger runs with the base repo's secrets; installing PR code there leaks them."""
+    text = "name: t\non:\n  pull_request_target:\n    types: [opened]\n" + _workflow(PINNED)[
+        len("name: test\non: push\n") :
+    ]
+
+    codes = [f.code for f in scan_workflow(text, "t.yml")]
+
+    assert "workflow.pull_request_target" in codes
+
+
+def test_checking_out_the_pr_head_is_rejected() -> None:
+    """A `pull_request` job that checks out `head.sha` is running the PR's code."""
+    text = _workflow(PINNED) + "      - uses: actions/checkout@x\n        with:\n" + (
+        "          ref: ${{ github.event.pull_request.head.sha }}\n"
+    )
+
+    codes = [f.code for f in scan_workflow(text, "t.yml")]
+
+    assert "workflow.pr_head_ref" in codes
+
+
+def test_comparing_the_fork_name_is_not_a_head_checkout() -> None:
+    """`head.repo.full_name` is how a workflow refuses fork PRs — it must not be flagged."""
+    text = _workflow(PINNED) + (
+        "      - name: skip forks\n"
+        "        if: github.event.pull_request.head.repo.full_name != github.repository\n"
+        '        run: echo "fork"\n'
+    )
+
+    assert scan_workflow(text, "t.yml") == []
+
+
 def test_a_tag_pin_is_rejected() -> None:
     findings = scan_workflow(_workflow("actions/checkout@v7"), "ci.yml")
 

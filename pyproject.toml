@@ -19,6 +19,12 @@ license = { text = "MIT" }
 # make 'pip install and run' heavier for everyone to serve one feature.
 dependencies = [
     "fastapi==0.162.5",
+    # FastAPI only requires ``starlette>=0.46.0``, so an existing venv — including the
+    # one frozen into the desktop sidecar — could sit on a release before the Windows
+    # ``StaticFiles`` UNC fix (CVE-2026-48818, fixed in 1.1.0). The panel serves its
+    # assets through ``StaticFiles`` and Windows is a supported deployment target, so
+    # the transitive is pinned here rather than left to resolution.
+    "starlette==1.10.0",
     "uvicorn[standard]==0.54.0",
     "pydantic==2.14.3",
     "pydantic-settings==2.16.2",

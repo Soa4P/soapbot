@@ -48,7 +48,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from soapbot.api.auth import require_api_auth
 from soapbot.api.config_write import _audit, _caller_label, _require_permission
@@ -83,6 +83,7 @@ WS_CLOSE_TIMEOUT = 2.0
 
 
 class ProviderProbeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     """The draft row, not the saved one: an operator must be able to test before saving."""
 
     id: str = ""
@@ -91,6 +92,7 @@ class ProviderProbeRequest(BaseModel):
 
 
 class ProviderModelsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     """Listing models *does* send the key — the one probe here that does.
 
     `/models` answers without a credential on some providers and with 401 on others, so
@@ -105,6 +107,7 @@ class ProviderModelsRequest(BaseModel):
 
 
 class AdapterProbeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     kind: str = "onebot11"
     mode: str = "forward"
     ws_url: str = ""

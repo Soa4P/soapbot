@@ -17,7 +17,7 @@ import logging
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from soapbot.api.auth import require_api_auth, require_role
 from soapbot.api.errors import safe_detail
@@ -46,6 +46,7 @@ class AdapterEntry(BaseModel):
 
 
 class AdaptersDiffRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     adapters: list[AdapterEntry] = Field(default_factory=list)
     base_hash: str = ""
 

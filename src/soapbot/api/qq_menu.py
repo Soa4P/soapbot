@@ -13,7 +13,7 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from soapbot.adapters.qq_menu import MenuError, MenuStore, menu_path
 from soapbot.api.auth import require_role
@@ -33,6 +33,7 @@ def _store() -> MenuStore:
 
 
 class MenuDocument(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     items: list[dict[str, Any]] = Field(default_factory=list)
     """Untyped on purpose: the validator owns the shape and reports *every* problem at
     once. Modelling it here would split the rules across two places and answer with

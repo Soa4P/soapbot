@@ -55,6 +55,12 @@ jobs:
         python: ["3.12"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          # Keep the job token out of .git/config. Without this every later step —
+          # including the ones that execute PR code (`npm ci`, `pip install -e`) —
+          # can read it from the checkout's extraheader, and a read-only token is
+          # still a credential worth not handing to attacker-controlled code.
+          persist-credentials: false
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
         with:
@@ -220,6 +226,12 @@ jobs:
     continue-on-error: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          # Keep the job token out of .git/config. Without this every later step —
+          # including the ones that execute PR code (`npm ci`, `pip install -e`) —
+          # can read it from the checkout's extraheader, and a read-only token is
+          # still a credential worth not handing to attacker-controlled code.
+          persist-credentials: false
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
         with:
@@ -243,6 +255,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          # Keep the job token out of .git/config. Without this every later step —
+          # including the ones that execute PR code (`npm ci`, `pip install -e`) —
+          # can read it from the checkout's extraheader, and a read-only token is
+          # still a credential worth not handing to attacker-controlled code.
+          persist-credentials: false
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7
         with:
@@ -289,6 +307,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          # Keep the job token out of .git/config. Without this every later step —
+          # including the ones that execute PR code (`npm ci`, `pip install -e`) —
+          # can read it from the checkout's extraheader, and a read-only token is
+          # still a credential worth not handing to attacker-controlled code.
+          persist-credentials: false
 
       - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961  # v5
         with:
@@ -339,6 +363,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          # Keep the job token out of .git/config. Without this every later step —
+          # including the ones that execute PR code (`npm ci`, `pip install -e`) —
+          # can read it from the checkout's extraheader, and a read-only token is
+          # still a credential worth not handing to attacker-controlled code.
+          persist-credentials: false
 
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca  # stable
 
@@ -398,6 +428,12 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          # Keep the job token out of .git/config. Without this every later step —
+          # including the ones that execute PR code (`npm ci`, `pip install -e`) —
+          # can read it from the checkout's extraheader, and a read-only token is
+          # still a credential worth not handing to attacker-controlled code.
+          persist-credentials: false
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
         with:
@@ -443,13 +479,15 @@ jobs:
         working-directory: desktop
         shell: bash
         env:
-          # Deliberately empty in this repository's CI: the updater private key lives
-          # only on the maintainer's machine (`docs/desktop-signing.md` §6). A key here
-          # would make every workflow compromise able to forge update packages, and the
-          # project rule forbids uploading credentials. The variable is still honoured so
-          # that a future release account can sign in CI without a second code path.
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # The key is empty in this repository's CI (it lives on the maintainer's
+          # machine, `docs/desktop-signing.md` §6) — but the wiring must still be safe
+          # for the day someone sets it. This step runs `npm ci`, and the step above
+          # runs `pip install -e`: both execute code from the checked-out commit, so on
+          # a pull_request the secret must be withheld even for same-repository PRs
+          # (forks already get nothing from GitHub). An expression rather than `if:`
+          # keeps one code path: the shell decides signed vs unsigned from what it got.
+          TAURI_SIGNING_PRIVATE_KEY: ${{ github.event_name != 'pull_request' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
         run: |
           set -eu
           extra=""
@@ -469,7 +507,9 @@ jobs:
         if: matrix.os == 'windows-latest'
         shell: bash
         env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          # Same rule as the bundling step: no updater key on a pull_request, because
+          # this step runs Python that was installed from the PR's own pyproject.
+          TAURI_SIGNING_PRIVATE_KEY: ${{ github.event_name != 'pull_request' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
         run: |
           set -eu
           if [ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
@@ -502,6 +542,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          # Keep the job token out of .git/config. Without this every later step —
+          # including the ones that execute PR code (`npm ci`, `pip install -e`) —
+          # can read it from the checkout's extraheader, and a read-only token is
+          # still a credential worth not handing to attacker-controlled code.
+          persist-credentials: false
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
         with:

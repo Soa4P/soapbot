@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from soapbot import __version__
 from soapbot.api.auth import require_api_auth
@@ -72,6 +72,7 @@ _ENV_LINE_RE = re.compile(r"^SOAPBOT_[A-Z0-9_]+$")
 
 
 class SettingsPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     """Only writable keys; unknown names are rejected rather than ignored."""
 
     changes: dict[str, Any]

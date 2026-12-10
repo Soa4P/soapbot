@@ -19,7 +19,7 @@ import logging
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from soapbot.api.auth import require_api_auth, require_role
 from soapbot.api.locale import request_locale
@@ -73,6 +73,7 @@ async def topology(
 
 
 class ReorderCheckRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     order: list[str] = Field(..., min_length=1, max_length=64)
 
 

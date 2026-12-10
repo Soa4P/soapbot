@@ -60,6 +60,9 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.base.sha }}
           fetch-depth: 0
+          # This job reads the PR as text and never executes it, but the token still
+          # has no reason to sit in .git/config for the whole run.
+          persist-credentials: false
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
         with:

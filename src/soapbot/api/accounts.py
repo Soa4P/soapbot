@@ -399,6 +399,7 @@ async def grant(
 
 
 class BindingRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     qq_user_id: str = Field(..., min_length=5, max_length=20)
 
 

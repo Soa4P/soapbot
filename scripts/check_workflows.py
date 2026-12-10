@@ -15,6 +15,11 @@ Two rules, both readable from the YAML alone:
 2. The workflow declares top-level ``permissions:``. GitHub's default token is
    read/write on several scopes; a workflow that never says what it needs silently
    takes all of it, and every action in it inherits that.
+3. No ``pull_request_target`` trigger, and no checkout of
+   ``github.event.pull_request.head.*``. Both are the same defect in different
+   spellings: running the pull request's code next to the base repository's secrets.
+   The review workflow reads PRs as text (``gh pr diff`` + ``git archive``) precisely
+   so it never needs either.
 
 ``permissions:`` is not checked for specific values — a job that must comment on a PR
 needs ``pull-requests: write``. The rule is that the surface is *declared* where a
@@ -35,6 +40,13 @@ _USE = re.compile(r"^\s*(?:-\s+)?uses:\s*(\S+)")
 _SHA = re.compile(r"^[0-9a-f]{40}$")
 _DOCKER_DIGEST = re.compile(r"@sha256:[0-9a-f]{64}$")
 _PERMISSIONS = re.compile(r"^permissions:\s*$")
+#: `pull_request_target` runs with the base repository's secrets. Any workflow that
+#: checks out or installs the PR head under it executes attacker code next to them.
+_TARGET = re.compile(r"^\s*(?:-\s+)?pull_request_target:\s*")
+#: Checking out the PR head is what turns a `pull_request` job into "run the fork's
+#: code". ``head.repo.full_name`` is the opposite — it is the comparison a workflow
+#: uses to *refuse* forks — so only the ref-selecting fields are matched.
+_HEAD_REF = re.compile(r"github\.event\.pull_request\.head\.(sha|ref)\b")
 
 
 @dataclass(frozen=True)
@@ -51,6 +63,26 @@ class Finding:
 def scan_workflow(text: str, path: str) -> list[Finding]:
     findings: list[Finding] = []
     for number, line in enumerate(text.splitlines(), 1):
+        if line.lstrip().startswith("#"):
+            continue
+        if _TARGET.match(line):
+            findings.append(
+                Finding(
+                    path,
+                    number,
+                    "workflow.pull_request_target",
+                    "该事件带基础仓库 secrets 运行；PR 代码一旦被 checkout/安装即是泄露路径",
+                )
+            )
+        if _HEAD_REF.search(line):
+            findings.append(
+                Finding(
+                    path,
+                    number,
+                    "workflow.pr_head_ref",
+                    "检出 PR 头会让后续安装步骤执行 PR 代码；需要读 PR 时用 git archive 当文本处理",
+                )
+            )
         match = _USE.match(line)
         if match is None:
             continue
