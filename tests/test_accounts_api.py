@@ -50,6 +50,7 @@ async def env(tmp_path, monkeypatch):
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         yield SimpleNamespace(
             client=client,
+            app=app,
             current=current,
             owner=owner,
             member=member,
@@ -142,6 +143,40 @@ async def test_username_spraying_from_one_address_is_capped(env) -> None:
         statuses.append(response.status_code)
     assert statuses[:20] == [401] * 20
     assert statuses[20] == 429
+
+
+async def test_one_account_is_capped_across_many_addresses(env) -> None:
+    """Credential stuffing changes address; the account budget has to follow the name.
+
+    Both limiters above key on the client address, so a botnet gets one free guess per
+    machine per window — the shape of stuffing, not of one machine guessing. The
+    account-name budget is what bounds the total, and the price (a targeted account can
+    be made to wait) is why the threshold is 10 in 10 minutes rather than 3 in 5.
+    """
+    wrong = {"username": "alice", "password": "definitely wrong password"}
+    statuses = []
+    for index in range(10):
+        transport = httpx.ASGITransport(
+            app=env.app, client=(f"10.9.0.{index + 1}", 40000)
+        )
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.post("/api/accounts/login", json=wrong)
+            statuses.append(response.status_code)
+    # Every address is well under its own budget; only the name budget can refuse.
+    assert statuses == [401] * 10
+
+    transport = httpx.ASGITransport(app=env.app, client=("10.9.0.99", 40000))
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        blocked = await client.post("/api/accounts/login", json=wrong)
+        assert blocked.status_code == 429
+
+        # The budget is per account name, not a global lockout: another name from a
+        # fresh address is still evaluated (503 at issue time, no token service here).
+        colleague = await client.post(
+            "/api/accounts/login",
+            json={"username": "bob", "password": "correct horse battery"},
+        )
+        assert colleague.status_code != 429
 
 
 async def test_a_member_cannot_list_accounts(env) -> None:

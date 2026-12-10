@@ -10,6 +10,92 @@
 
 ## [Unreleased]
 
+### 安全：备份时跑 `PRAGMA integrity_check`，失败不留归档
+
+在线备份 API（`Connection.backup`）保证拷贝一致，但**会忠实拷贝一个已经损坏的源**；
+下游的 sidecar 与 manifest 摘要校验的也是同一份坏字节。原来 `integrity_check` 只在
+恢复时跑，于是「备份是否可用」到恢复那一刻才有答案。现在 `create_backup()` 在归档前
+对快照执行 `_assert_sqlite_ok()`，失败即 `BackupError`（退出非零），临时文件被删除，
+不留下一个看起来正常的坏归档。新增一项测试：快照校验失败时 `create_backup` 抛错且
+输出目录没有 `*.zip`。
+
+### 安全：移动端静态门禁（发布期自伤三类）
+
+App 是「发出去就收不回」的二进制，而下面三件事都能通过编译、`flutter analyze` 和
+widget 测试：
+
+1. 令牌进 `SharedPreferences`（iOS 未加密 plist / Android 明文 XML，root 或越狱
+   直接读）；
+2. `badCertificateCallback` 让它通过——等于把 HTTPS 变成未认证通道；
+3. webview 上注册 `JavaScriptChannel`——等于把 Dart 回调交给页面内容。
+
+现状核对：App 用的是 `flutter_secure_storage`（Keychain / Keystore），没有
+`shared_preferences`、没有 `badCertificateCallback`、没有 webview。缺的是**没有东西
+阻止以后加回来**。新增 `scripts/check_mobile.py`：扫描 `mobile/lib/**/*.dart` 与
+`pubspec.yaml`，命中即 `file:line` 报错退出非零；注释里的提及不算（App 自己的注释
+解释了为什么禁用，门禁不能因此把人逼去删注释）。已接进 `make check` 与 CI backend
+job，`tests/test_mobile_gate.py`（6 项）正反两面都钉住——包括「只写在 pubspec 里、
+还没 import」也算。
+
+**没做**：`minifyEnabled/shrinkResources` 与 `--obfuscate --split-debug-info` 没改。
+release 构建需要操作者本机的 keystore，我在这里无法验证混淆后 App 是否能跑；不做
+验证就打开是拿「发布包能不能用」换一个未测的加固项。已登记。
+
+### 安全：钉住「工具输出是不可信输入」的三个不变量
+
+框架本身已经做了两件事，但**没有任何测试钉住**，改一行路由就可能静默退化成「把工具
+返回原样拼进提示词」：`engine._system_prompt` 用 `wrap_untrusted(kind="tool")` 包裹
+工具结果，`_run_tools` 把每条结果截到 1200 字符。新增
+`tests/test_tool_output_framing.py`（3 项）断言的是**模型最终读到的提示词**：
+
+- 工具文本必须落在 `begin/end` 帧内，且帧在载荷之前；
+- 工具文本里自带帧标记时会被替换成 `[boundary-marker-removed]`，整段提示词里
+  canary 只允许出现两次——否则工具可以提前闭合「这是数据」的区域，把后续文本放到
+  受信任的位置；
+- 5000 字符的结果进入提示词时只剩 1200 字符。
+
+同时补一条 SECURITY.md 的事实：记忆向量由消息文本生成，向量库与原文同级敏感
+（从向量重构原文是已知攻击），不按「脱敏派生数据」处理。
+
+### 安全：登录限流补上跨 IP 的账号维度，限流器加键上限
+
+原来错在哪：`/api/accounts/login` 的两层预算都按客户端地址取键（`address` 与
+`address|username`）。换一台机器就换一份预算，所以「同一个账号从很多 IP 各试几次」
+完全不受约束——那正是凭证填充的形状。另一处：限流器的 `_hits` 键里含**未认证调用方
+自选的用户名**，且没有任何清理，发一个从没见过的用户名就多一个永久桶，是一条无界的
+内存增长路径（`prune()` 写了但没人调用）。
+
+现在：
+- 第三层 `account_name_limiter`，键为归一化用户名，10 次 / 10 分钟，在校验密码**之前**
+  检查并写审计（`scope=account`）。代价写进代码注释与文档：知道用户名的人可以让该账号
+  等最多 10 分钟，因此阈值远高于人打错密码的量级，且成功登录会清掉该层与
+  `address|username` 层的计数。
+- `SlidingWindowLimiter` 增加 `max_keys`（默认 5000）与 LRU 逐出：新键到来前先
+  `prune` 再按最近最少使用丢弃。逐出顺序测试钉住了一个实测坑——先插入再逐出会把
+  「空桶」当成过期桶删掉新键，之后所有命中写进无人持有的 deque，限流静默失效。
+- `test_one_account_is_capped_across_many_addresses`：10 个不同地址各试一次全部 401，
+  第 11 个新地址 429；另一个账号名不受影响。
+
+验证：`tests/test_accounts_api.py`（21 项）、`tests/test_security_authz.py`（52 项）、
+`ruff` 全绿。
+
+### 安全：本地模型 digest 钉住 + v-html 安全依据修正
+
+原来错在哪：Ollama 按名字调用（`model: llama3.1`）意味着「registry 当时给的是什么
+就用什么」，tag 被重新推送或仓库被投毒时，换成哪份权重没有任何检查。`ProtocolEnd.vue`
+里那处 `v-html` 的注释还写着「never from a server response body」，而实际来源正是
+`body.url`——注释给出了一个错误的安全依据，下一个人会照着它判断别处。
+
+现在：`providers.yaml` 的 Ollama 条目可用 `extra: model_digest` 钉住本地模型
+（值取 `ollama list` 的 DIGEST 列）。配置后第一次调用前请求 `GET /api/tags` 核对：
+一致才继续（按进程缓存），不一致/模型不存在/daemon 不可达都**拒绝调用**，错误只带
+两个 digest，不带提示词或正文。留空表示显式选择不钉住，文档写明这不是默认安全。
+`v-html` 注释改为真实原因：`createSvgTag` 只输出二维码矩阵的数字坐标，不插值被编码
+的文本，所以 URL 里的标记不会变成标记。
+
+验证：新增 `tests/test_ollama_digest.py`（5 项）；`ruff` 全绿；`mypy src` 70 errors
+（与本轮前一致，未升）。
+
 ### 协议面：可部署的 end 骨架（Backend 接口 + systemd 单元 + 文档）
 
 原来错在哪：上一轮的参考端是一个测试夹具——握手、动作、事件注入都在，但它是单文件

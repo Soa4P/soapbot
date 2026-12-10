@@ -114,6 +114,12 @@ boundary-audit:
 desktop-check:
 	$(BIN)/python scripts/check_desktop.py
 
+# The Flutter client ships as a binary anyone can unpack. Three mistakes survive every
+# build and every widget test: tokens in SharedPreferences (plaintext plist/XML),
+# badCertificateCallback returning true (TLS off), and a JavaScriptChannel on a webview.
+mobile-check:
+	$(BIN)/python scripts/check_mobile.py
+
 # Needs Rust + WebView2. Not part of `check`; run it when touching desktop/.
 desktop:
 	cd desktop && npm install && npm run build
@@ -148,7 +154,7 @@ progress:
 # Contrast rides along with `check` because it is the one accessibility rule that can
 # be verified mechanically. Auditing focus order or ARIA still needs a human; a
 # palette regression does not, and a palette regression is what actually happens.
-check: lint version check-deps console-encoding deploy-check contrast a11y gaps doclinks orphan-docs ipc-audit boundary-audit desktop-check protocol-check mypy-baseline test
+check: lint version check-deps console-encoding deploy-check contrast a11y gaps doclinks orphan-docs ipc-audit boundary-audit desktop-check mobile-check protocol-check mypy-baseline test
 
 # `npm ci` when a lockfile exists so CI and a fresh clone resolve identically.
 webui:

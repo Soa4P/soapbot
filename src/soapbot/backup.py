@@ -225,6 +225,11 @@ def create_backup(
                 snapshot = Path(tmp_name + ".db")
                 try:
                     _snapshot_database(db_path, snapshot)
+                    # The online backup API copies consistently, but it copies a corrupt
+                    # source faithfully. Checking here makes "the backup is usable" a
+                    # measurement rather than an assumption, and it fails the run before
+                    # the archive replaces anything.
+                    _assert_sqlite_ok(snapshot)
                     schema_version = _schema_version(snapshot)
                     body = snapshot.read_bytes()
                     archive.writestr(f"data/{DB_NAME}", body)

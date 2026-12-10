@@ -328,10 +328,12 @@ onBeforeUnmount(() => {
       </button>
     </div>
 
-    <!-- `v-html` is safe here by construction: the string is produced by
-         qrcode-generator's `createSvgTag` from a URL we fetched ourselves, never from
-         user input or a server response body. Drawing it locally is also the point —
-         sending the login URL to an image service would leak a live credential. -->
+    <!-- `v-html` is safe here by construction, but not for the reason it looks: the
+         string *is* derived from a server response (`body.url`). What makes it safe is
+         `createSvgTag` itself — it emits only numeric path coordinates from the QR
+         matrix and never interpolates the encoded text, so markup in the URL cannot
+         become markup here. Drawing locally is also the point: sending the login URL
+         to an image service would leak a live credential. -->
     <!-- eslint-disable-next-line vue/no-v-html -->
     <div v-if="qrSvg" class="napcat__qr" v-html="qrSvg" />
     <p v-if="qrSvg" class="muted">{{ t('napcat.qrHint') }}</p>

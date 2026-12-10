@@ -409,3 +409,24 @@ def test_sliding_window_is_per_key() -> None:
     assert limiter.check("a", now=100).allowed is True
     assert limiter.check("a", now=100).allowed is False
     assert limiter.check("b", now=100).allowed is True
+
+
+def test_the_bucket_map_stays_bounded_under_invented_keys() -> None:
+    """The login endpoints key buckets by an unauthenticated caller's chosen username.
+
+    Without a cap, sending a fresh name every attempt grows the dict without limit —
+    memory exhaustion on the endpoint that has to stay up. Eviction must keep the map
+    at ``max_keys`` and must not evict the key that is actively being checked.
+    """
+    limiter = SlidingWindowLimiter(limit=2, window_seconds=60, max_keys=10)
+    for index in range(100):
+        limiter.check(f"ghost{index}", now=100)
+
+    assert len(limiter._hits) <= 10
+
+    # The most recently used key keeps its history: it already spent one of its two
+    # hits inside the loop, so exactly one more is allowed and the next is refused.
+    assert limiter.check("ghost99", now=100).allowed is True
+    assert limiter.check("ghost99", now=100).allowed is False
+    # A key that fell out of the map starts over rather than being remembered forever.
+    assert limiter.check("ghost0", now=100).allowed is True

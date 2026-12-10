@@ -185,10 +185,12 @@ async def login(payload: Credentials, request: Request, response: Response) -> d
     _reject_cross_site(request)
     host = _client_host(request) or "unknown"
     state = _auth_state(request)
-    # Two levels (S-AUTH-13): the per-address cap bounds username spraying from one
-    # machine; the per-(address, username) cap is the guessing budget for one account.
-    # The old single per-address limiter was shared with bootstrap login, so five wrong
-    # passwords from an office NAT locked every colleague out for five minutes.
+    # Three levels (S-AUTH-13): the per-address cap bounds username spraying from one
+    # machine; the per-(address, username) cap is the guessing budget
+    # for one account from one place; the per-account-name cap is what a distributed
+    # botnet cannot escape by changing address. The old single per-address limiter was
+    # shared with bootstrap login, so five wrong passwords from an office NAT locked
+    # every colleague out for five minutes.
     host_verdict = state.account_host_limiter.check(host)
     if host_verdict.limited:
         _audit(action="account_login", outcome="deny", detail=f"rate_limited from={host} scope=host")
@@ -197,7 +199,8 @@ async def login(payload: Credentials, request: Request, response: Response) -> d
             detail="too many login attempts",
             headers={"Retry-After": str(int(host_verdict.retry_after) + 1)},
         )
-    user_key = f"{host}|{str(payload.username or '').strip().lower()[:64]}"
+    account_name = str(payload.username or "").strip().lower()[:64]
+    user_key = f"{host}|{account_name}"
     verdict = state.account_user_limiter.check(user_key)
     if verdict.limited:
         _audit(action="account_login", outcome="deny", detail=f"rate_limited from={host} scope=user")
@@ -205,6 +208,18 @@ async def login(payload: Credentials, request: Request, response: Response) -> d
             status_code=429,
             detail="too many login attempts",
             headers={"Retry-After": str(int(verdict.retry_after) + 1)},
+        )
+    name_verdict = state.account_name_limiter.check(account_name)
+    if name_verdict.limited:
+        _audit(
+            action="account_login",
+            outcome="deny",
+            detail=f"rate_limited from={host} scope=account",
+        )
+        raise HTTPException(
+            status_code=429,
+            detail="too many login attempts",
+            headers={"Retry-After": str(int(name_verdict.retry_after) + 1)},
         )
     account = await authenticate(_db(request), username=payload.username, password=payload.password)
     if account is None:
@@ -214,6 +229,10 @@ async def login(payload: Credentials, request: Request, response: Response) -> d
         _audit(action="account_login", outcome="deny", detail=f"bad_credentials from={host}")
         raise HTTPException(status_code=401, detail="invalid username or password")
     state.account_user_limiter.reset(user_key)
+    # A successful login clears the account-wide budget too: otherwise a person who
+    # mistyped a few times and then got in would still be carrying that usage, and the
+    # cap would start to look like a lockout for the one user who proved who they are.
+    state.account_name_limiter.reset(account_name)
     _audit(action="account_login", outcome="allow", detail=f"from={host}", actor=account)
     return _issue(request, response, account)
 
