@@ -97,6 +97,12 @@ jobs:
       - name: Dependency manifests agree
         run: python scripts/check_deps.py
 
+      - name: Hash lock covers every pin
+        # requirements.txt has no transitive names and no hashes, so installing from it
+        # trusts whatever PyPI serves. The lock closes that; this gate fails on drift
+        # between the two files, a lock entry without a sha256, or a range in the lock.
+        run: python scripts/check_requirements_lock.py
+
       - name: Version declarations agree
         # Six files spell the product version and no build tool reconciles them; a
         # release that bumps five ships a wheel, a panel and a desktop shell that

@@ -235,7 +235,7 @@ def _check_interpreter_can_venv() -> None:
         )
 
 
-def ensure_venv(root: Path, extras: list[str]) -> Path:
+def ensure_venv(root: Path, extras: list[str], *, require_hashes: bool = False) -> Path:
     venv = root / ".venv"
     # Windows puts the interpreter at Scripts/python.exe, POSIX at bin/python. Reusing the
     # caller's interpreter is tempting but wrong: an installer run from a system Python or
@@ -254,6 +254,29 @@ def ensure_venv(root: Path, extras: list[str]) -> Path:
     run(str(python), "-m", "pip", "install", "--quiet", "--upgrade", "pip")
     # `-e` rather than a wheel: the panel reads git-tracked configuration, so "upgrade"
     # must stay a `git pull` with no reinstall step to forget.
+    if require_hashes:
+        # Hash-checking mode only applies to `-r` installs, and the lock covers the base
+        # dependencies only — extras are not in it. Refusing the combination is the
+        # honest behaviour: silently dropping --require-hashes would be a security flag
+        # that does nothing, which is worse than not offering it.
+        if extras:
+            die(
+                "--require-hashes installs the hashed base lock, which does not cover "
+                f"extras ({', '.join(extras)}). Install without --extra, then add extras "
+                "with the normal editable install."
+            )
+        lock = root / "requirements.lock"
+        if not lock.is_file():
+            die(f"--require-hashes needs {lock}, and it is missing from this checkout")
+        run(
+            str(python), "-m", "pip", "install", "--quiet",
+            "--require-hashes", "-r", str(lock),
+        )
+        # `--no-deps`: the lock already installed the closure, and letting pip resolve
+        # the project's dependencies again would defeat the point (it would pick
+        # whatever satisfies the ranges, not the hashed artefacts).
+        run(str(python), "-m", "pip", "install", "--quiet", "--no-deps", "-e", ".", cwd=root)
+        return python
     requirement = f".[{','.join(extras)}]" if extras else "."
     run(str(python), "-m", "pip", "install", "--quiet", "-e", requirement, cwd=root)
     return python
@@ -667,6 +690,11 @@ def main(argv: list[str] | None = None) -> int:
         metavar="NAME",
         help="optional extras to install, e.g. --extra voice (repeatable)",
     )
+    parser.add_argument(
+        "--require-hashes",
+        action="store_true",
+        help="install the base dependencies from the hashed lock (no extras)",
+    )
     args = parser.parse_args(argv)
 
     args.unit = validate_unit_name(args.unit)
@@ -684,7 +712,7 @@ def main(argv: list[str] | None = None) -> int:
 
     say("1/6", f"installing from {root}")
 
-    python = ensure_venv(root, args.extra)
+    python = ensure_venv(root, args.extra, require_hashes=args.require_hashes)
     # Before the service starts, and before the operator is told "done": a .pth runs on
     # every start of this interpreter, and the response to one is to rotate credentials
     # (SECURITY.md "怀疑被入侵时的顺序"), not merely to delete a file.
