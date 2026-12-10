@@ -61,6 +61,16 @@ REMOTE = re.compile(r"https?://(?!127\.0\.0\.1[:/]|localhost[:/])[a-z0-9.-]+", r
 UPDATER_HOST = "github.com"
 UPDATER_PATH = "/Soa4P/soapbot/releases/"
 
+#: Capability files, if any. Tauri's default set (`core:default`) is the baseline this
+#: shell needs. The file-system and shell plugins are what turn "the webview is
+#: sandboxed" into "the webview can read files and run commands", and this shell needs
+#: neither — so both the permission and the dependency are checked. Adding the plugin is
+#: how a permission first becomes reachable, which is why the dependency matters even
+#: before a capability file mentions it.
+CAPABILITIES = DESKTOP / "src-tauri" / "capabilities"
+FORBIDDEN_PLUGINS = ("tauri-plugin-fs", "tauri-plugin-shell", "tauri-plugin-http")
+FORBIDDEN_PERMISSION_PREFIXES = ("shell:", "fs:", "http:")
+
 
 def _updater_conf() -> dict:
     try:
@@ -386,6 +396,56 @@ def check_icons() -> Finding:
     )
 
 
+def check_capabilities() -> Finding:
+    """No shell/file-system/http permission, and no plugin that would grant one.
+
+    Tauri's capability model is the whole boundary between the webview and the system:
+    a page that cannot reach a plugin cannot call it, however the frontend is written.
+    This shell loads only its own bundled assets and talks to the panel over HTTP, so
+    none of the three plugins has a caller — their presence would be a permission no
+    feature needs, which is the kind that gets widened later "just to fix a bug".
+    """
+    cargo = _text(CARGO)
+    banned_plugins = [name for name in FORBIDDEN_PLUGINS if name in cargo]
+    if banned_plugins:
+        return Finding(
+            False,
+            "capabilities.no_shell_fs",
+            "外壳不使用 shell/fs/http 插件；权限一旦可达就会被前端代码使用",
+            f"Cargo.toml 依赖 {banned_plugins}",
+        )
+
+    files = sorted(CAPABILITIES.glob("*.json")) if CAPABILITIES.is_dir() else []
+    for path in files:
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8-sig"))
+        except json.JSONDecodeError:
+            return Finding(
+                False, "capabilities.parse", f"{_rel(path)} 不是合法 JSON", _rel(path)
+            )
+        permissions = payload.get("permissions", []) if isinstance(payload, dict) else []
+        for permission in permissions if isinstance(permissions, list) else []:
+            name = str(permission)
+            hit = next(
+                (prefix for prefix in FORBIDDEN_PERMISSION_PREFIXES if name.startswith(prefix)),
+                None,
+            )
+            if hit:
+                return Finding(
+                    False,
+                    "capabilities.no_shell_fs",
+                    f"capability 授权了 {hit}（外壳无需文件/命令/网络插件）",
+                    f"{_rel(path)}: {name}",
+                )
+
+    evidence = (
+        "没有 capabilities/ 目录，仅 Tauri 默认 core 集合"
+        if not files
+        else f"{len(files)} 个 capability 文件，无 shell:/fs:/http: 授权"
+    )
+    return Finding(True, "capabilities.minimal", "能力面只有默认 core 集合", evidence)
+
+
 def check_tray() -> Finding:
     main = _text(MAIN_RS)
     ok = "TrayIconBuilder" in main and "tray-icon" in _text(CARGO)
@@ -410,6 +470,7 @@ def main(argv: list[str]) -> int:
     findings.append(check_no_spawn())
     findings.append(check_icons())
     findings.append(check_tray())
+    findings.append(check_capabilities())
 
     failed = [f for f in findings if not f.ok]
     for finding in findings:

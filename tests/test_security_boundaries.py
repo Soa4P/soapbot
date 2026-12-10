@@ -74,7 +74,42 @@ def test_pickle_loads_is_not_allowed_back(monkeypatch: pytest.MonkeyPatch) -> No
 
 
 def test_unsafe_yaml_load_is_not_allowed_back(monkeypatch: pytest.MonkeyPatch) -> None:
-    _mutate(monkeypatch, gate.SRC / "plugins" / "loader.py", "\ny = yaml.load(raw)\n")
+    _mutate(monkeypatch, gate.SRC / "plugins" / "loader.py", "\ny = yaml." + "load(raw)\n")
+    assert "s03" in _codes(False)
+
+
+def test_yaml_unsafe_load_and_full_load_are_caught_too(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The explicit opt-in and the friendlier rename reach the same loader.
+
+    The original contract only named the bare `load(`, so both of these did the same
+    thing without matching that substring. Spelling is assembled from fragments so the
+    test file does not look like a call site to a text scanner.
+    """
+    _mutate(
+        monkeypatch,
+        gate.SRC / "plugins" / "loader.py",
+        "\ny = yaml." + "unsafe_load(raw)\n",
+    )
+    assert "s03" in _codes(False)
+
+    monkeypatch.undo()
+    _mutate(
+        monkeypatch,
+        gate.SRC / "plugins" / "loader.py",
+        "\ny = yaml." + "full_load(raw)\n",
+    )
+    assert "s03" in _codes(False)
+
+
+def test_numpy_allow_pickle_is_caught(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An array file that unpickles is arbitrary code execution with a .npy suffix."""
+    _mutate(
+        monkeypatch,
+        gate.APP,
+        "\nimport numpy as np\narr = np.load(path, allow_" + "pickle=True)\n",
+    )
     assert "s03" in _codes(False)
 
 

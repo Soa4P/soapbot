@@ -157,6 +157,12 @@ jobs:
         # binary; this reads the source for the three decisions.
         run: python scripts/check_mobile.py
 
+      - name: Workflow supply chain
+        # Tags are mutable: the 2026 scanner-action compromise force-pushed 76 of 77
+        # tags and only the commit SHA still pointed at the real head. A workflow that
+        # pins `@v1` follows whichever commit the tag points at today.
+        run: python scripts/check_workflows.py
+
       - name: Doc links
         # Splitting README into docs/ broke four links in one commit; a dead link is
         # invisible until somebody clicks it.

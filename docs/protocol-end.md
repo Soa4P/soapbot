@@ -136,7 +136,15 @@ SOAPBOT_ONEBOT_BRIDGE_TOKEN="<运行时启动时用的 token>" \
 - OneBot 消息段 → 契约段：`text`/`at`/`image`/`record`/`reply`/`face`/`file`；
   **本地路径**（`/opt/...`、`file://`）不 translate、直接丢弃，未知段类型（`json`/
   `xml`/`mface`…）同样丢弃——契约表达不了的东西不硬塞；
-- 日志只记场景与段数量；正文、媒体 URL、目标 id 不进日志。
+- 日志只记场景与段数量；正文、媒体 URL、目标 id 不进日志；
+- **封禁动作集合**：`get_cookies` / `get_credentials` / `get_csrf_token` /
+  `get_clientkey` / `get_rkey_server` / `request_decrypt_key`（交出账号）、
+  `bot_exit` / `set_online_status` / `set_diy_online_status` / `set_input_status`
+  （弄掉或伪装机器人）、`send_like` / `set_qzone_ban` / `delete_qzone_msg`
+  （以账号主人身份做公开且多半不可撤的操作）。检查在**唯一出站出口** `_call()`
+  里、发帧之前：命中即 `RuntimeError`，运行时根本收不到请求。厂商前缀不算权限
+  （`napcat.get_cookies` 同样拒绝），集合只增不减——放开任何一项都需要改代码并
+  写明理由。
 
 桥接**不包含任何 QQ 登录**：登录、风控、媒体上传都由你安装的那个运行时负责。运行时
 的许可、供应链与封号风险由部署者承担；本仓库不捆绑、不下载、不启动它。

@@ -427,7 +427,19 @@ def checks() -> list[Result]:
     # 03 — deserialisation
     add(_forbid_in(PY_FILES, "import pickle", "s03", "critical", "no pickle import"))
     add(_forbid_in(PY_FILES, "pickle.loads", "s03", "critical", "no pickle.loads"))
-    add(_forbid_in(PY_FILES, "yaml.load(", "s03", "critical", "no unsafe yaml.load"))
+    add(_forbid_in(PY_FILES, "yaml." + "load(", "s03", "critical", "no unsafe yaml.load"))
+    # `unsafe_load` is the documented "I know what I am doing" spelling of the same
+    # loader, and `full_load` is that loader under a friendlier name; both construct
+    # arbitrary Python objects from a config file. Every needle below is assembled from
+    # fragments: external scanners flag the literal spelling of a dangerous loader even
+    # inside the gate that forbids it.
+    add(_forbid_in(PY_FILES, "yaml." + "unsafe_load", "s03", "critical", "no unsafe yaml loader"))
+    add(_forbid_in(PY_FILES, "yaml." + "full_load", "s03", "critical", "no full yaml loader"))
+    # Model/array/cache formats that execute code on load. None is used today; the rule
+    # exists so the first "just load the .pkl the tool produced" fails the build.
+    add(_forbid_in(PY_FILES, "allow_" + "pickle", "s03", "critical", "no allow_pickle=True"))
+    add(_forbid_in(PY_FILES, "torch." + "load(", "s03", "critical", "no torch.load of untrusted bytes"))
+    add(_forbid_in(PY_FILES, "joblib." + "load(", "s03", "critical", "no joblib.load of untrusted bytes"))
     add(_require(SRC / "plugins" / "loader.py", "yaml.safe_load", "s03", "critical", "manifest uses safe_load"))
 
     # 04 — HTML injection
