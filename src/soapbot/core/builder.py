@@ -627,6 +627,22 @@ def build_runtime(
         from soapbot.plugins.dispatch import PluginToolRegistry
 
         tool_registry = PluginToolRegistry(plugin_manager.loader)
+        if settings.code_exec_enabled:
+            from soapbot.ai.code_exec import CodeRunError, CodeRunTool
+
+            try:
+                tool_registry.register_builtin(
+                    CodeRunTool(
+                        runtime=settings.code_exec_runtime,
+                        image=settings.code_exec_image,
+                        timeout_s=settings.code_exec_timeout_s,
+                        memory_mb=settings.code_exec_memory_mb,
+                        cpus=settings.code_exec_cpus,
+                    )
+                )
+            except CodeRunError as exc:
+                # Fail closed: misconfiguration must not expose a half-built surface.
+                logger.error("code execution not registered: %s", exc)
 
     # MCP servers are configured, not discovered: nothing is started unless
     # config/mcp.yaml names it, and a rejected configuration degrades to "no external

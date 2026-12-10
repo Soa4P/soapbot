@@ -33,6 +33,22 @@ env-only（不是 Settings 字段，避免令牌随模型被 dump），`.env` �
 新增 `tests/test_protocol_end_service.py`（14 项）与 1 条配置回归。
 **仍不提供任何真实个人号后端**。
 
+### 新增: 模型代码执行沙箱（`code.run`）+ 工具超时预算 + 权限矩阵
+
+- **`code.run`（默认关闭）**：模型可在一次性容器里跑 python/bash。容器参数：
+  无网络、只读根、64 MiB tmpfs（唯一可写）、`--cap-drop ALL`、
+  `no-new-privileges`、非 root uid、memory/cpu/pids 上限；入口用 argv（不经宿主
+  shell）。镜像必须由操作者显式指定（`SOAPBOT_CODE_EXEC_IMAGE`，无默认值），
+  未指定时进程启动失败；工具最低角色 ADMIN。输出各截断 64 KiB，审计只记
+  language/exit/duration，不记代码与正文。**不防容器逃逸/内核漏洞**，文档写明。
+- **工具超时预算**：单次工具调用 15s、单轮总计 45s（此前只有单轮 8 次上限）；
+  超时/异常/预算耗尽都向模型明说「未完成或未执行」，不重试、不把部分结果当成功。
+- **权限矩阵**：`docs/permission-matrix.md` 汇总角色→permission→HTTP 接口组→
+  插件能力→surface 的完整对照，并从 `security-model.md` 挂链；`docs/code-execution.md`
+  写明容器参数、威胁模型与不防什么；`.env.example` 增加 code-exec 变量。
+- 测试 +10：容器 argv/隔离参数、镜像必填、角色拒绝、运行时缺失 fail closed、
+  完成态返回元数据、注册表过滤与分派、单次超时、单轮预算、配置校验。
+
 ### 增强: 一致性套件扩展到 14 项检查
 
 给"自研整个服务端"的检查单补上此前只靠人工的 4 项，套件现在自动覆盖：

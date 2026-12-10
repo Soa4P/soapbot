@@ -2,6 +2,9 @@
 
 > 本文回答一个问题：**未获白名单授权的用户，能否通过敏感词绕过或指令注入，获取受限信息或实施提权？**
 > 答案必须是"不能"，且必须可验证。验证方式见 `tests/test_security_*.py`（155 项）。
+>
+> 角色、permission、HTTP 接口与插件能力的完整对照表见
+> [`permission-matrix.md`](permission-matrix.md)。
 
 ## 1. 一条不可妥协的原则
 

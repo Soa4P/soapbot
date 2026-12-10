@@ -515,6 +515,21 @@ class Settings(BaseSettings):
     ``0`` disables it.
     """
 
+    # ---- model code execution (off by default) ----
+    code_exec_enabled: bool = False
+    """Expose ``code.run`` to the model. Off unless an operator opts in.
+
+    The tool runs model-authored code in a container with no network, a read-only
+    root and a size-capped tmpfs; see ``soapbot/ai/code_exec.py``. There is no
+    default image on purpose: enabling this requires naming an image the operator
+    has reviewed, so a deployment cannot silently fetch one.
+    """
+    code_exec_runtime: Literal["docker", "podman"] = "docker"
+    code_exec_image: str = ""
+    code_exec_timeout_s: Annotated[float, Field(gt=0, le=60)] = 15.0
+    code_exec_memory_mb: Annotated[int, Field(ge=64, le=4096)] = 256
+    code_exec_cpus: Annotated[float, Field(gt=0, le=4)] = 1.0
+
     # ---- plugin process ceiling ----
     max_plugin_workers: Annotated[int, Field(ge=1, le=64)] = 16
     """Maximum number of resident plugin worker processes at once.
@@ -1118,6 +1133,20 @@ class Settings(BaseSettings):
             "is worse than one that is rejected, because the process starts and looks "
             "healthy while the value you set does nothing."
         )
+
+    @model_validator(mode="after")
+    def _validate_code_exec(self) -> Settings:
+        """Enabling code execution without naming a reviewed image fails at startup.
+
+        A default image would mean the deployment silently trusts whatever that
+        registry serves; the operator must choose one explicitly.
+        """
+        if self.code_exec_enabled and not self.code_exec_image.strip():
+            raise ValueError(
+                "SOAPBOT_CODE_EXEC_ENABLED=true requires SOAPBOT_CODE_EXEC_IMAGE "
+                "(there is no default image on purpose)"
+            )
+        return self
 
     @property
     def resolved_db_url(self) -> str:

@@ -369,6 +369,17 @@ class PluginToolRegistry:
         self.loader = loader
         self.audit = audit or get_audit_log()
         self._sources: list[Any] = list(sources or [])
+        #: Host-owned tools (currently ``code.run``). Separate from plugin tools so a
+        #: plugin cannot claim the name, and so the role floor is not read from a
+        #: manifest the model or a plugin author can edit.
+        self._builtins: dict[str, Any] = {}
+
+    def register_builtin(self, tool: Any) -> None:
+        """Register a host-owned tool. Names in this map win over plugin names."""
+        name = str(getattr(tool, "name", "") or "")
+        if not name:
+            raise ValueError("builtin tool needs a name")
+        self._builtins[name] = tool
 
     def register_source(self, source: Any) -> None:
         """Add an external tool source (currently: an MCP server group).
@@ -389,7 +400,24 @@ class PluginToolRegistry:
         role = principal.role if principal else Role.ANONYMOUS
         out: list[dict[str, Any]] = []
         seen: set[str] = set()
+        for name, tool in self._builtins.items():
+            required = getattr(tool, "min_role", Role.ADMIN)
+            if role.rank < required.rank:
+                continue
+            seen.add(name)
+            out.append(tool.schema())
         for name, meta in self.loader.all_tools().items():
+            if name in self._builtins:
+                self.audit.record(
+                    kind="plugin",
+                    action="tool:register",
+                    outcome="deny",
+                    principal=principal,
+                    detail=f"plugin={meta['plugin']} shadows a host tool: {name}",
+                    plugin=meta["plugin"],
+                )
+                logger.warning("plugin tool shadows a builtin name: %s", name)
+                continue
             if name.startswith(EXTERNAL_PREFIX):
                 # Reserved for third-party tools. Letting a plugin own it would let a
                 # local handler answer a name the dispatcher routes to an MCP server.
@@ -445,6 +473,50 @@ class PluginToolRegistry:
                 out.append(schema)
         return out
 
+    async def _invoke_builtin(
+        self,
+        tool: Any,
+        name: str,
+        arguments: dict[str, Any],
+        principal: Principal | None,
+    ) -> str:
+        """Role-gate and audit a host-owned tool. It performs its own containment."""
+        required = getattr(tool, "min_role", Role.ADMIN)
+        role = principal.role if principal else Role.ANONYMOUS
+        if not principal or not principal.authenticated or role.rank < required.rank:
+            self.audit.record(
+                kind="tool",
+                action=f"tool:{name}",
+                outcome="deny",
+                principal=principal,
+                detail=f"builtin requires {required}, caller is {role}",
+            )
+            return "错误：没有权限使用该工具。"
+        if not isinstance(arguments, dict):
+            return "错误：参数格式不正确。"
+        try:
+            result = await tool.call(dict(arguments), principal=principal)
+        except Exception as exc:
+            # Class name only: the tool runs model-authored code and its error text
+            # can contain output. The tool itself logs metadata.
+            self.audit.record(
+                kind="tool",
+                action=f"tool:{name}",
+                outcome="deny",
+                principal=principal,
+                detail=f"builtin failed: {type(exc).__name__}",
+            )
+            logger.warning("builtin tool failed name=%s: %s", name, type(exc).__name__)
+            return "错误：工具执行失败。"
+        self.audit.record(
+            kind="tool",
+            action=f"tool:{name}",
+            outcome="allow",
+            principal=principal,
+            detail="builtin",
+        )
+        return str(result)
+
     async def _invoke_external(
         self, name: str, arguments: dict[str, Any], *, principal: Principal | None
     ) -> str:
@@ -494,6 +566,9 @@ class PluginToolRegistry:
         principal: Principal | None,
         session_key: str = "",
     ) -> str:
+        builtin = self._builtins.get(name)
+        if builtin is not None:
+            return await self._invoke_builtin(builtin, name, arguments, principal)
         # Parameter-level admission runs here, at the action boundary, for both plugin
         # and MCP tools. Role checks answer "may this caller use this tool"; this
         # answers "may *these arguments* select that resource". Keeping the check in
