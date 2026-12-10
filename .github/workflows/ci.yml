@@ -169,6 +169,13 @@ jobs:
         # pins `@v1` follows whichever commit the tag points at today.
         run: python scripts/check_workflows.py
 
+      - name: Site-packages .pth files
+        # A .pth runs at every interpreter start, before our code and without being
+        # imported. This runs after the dependency install above, which is the only
+        # point where a poisoned file would already be present. Detection, not
+        # prevention: a hit means the file already executed in this job.
+        run: python scripts/check_site_packages.py
+
       - name: Doc links
         # Splitting README into docs/ broke four links in one commit; a dead link is
         # invisible until somebody clicks it.

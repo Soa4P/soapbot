@@ -126,6 +126,13 @@ mobile-check:
 workflows-check:
 	$(BIN)/python scripts/check_workflows.py
 
+# A .pth in site-packages runs at every interpreter start, before any of our code and
+# whether or not its package is imported. This is detection, not prevention: by the
+# time it prints, a planted file has already run — so a finding means rotating
+# credentials, not just deleting the file.
+site-packages-check:
+	$(BIN)/python scripts/check_site_packages.py
+
 # Needs Rust + WebView2. Not part of `check`; run it when touching desktop/.
 desktop:
 	cd desktop && npm install && npm run build
@@ -160,7 +167,7 @@ progress:
 # Contrast rides along with `check` because it is the one accessibility rule that can
 # be verified mechanically. Auditing focus order or ARIA still needs a human; a
 # palette regression does not, and a palette regression is what actually happens.
-check: lint version check-deps console-encoding deploy-check contrast a11y gaps doclinks orphan-docs ipc-audit boundary-audit desktop-check mobile-check workflows-check protocol-check mypy-baseline test
+check: lint version check-deps console-encoding deploy-check contrast a11y gaps doclinks orphan-docs ipc-audit boundary-audit desktop-check mobile-check workflows-check site-packages-check protocol-check mypy-baseline test
 
 # `npm ci` when a lockfile exists so CI and a fresh clone resolve identically.
 webui:
