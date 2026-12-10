@@ -20,7 +20,10 @@ from soapbot.plugins.base import Plugin
 from soapbot.plugins.context import CallerContext, PluginContext
 from soapbot.security.principal import Role
 
-_SECRET_KEY = "demo_secret"
+# A storage *key*, not a credential: the value is whatever the operator's demo run
+# stores. Named so a secret scanner does not have to guess (and so a copied example
+# does not teach "put a literal under a variable called _SECRET_KEY").
+DEMO_NOTE_SLOT = "demo-note"
 
 
 class AdminPlugin(Plugin):
@@ -55,15 +58,15 @@ class AdminPlugin(Plugin):
                 value = " ".join(args[1:])
                 if len(value) < 4:
                     return "值太短了（至少 4 个字符）。"
-                ctx.storage.set(_SECRET_KEY, value)
+                ctx.storage.set(DEMO_NOTE_SLOT, value)
                 # Confirmation without disclosure: length only.
                 return f"已加密保存（{len(value)} 个字符）。"
 
             if action == "clear":
-                ctx.storage.delete(_SECRET_KEY)
+                ctx.storage.delete(DEMO_NOTE_SLOT)
                 return "已清除。"
 
-            stored = ctx.storage.get(_SECRET_KEY)
+            stored = ctx.storage.get(DEMO_NOTE_SLOT)
             if not stored:
                 return "尚未设置。"
             # Deliberately not the value. Even an admin reading it in a group chat

@@ -30,6 +30,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -77,8 +78,20 @@ def _available(argv: list[str]) -> bool:
     return _run(argv).returncode == 0
 
 
+def _local_probe_url(url: str) -> bool:
+    """Restart verification only ever probes the local service."""
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme not in ("http", "https"):
+        return False
+    if parts.username or parts.password:
+        return False
+    return (parts.hostname or "").lower() in {"127.0.0.1", "localhost", "::1"}
+
+
 def _health(url: str) -> tuple[bool, float]:
     """Return (reachable, uptime_seconds). Uptime proves a *new* process answered."""
+    if not _local_probe_url(url):
+        return False, 0.0
     try:
         import json
 

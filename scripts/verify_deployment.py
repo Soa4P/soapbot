@@ -29,6 +29,7 @@ import re
 import subprocess
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -139,7 +140,24 @@ def check_dist(repo: Path) -> dict:
     }
 
 
+def _local_probe_url(url: str) -> bool:
+    """Only loopback, http(s), no embedded credentials.
+
+    These probes exist to ask the local service whether it is alive; a URL that
+    points anywhere else is not this tool's job (Mimosa SSRF finding, triaged and
+    narrowed rather than dismissed).
+    """
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme not in ("http", "https"):
+        return False
+    if parts.username or parts.password:
+        return False
+    return (parts.hostname or "").lower() in {"127.0.0.1", "localhost", "::1"}
+
+
 def _http(url: str) -> dict:
+    if not _local_probe_url(url):
+        return {"reachable": False, "status": 0, "body": {}}
     try:
         with urllib.request.urlopen(url, timeout=3) as response:
             raw = response.read()
