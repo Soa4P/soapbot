@@ -4006,8 +4006,8 @@
         {
           "id": "a24-t18",
           "name": "审计 Low 剩余 31 项 + Info 5 项：分批修复（第九批起）",
-          "status": "todo",
-          "note": "主仓后端面：S-AIM-10/11、S-MSG-12、S-PLUG-10/13/14、S-DEP-21/25、S-DOC-03、S-PLUG-12 余下（http.request 接线 + ctx.http/ctx.bilibili property-vs-方法统一）；前端/桌面/移动：S-FE-06/07/08/10、S-SEC-03/04；插件仓：S-SUP-13/14/15/16/17/19；updatepilot：S-UP-08/09/10/11/12/13、S-SEC-05。Info 5（S-AUTH-13/14、S-MSG-13、S-PLUG-15、S-SEC-05）一并登记。优先顺序建议：S-PLUG-13（崩溃自动重启未接线，可用性）、S-MSG-12（购买建议价格取自不可信页面）、S-FE-08（移动端清单缺 INTERNET/明文 HTTP）先做"
+          "status": "done",
+          "note": "逐条核对完毕：主仓 S-AIM-10（掩码/UNCHANGED 哨兵）、S-AUTH-08/09/12（dummy scrypt、账号生命周期审计、revocations 收口 ADMIN+凭据）、S-DEP-17/18（备份脚本重写、restore 512MiB/8MiB 上限）、S-DOC-02（v-html 门禁按两种引号）、S-FE-03/04/05（引导令牌展示、CSP connect-src/form-action、ConfirmDialog 监听 open）、S-MSG-09/10/11（reverse 断连清槽、token 保留+告警、响应解压上限）、S-PLUG-11（log.write 先脱敏）、S-SEC-04（pubspec.lock 入库）、S-SUP-13（信任名单不授予任何东西，已写进 plugin-index-signing.md）、S-SUP-14/15/16/17/18/19（插件仓 #27/#28 与 #29：文案对齐、解码/RSS 上限、CI 供应链、ai-review 触发事件修复）、S-UP-08..13 与 S-SEC-05（updatepilot v1.4.12）。剩余一项见 a24-t36。"
         },
         {
           "id": "a24-t19",
@@ -4110,6 +4110,12 @@
           "name": "Security.md 缺口收口：轨迹摘要落库 + 180 天保留 + 历史查询端点",
           "status": "done",
           "note": "schema v6→v7 新增 trace_log（摘要元数据，无正文/分片/逐阶段列表）；on_processed 只入有界队列，后台批量写，队列满丢最旧并计数；启动与每 6 小时按 created_at 删除过期行；GET /api/pipeline/traces/history（admin+凭据，上限 500，无 sink 时 503）；SOAPBOT_TRACE_PERSISTENCE / TRACE_RETENTION_DAYS。测试 +14（含 v6→v7 DDL 与 ORM 一致性）；SECURITY.md 改写为「已实现 + 边界」，不可回放仍为 false。"
+        },
+        {
+          "id": "a24-t36",
+          "name": "S-AUTH-06 残项：停用账号的既有令牌在只读诊断端点上仍有效至过期（≤72h）",
+          "status": "todo",
+          "note": "账号与存档面已按请求查库状态（active_account_from_claims），停用即失访；剩余是只按角色判定的 MEMBER 诊断端点（如 /api/pipeline 的 traces/metrics）。彻底修法 = 在 require_role 统一解析账号状态，或停用时按 sub 批量吊销 jti；两者都给每个成员请求加一次库查询/新状态表，Low 级，登记而非本轮实现。"
         }
       ],
       "goal": "把外部审计的结论变成可追溯的修复与登记，而不是一份报告"
