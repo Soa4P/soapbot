@@ -1,7 +1,7 @@
 {
   "name": "soapbot-desktop",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "soapbot 桌面端：自带后端的安装包，打开即用控制台与对话端",
   "scripts": {
     "tauri": "tauri",
