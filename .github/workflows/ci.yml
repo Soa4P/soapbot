@@ -103,6 +103,18 @@ jobs:
         # between the two files, a lock entry without a sha256, or a range in the lock.
         run: python scripts/check_requirements_lock.py
 
+      - name: Hash lock installs on Linux
+        # The lock is resolved once in universal mode, with markers splitting the
+        # Windows-only and Linux-only branches (uvloop, colorama, ...). Linux is the
+        # deployment target and was never actually installed from the lock; a dry run
+        # would only resolve, so this installs into a throwaway venv and lets pip verify
+        # every artefact's sha256. Windows is validated on the maintainer's machine.
+        if: runner.os == 'Linux'
+        run: |
+          python -m venv "$RUNNER_TEMP/lockenv"
+          "$RUNNER_TEMP/lockenv/bin/python" -m pip install --quiet \
+            --require-hashes -r requirements.lock
+
       - name: Version declarations agree
         # Six files spell the product version and no build tool reconciles them; a
         # release that bumps five ships a wheel, a panel and a desktop shell that

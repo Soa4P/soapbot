@@ -10,6 +10,16 @@
 
 ## [Unreleased]
 
+### CI：哈希锁在 Linux 上实装 + 索引里两个文件不授予任何东西
+
+- **CI 的 ubuntu backend 把 `requirements.lock` 装进一次性 venv**（`--require-hashes`），
+  逐件验哈希。此前只有 `--generate-hashes` 的解析结果与 Windows 本机 dry-run，
+  「Linux 能不能装」只是推断；现在部署目标平台每次 CI 都真的装一遍。
+- `docs/plugin-index-signing.md` 写明：宿主与面板**都不读取** `plugin_details.json` /
+  `trusted_developers.json`（索引仓自己的评审流程在用），出现在信任名单里的作者名
+  **不对 soapbot 授予任何东西**——安装门槛只有签名覆盖的目录、版本钉住与逐能力审批。
+  「trusted」这个词很容易被读成授权名单，所以把这条写成文档而不是靠读者推断。
+
 ### 安全：依赖哈希锁（`requirements.lock` + `--require-hashes`）
 
 `requirements.txt` 只钉直接依赖、不带哈希：`pip install -r` 会接受 PyPI 当时提供的
