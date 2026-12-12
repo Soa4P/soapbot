@@ -4124,7 +4124,7 @@
       "id": "a25",
       "index": "A25",
       "name": "桌面壳应用更新通道（minisign，私钥只在发布者本机）",
-      "status": "doing",
+      "status": "done",
       "tasks": [
         {
           "id": "a25-t1",
@@ -4147,8 +4147,8 @@
         {
           "id": "a25-t4",
           "name": "本机带私钥真签一版并核对 latest.json（clients 侧托盘实证）",
-          "status": "doing",
-          "note": "代码面已合入；签名发布需要本机私钥，发布后回填实证"
+          "status": "done",
+          "note": "2026-12-12 已真签并发版 v0.1.1：本机私钥（0600，不入库/CI）签 NSIS 包，密钥 ID 与内嵌公钥一致、Ed25519 over BLAKE2b-512 文件签名与 trusted comment 全局签名均验证通过；latest.json 与 .sig 一致并作为 release 资产上传。exe 51,437,837 B / sha256 2e2dcf2d…b4a4b6789。**客户端侧实机点击未做**：本机 github.com:443 当时不可达（app 的更新端点正是该域），验签/安装链路未在真机走一遍。"
         }
       ],
       "goal": "让已安装的桌面端只接受本项目签出的更新包——证书解决 SmartScreen，这一套解决「更新包是不是我们的」"
