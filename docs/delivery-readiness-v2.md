@@ -6,7 +6,7 @@
 
 **当前状态**：可 clone、可安装、可运行、可升级；本地 `3111 passed, 22 skipped`；CI 六个
 必需检查全绿（`backend` 两个平台、`frontend`、`desktop`、`package`、`review`），另有两个
-按需 job：`desktop-bundle` 出 Windows 安装包、`release` 在 tag 上发布。
+按需 job：`desktop-bundle`（`workflow_dispatch`）出 Windows 安装包；**发布不在 CI**——更新签名私钥不进 CI，发版在本机签名后手工 `gh release create`（见 `docs/desktop-signing.md` §六）。
 
 > 上一版此处写着「ubuntu 因一个偶发用例失败」，并把它归因于重启竞态。**那个判断是错的**，
 > 修正记录留在这一节里，因为「当时为什么看错」比结论本身更有用：

@@ -10,6 +10,22 @@
 
 ## [Unreleased]
 
+### CI：删掉永远跑不到的 `release` job（tag 从不触发 ci）
+
+`on.push` 只列了 `branches`，**tag push 不匹配任何触发器**，所以 `desktop-bundle` 与
+`release` 里的 `startsWith(github.ref, 'refs/tags/v')` 永远为假——文档三处却写着「tag 会
+触发并发布」。
+
+而且它即使跑起来也是错的：更新签名私钥不进 CI，CI 只能产出未签名包；一个未签名的
+release 会成为 `releases/latest`，客户端在其下找不到 `latest.json`（404），会被当作
+「没有更新」——签名发版反而被顶掉。
+
+- 删除 `release` job；`desktop-bundle` 改为只在 `workflow_dispatch` 触发（保留验证构建）。
+- 顶层 `permissions` 仍是 `contents: read`，并新增断言：`ci.yml` 里**不得**出现
+  `contents: write` 或 `gh release create`——发布只在本机签名后手工做。
+- `delivery-readiness-v2` / `desktop-signing` / `deploy-quickstart` / `CONTRIBUTING`
+  四处改为同一口径；`test_required_checks_doc` 的「非必需 job」清单去掉 `release`。
+
 ### 面板：09 页展示落库的历史摘要（#188 的读侧）
 
 轨迹持久化落了库，但只有 API——运营者在面板里看不到。09 页新增「历史摘要」区：
@@ -2335,18 +2351,6 @@ job（`tests/test_gate_parity.py` 保证两边一致）。
 `scripts/check_a11y.py` 增加第五条规则禁止 `window.confirm`，配套
 `tests/test_a11y_gates.py` 三条用例：真实调用必须被抓到、注释里的提及不能误报、仓库当前
 干净。规则按行判断并跳过注释行，这是近似做法，写在函数的 docstring 里。
-
-## [0.1.1] - 2026-12-12
-
-**首个带更新签名的桌面包。** Windows 安装包用发布者本机的 minisign 私钥签名
-（`TAURI_SIGNING_PRIVATE_KEY`，私钥不入库、不入 CI、不进备份），`latest.json` 由
-`scripts/build_update_manifest.py` 生成并校验（缺 `.sig` / 版本不符 / 非 PE / 降级
-一律拒绝）。这一版的内容就是上面 `[Unreleased]` 的全部改动：审计队列 T3–T6 收口、
-四个自查缺陷、依赖哈希锁、停用账号即时吊销令牌、09 页历史摘要。
-
-安装包仍**没有** Authenticode 签名——那是 S-FE-10 的既定决策（需要证书），与本节
-的更新签名是两套东西：前者决定 Windows 是否弹「未知发布者」，后者决定已安装的
-客户端会不会接受一个更新包。
 
 ## [0.1.0] - 2026-10-28
 

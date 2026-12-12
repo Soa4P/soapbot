@@ -85,9 +85,9 @@ Tauri 有两套完全不同的签名，**不要混**：
 
 - `desktop/src-tauri/tauri.conf.json` 里没有 `certificateThumbprint` / `signCommand`；
 - 本机 Windows 实测 `cd desktop && npm run build` 产出
-  `soapbot_0.1.1_x64-setup.exe`（47.48 MiB），`installer.nsi` 把冻结后的后端写进
+  `soapbot_0.1.0_x64-setup.exe`（47.48 MiB），`installer.nsi` 把冻结后的后端写进
   `$INSTDIR\binaries\soapbot-backend.exe`；
-- CI 有 `desktop-bundle` job（Windows runner，`workflow_dispatch` 或 `v*` tag 触发），
+- CI 有 `desktop-bundle` job（Windows runner，`workflow_dispatch` 触发；**tag 不会触发它，发布也不在 CI**），
   产出未签名安装包并上传 artifact。
 
 **证书到位后要改的地方只有两处**，不需要动业务代码：
@@ -118,13 +118,13 @@ cd desktop && npm run build -- --bundles nsis --config src-tauri/tauri.release.j
 
 # 2. 生成 latest.json（缺 .sig、版本对不上、包被截断都会拒绝生成）
 cd .. && python scripts/build_update_manifest.py \
-  --artifact "desktop/src-tauri/target/release/bundle/nsis/soapbot_0.1.1_x64-setup.exe" \
-  --version 0.1.1 --notes "这一版改了什么"
+  --artifact "desktop/src-tauri/target/release/bundle/nsis/soapbot_0.1.0_x64-setup.exe" \
+  --version 0.1.0 --notes "这一版改了什么"
 
 # 3. 三个文件附加到同一个 release：安装包、.sig、latest.json
-gh release create v0.1.1 \
-  "desktop/src-tauri/target/release/bundle/nsis/soapbot_0.1.1_x64-setup.exe" \
-  "desktop/src-tauri/target/release/bundle/nsis/soapbot_0.1.1_x64-setup.exe.sig" \
+gh release create v0.1.0 \
+  "desktop/src-tauri/target/release/bundle/nsis/soapbot_0.1.0_x64-setup.exe" \
+  "desktop/src-tauri/target/release/bundle/nsis/soapbot_0.1.0_x64-setup.exe.sig" \
   "desktop/src-tauri/target/release/bundle/nsis/latest.json"
 ```
 

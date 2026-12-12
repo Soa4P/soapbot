@@ -134,7 +134,7 @@ diff 或 PR 正文里的提示注入影响判断。因此：
 
 六道必需检查（读自 `branches/master/protection`，不是凭印象）是
 `backend (ubuntu-latest, 3.12)`、`backend (windows-latest, 3.12)`、`frontend`、
-`desktop`、`package`、`review`。`types` 是咨询性类型检查、`desktop-bundle` 按需触发，
+`desktop`、`package`、`review`。`types` 是咨询性类型检查、`desktop-bundle` 按需触发（`workflow_dispatch`；发版不在 CI），
 两者都不在必需列表里。
 
 AI 审查的 `review` job 在 `AI_REVIEW_MODE=observe`（默认）下只评论、只打标签，job 恒绿；

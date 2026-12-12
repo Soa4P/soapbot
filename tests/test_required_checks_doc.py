@@ -106,9 +106,11 @@ LINE_START = re.compile(r"^\s*(?:[0-9]+[.)]|[-*+]\s|\||#)")
 LEAF_NAMES: tuple[str, ...] = tuple(check.split(" (")[0] for check in REQUIRED_CHECKS)
 
 #: Jobs that exist in ``.github/workflows/ci.yml`` but are *not* required: ``types`` is
-#: advisory and ``desktop-bundle`` is triggered on demand. Listing one of these as a
-#: merge condition is wrong in the same way as omitting a required one.
-NON_REQUIRED_JOBS: tuple[str, ...] = ("types", "desktop-bundle", "release")
+#: advisory and ``desktop-bundle`` runs on demand. Listing one of these as a merge
+#: condition is wrong in the same way as omitting a required one. (``release`` is gone:
+#: publishing moved out of CI — the updater key never enters it; see
+#: ``tests/test_workflow_pinning.py``.)
+NON_REQUIRED_JOBS: tuple[str, ...] = ("types", "desktop-bundle")
 
 _BACKTICKED = re.compile(r"`([^`]+)`")
 
