@@ -7,6 +7,17 @@ import { t } from '@/i18n'
 import { datetime, fromNow, num, uptime, untilFuture } from '@/lib/format'
 import { useAsync } from '@/lib/useAsync'
 
+/**
+ * A job whose `next_run_at` is already in the past is not broken: APScheduler keeps the
+ * due time while the previous tick is still executing (`max_instances=1`). "已到期"
+ * reads like a failure; "已到点，等待执行" says what is happening.
+ */
+function scheduleWhen(ts: unknown): string {
+  const value = Number(ts ?? 0)
+  if (value && value <= Date.now() / 1000) return t('time.dueNow')
+  return untilFuture(ts)
+}
+
 const runtime = useAsync(() => api.runtime())
 
 // --- external tools (MCP) ---------------------------------------------------
@@ -135,7 +146,7 @@ const counters = computed(() => [
               <td>{{ job.name }}</td>
               <!-- A middot, not full-width parentheses: the full-width form is Chinese
                    typography and looks wrong around Latin digits in the English panel. -->
-              <td v-if="job.next_run_at">{{ datetime(job.next_run_at) }} · {{ untilFuture(job.next_run_at) }}</td>
+              <td v-if="job.next_run_at">{{ datetime(job.next_run_at) }} · {{ scheduleWhen(job.next_run_at) }}</td>
               <td v-else class="faint">—</td>
             </tr>
           </tbody>
@@ -162,7 +173,7 @@ const counters = computed(() => [
             <tr v-for="job in cronJobs" :key="`${job.plugin}:${job.name}`">
               <td class="key">{{ job.plugin }}</td>
               <td>{{ job.name }}</td>
-              <td>{{ untilFuture(job.next_run_at) }}</td>
+              <td>{{ scheduleWhen(job.next_run_at) }}</td>
             </tr>
           </tbody>
         </table>

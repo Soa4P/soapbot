@@ -134,8 +134,18 @@ document.getElementById('retry').addEventListener('click', () => {
   void probe()
 })
 
-document.getElementById('open').addEventListener('click', () => {
-  window.location.replace(panel)
+document.getElementById('open').addEventListener('click', async () => {
+  // Re-probe at the moment of navigation, not just at page load. The boot probe can be
+  // minutes old; if the backend died and another process took the port in between,
+  // navigating now would hand a trusted window to whatever is listening — the exact
+  // S-FE-07 shape. `null` means there is no shell bridge (page opened in a browser),
+  // where the probe cannot run at all and navigation is the development fallback.
+  const verdict = await probeIdentity()
+  if (verdict === null || verdict.ok) {
+    window.location.replace(panel)
+    return
+  }
+  void probe()
 })
 
 document.getElementById('copy').addEventListener('click', () => {
@@ -162,17 +172,30 @@ async function init() {
     } catch (error) {
       console.error('tauri invoke failed, using defaults', error)
     }
-    // The tray's "复制重启命令" cannot reach the clipboard itself without a plugin, so it
-    // asks this page to do it — the page is already allowed to.
-    await tauri.event?.listen?.('soapbot://copy-restart', (event) => {
-      commandEl.textContent = event.payload
-      void copyCommand()
-    })
-    // 壳的「检查更新」是显式动作，事件可能在 init 之前就发出（用户点了托盘）。
-    // Tauri 的 event 系统对已发出的事件不等订阅者，所以首帧先留空、之后的每条都显示。
-    await tauri.event?.listen?.('soapbot://update', (event) => {
-      showUpdate(event.payload)
-    })
+    // Both listeners are wrapped: `core:event` is a capability, and a capability can go
+    // missing. It did once — no capability file shipped, `listen` rejected, and because
+    // these calls used to sit outside a try the whole init aborted before the probe ran:
+    // the window sat on "正在检查本机服务…" forever, even with a healthy backend. A
+    // missing permission must degrade to "no update status line", not to a dead shell.
+    try {
+      // The tray's "复制重启命令" cannot reach the clipboard itself without a plugin, so
+      // it asks this page to do it — the page is already allowed to.
+      await tauri.event?.listen?.('soapbot://copy-restart', (event) => {
+        commandEl.textContent = event.payload
+        void copyCommand()
+      })
+    } catch (error) {
+      console.error('copy-restart listener unavailable', error)
+    }
+    try {
+      // 壳的「检查更新」是显式动作，事件可能在 init 之前就发出（用户点了托盘）。
+      // Tauri 的 event 系统对已发出的事件不等订阅者，所以首帧先留空、之后的每条都显示。
+      await tauri.event?.listen?.('soapbot://update', (event) => {
+        showUpdate(event.payload)
+      })
+    } catch (error) {
+      console.error('update listener unavailable', error)
+    }
   }
   document.getElementById('port').textContent = new URL(panel).port || '6185'
   void probe()

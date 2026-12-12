@@ -10,6 +10,53 @@
 
 ## [Unreleased]
 
+### 面板：NapCat 文案退场、loopback 凭据边界说清楚、调度器「已到期」改词
+
+- **首次运行检查第 ② 步还在教用户装 NapCat**（`napcat.napneko.icu`，并去它的「网络配置」
+  开 WebSocket）。那个上游仓库已被清空、社区镜像不可信，这条指引等于把人引向不可信来源。
+  改为：官方机器人（q.qq.com 申请 AppID/Secret）或自备 `soapbot.protocol` / OneBot 11 桥；
+  可复制的地址保留，但改称「OneBot 11 桥的默认出站地址」。「已配置但未连上」的排查提示同步改词。
+- **协议端卡片加来源警告**：`napcat.hint` 明确「只适用于你自建的可信 NapCat，社区镜像不可信，
+  推荐官方机器人或自备协议端」——功能保留，但不再被读成推荐。
+- **安全审计页把服务端英文 401 原文贴成红条**（`a credential is required`）。loopback 会话
+  按设计是只读 member，这一页对它是不可读而非故障：现在按 401/403 显示本地化卡片
+  「这一页需要令牌凭据」+ `soapbot token`，真实错误（5xx）仍走错误条。`useAsync` 增加
+  `errorStatus` 以区分二者（原先只有消息字符串）。
+- **运行状态页「已到期」改为「已到点，等待执行」**：上一轮 tick 仍在执行时 APScheduler 的
+  `next_run` 就停在到期点，这是调度行为，不是故障；「已到期」读起来像挂了。
+- 测试 +2（`SecurityView.spec.ts`：401 显示凭据卡片且不出现英文原文、500 仍显示错误条）；
+  webui 69 项通过，`typecheck`/`lint`/`build` 全绿并重建 dist。
+
+### 修复：桌面壳没有 capability 文件，页面停在「正在检查本机服务…」
+
+Tauri 2 在**没有任何 capability 文件**时不给 webview 任何 `core:` 权限——它不会退回到
+`core:default`。本仓一直以为「没有权限文件 = 只有默认 core 集合」，于是：
+
+- `shell.json` 不存在 → `tauri.event.listen('soapbot://update')` 被拒；
+- 那两行 `listen` 不在 `try` 里 → `init()` 直接中断，**`probe()` 从未执行**；
+- 窗口永远停在静态文案「正在检查本机服务…」，即使 6185 上的后端完全健康；
+- 托盘「检查更新」发出的事件没有订阅者，状态行也永远不出现。
+
+这是真机上跑出来才发现的（本地端点演示）：壳页面整个生命周期从未走过第一次探测。
+
+修复：
+- 新增最小 capability `capabilities/shell.json`：只授 **`core:event:default`**（页面
+  唯一的 IPC 需求），不授 fs/shell/http，也不给 `core:default`。
+- `init()` 里两处 `listen` 各自包 `try/catch`：将来权限再回退时，退化的是「没有更新
+  状态行」，而不是整个壳卡死。
+- 「打开面板」改为**点击时重新探测**：页面加载时的结论可能已经过时，端口被别的进程
+  抢走后再导航，等于把受信窗口交给它（S-FE-07 的原始形状）。
+- `probe_panel` 改为 async + `spawn_blocking`：它是阻塞 socket，原来跑在 IPC 线程上，
+  一个「连上但不回话」的端口能把所有命令卡住 3 秒。
+- Windows 上 `Update::install()` 会 `process::exit(0)` 再让安装器重启我们，原来在其后
+  的「已安装，正在重启」+`app.restart()` 是**不可达的死代码**；改为仅非 Windows 编译，
+  状态行最后一句如实写成「下载完成，正在校验签名并启动安装程序…」。
+- `check_desktop.py` 的能力面门禁从「没有文件也算过」改为：**必须有 capability 文件**、
+  必须授予 `core:event`、且每条权限都必须是 `core:event:*`（加权限必须走审核）。
+  新增 3 条反向用例（缺文件 / 缺 event / 放宽到 core:default）。
+
+测试 +3（`tests/test_desktop_config.py`），Rust 7 项不变。
+
 ### CI：删掉永远跑不到的 `release` job（tag 从不触发 ci）
 
 `on.push` 只列了 `branches`，**tag push 不匹配任何触发器**，所以 `desktop-bundle` 与

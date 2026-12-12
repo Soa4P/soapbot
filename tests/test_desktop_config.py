@@ -279,13 +279,13 @@ def test_a_shell_or_fs_plugin_is_rejected(shell: Path) -> None:
 def test_a_capability_granting_filesystem_access_is_rejected(shell: Path) -> None:
     """The permission is what the frontend can actually call, so it is checked too."""
     capabilities = shell / "src-tauri" / "capabilities"
-    capabilities.mkdir()
-    (capabilities / "default.json").write_text(
+    capabilities.mkdir(exist_ok=True)
+    (capabilities / "bad.json").write_text(
         json.dumps(
             {
-                "identifier": "default",
+                "identifier": "bad",
                 "windows": ["main"],
-                "permissions": ["core:default", "fs:allow-read-text-file"],
+                "permissions": ["core:event:default", "fs:allow-read-text-file"],
             }
         ),
         encoding="utf-8",
@@ -296,6 +296,55 @@ def test_a_capability_granting_filesystem_access_is_rejected(shell: Path) -> Non
     assert not finding.ok
     assert finding.code == "capabilities.no_shell_fs"
     assert "fs:allow-read-text-file" in finding.evidence
+
+
+def test_a_missing_capability_file_is_rejected(shell: Path) -> None:
+    """Tauri 2 grants nothing without a capability file — not even core:default.
+
+    This is the state the shell shipped in once: `event.listen` rejected, `init()`
+    aborted before the boot probe, and the window sat on "正在检查本机服务…" while the
+    backend was healthy behind it. "No file" must fail the gate, not pass as minimal.
+    """
+    capabilities = shell / "src-tauri" / "capabilities"
+    for path in capabilities.glob("*.json"):
+        path.unlink()
+
+    finding = check_desktop.check_capabilities()
+
+    assert not finding.ok
+    assert finding.code == "capabilities.missing"
+
+
+def test_a_capability_without_event_permission_is_rejected(shell: Path) -> None:
+    capabilities = shell / "src-tauri" / "capabilities"
+    for path in capabilities.glob("*.json"):
+        path.unlink()
+    (capabilities / "empty.json").write_text(
+        json.dumps({"identifier": "empty", "windows": ["main"], "permissions": []}),
+        encoding="utf-8",
+    )
+
+    finding = check_desktop.check_capabilities()
+
+    assert not finding.ok
+    assert finding.code == "capabilities.event"
+
+
+def test_a_widened_core_permission_is_rejected(shell: Path) -> None:
+    """`core:default` is broader than the page needs; widening it must be a review event."""
+    capabilities = shell / "src-tauri" / "capabilities"
+    (capabilities / "wide.json").write_text(
+        json.dumps(
+            {"identifier": "wide", "windows": ["main"], "permissions": ["core:default"]}
+        ),
+        encoding="utf-8",
+    )
+
+    finding = check_desktop.check_capabilities()
+
+    assert not finding.ok
+    assert finding.code == "capabilities.widened"
+    assert "core:default" in finding.evidence
 
 def test_a_new_ipc_command_is_rejected(shell: Path) -> None:
     """app commands bypass the capability ACL, so the registration itself is the gate."""

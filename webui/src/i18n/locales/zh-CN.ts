@@ -176,6 +176,7 @@ export default {
   'time.hoursAgo': '{n} 小时前',
   'time.daysAgo': '{n} 天前',
   'time.expired': '已到期',
+  'time.dueNow': '已到点，等待执行',
   'time.secondsIn': '{n} 秒后',
   'time.minutesIn': '{n} 分钟后',
   'time.hoursIn': '{n} 小时后',
@@ -524,6 +525,9 @@ export default {
   'security.allowListHint':
     '名单与下面的开关都只来自服务端配置，页面只读；改完 .env 后重启生效。开启 trust_protocol_roles 表示信任协议端在消息里声明的角色：',
   'security.trustWarn': '开启时协议端可以在消息里声明角色 —— 仅在完全可信的传输上才应开启。',
+  'security.needsCredentialTitle': '这一页需要令牌凭据',
+  'security.needsCredentialBody':
+    '审计流与完整性信号只对持有令牌的 ADMIN 及以上开放。当前是 loopback 只读会话（member）——本机直连能让面板打开，但读不到这些内容，这是有意的：一条被本机进程偷到的只读通道不应该顺带看到全量审计。在服务器上执行下面的命令取得令牌，用它登录面板后再回到这一页。',
 
   // ---------------------------------------------------------------- 05 memory
   'memory.entries': '记忆条目',
@@ -969,7 +973,7 @@ export default {
   // ------------------------------------------------------------ 协议端（NapCat）
   'napcat.title': '第一步：让 QQ 上线',
   'napcat.hint':
-    'QQ 不是直接连到这里的，中间需要一个协议端（NapCat）。这台机器有 Docker 时，下面的按钮会替你启动它并把登录二维码显示出来，用手机 QQ 扫一下就完成登录。',
+    'QQ 不是直接连到这里的，中间需要一个协议端。**注意**：NapCat 的上游仓库已被清空、社区镜像不可信——推荐用官方机器人或自备 soapbot.protocol 协议端；下面的按钮只适用于你已经在自己的机器上建好的可信 NapCat（需要 Docker），它会把登录二维码显示出来。',
   'napcat.noDocker':
     '这台机器没有 Docker，面板自己没权限安装（它跑在非 root 账号下）。在服务器上执行：sudo python3 scripts/bootstrap.py --with-napcat —— 它会装 Docker、拉起 NapCat 并在这里显示二维码。已经手工装好 NapCat 的话，直接点「打开 NapCat WebUI」扫码，再回来点「扫描本机协议端」。',
   'napcat.absent': '还没有启动',
@@ -1159,7 +1163,7 @@ export default {
   'setup.step1':
     '① 弄一把模型 Key：DeepSeek 的在 platform.deepseek.com/api_keys 申请，充几块钱就够；想用通义/OpenAI/本地 Ollama 也行。',
   'setup.step2':
-    '② 装 NapCat 并登录机器人自己的 QQ（napcat.napneko.icu）。装完在它的「网络配置」里开一个 WebSocket 服务器，地址就是默认的这个：',
+    '② 选一条 QQ 接入路径：官方机器人（在 q.qq.com 申请 AppID/Secret，见 docs/qq-official-setup.md）；或你自备的协议端（soapbot.protocol / OneBot 11 桥，见 docs/protocol-end.md）。下面的地址是 OneBot 11 桥的默认出站地址：',
   'setup.step3':
     '③ 回第 07 页，Provider 和接入两行各点一次「测试」：一个显示「可达」，另一个显示「已握手，OneBot 有应答」，然后去 QQ 里发一句话。',
   'setup.copy': '复制',
@@ -1177,7 +1181,7 @@ export default {
   'setup.adaptersMissing': '没有接入端：服务在跑，但收不到任何 QQ 消息。',
   'setup.online': '适配器在线',
   'setup.onlineOk': '至少一个适配器已连上协议端。',
-  'setup.onlineMissing': '已配置但未连上：确认 NapCat 已启动、地址与令牌一致。',
+  'setup.onlineMissing': '已配置但未连上：确认协议端已启动、地址与令牌一致。',
   'setup.startup': '启动无错误',
   'setup.startupOk': '启动日志里没有构造错误。',
   'setup.startupMissing': '启动时记录了 {n} 个错误，适配器可能根本没被创建。',
