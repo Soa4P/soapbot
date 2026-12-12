@@ -579,6 +579,9 @@ export const api = {
   // only "reorder" call is the sandbox check, which writes nothing.
   pipelineTopology: () => request<PipelineTopology>('/api/pipeline/topology'),
   pipelineTraces: (limit = 50) => request<TraceResponse>(`/api/pipeline/traces?limit=${limit}`),
+  /** Durable, metadata-only history. Summaries, not full traces: no text, no stages. */
+  pipelineTraceHistory: (limit = 100) =>
+    request<TraceHistoryResponse>(`/api/pipeline/traces/history?limit=${limit}`),
   pipelineTrace: (traceId: string) =>
     request<MessageTrace>(`/api/pipeline/traces/${encodeURIComponent(traceId)}`),
   pipelineMetrics: (limit = 720) =>
@@ -762,7 +765,42 @@ export interface TraceSummary {
   p95_ms: number
   max_ms: number
   historical: boolean
+  /** Why the ring cannot be replayed even when history is persisted: rows are
+   * summaries (no stage list, no text), so `false` stays `false`. */
+  recoverable?: boolean
+  /** Durable index state. Absent on runtimes built without a database. */
+  persistence?: {
+    enabled: boolean
+    retention_days?: number
+    queued?: number
+    written?: number
+    dropped?: number
+    purged?: number
+    failed_batches?: number
+    running?: boolean
+  }
   note: string
+}
+
+export interface TraceHistoryRow {
+  trace_id: string
+  ts: number
+  session_key: string
+  total_ms: number
+  halted: boolean
+  halt_reason: string
+  slowest_stage: string
+  slowest_ms: number
+  stage_count: number
+  boot_id: string
+}
+
+export interface TraceHistoryResponse {
+  traces: TraceHistoryRow[]
+  retention_days: number
+  /** `metadata_only` — stated by the server so the panel can say it out loud. */
+  detail: string
+  persistence?: TraceSummary['persistence']
 }
 
 export interface TraceResponse {

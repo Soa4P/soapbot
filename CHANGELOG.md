@@ -10,6 +10,36 @@
 
 ## [Unreleased]
 
+### 面板：09 页展示落库的历史摘要（#188 的读侧）
+
+轨迹持久化落了库，但只有 API——运营者在面板里看不到。09 页新增「历史摘要」区：
+
+- 只在**能读到**的时候出现：需要 token 会话（ADMIN/OWNER）且运行时真的挂了持久化。
+  成员或 loopback 会话看到表格再吃 403/401，只会把页面读成坏的，而不是读成权限边界。
+- 不随页面加载而请求：这个端点跨会话过滤，给每个打开页面的人打一次查询是没人要的。
+- 表格列：时间 / 会话 / 总耗时 / 中止原因 / 最慢环节 / 环节数，并写明「仅摘要」与保留天数。
+- 徽标「保留 N 条 · 重启即清空」在启用持久化后改为「内存保留 N 条 · 历史摘要已落库」——
+  原来的文案在 #188 之后已经不准确。
+
+测试 +4（`webui/src/views/PipelineView.spec.ts`）；`npm run typecheck/lint/test/build` 全绿并重建 dist。
+
+### 安全：停用账号立即吊销其既有令牌（S-AUTH-06 残项收口）
+
+账号与存档入口每次按 subject 回查账号状态，但**只按角色判定**的 MEMBER 端点
+（`/api/pipeline` 的 traces/metrics 一类）从不看账号行——被停用的成员在这类端点上
+仍能用到令牌自然过期，最长 72 小时。
+
+- `security/revocation.py` 新增 **per-subject 截止时间**（`revoke_subject`）：写一条
+  `subject -> issued_before`，令牌校验时按 `sub` 比对，`iat` 不晚于截止时间即拒绝。
+  文件已有原子写与 0600 语义，新键随 `subjects` 一起持久化。
+- 停用账号时写入截止时间；**重新启用不清除**——旧会话要重新登录换来，清除等于把它们复活。
+  截止时间单调（重复停用不会往回退），整秒对齐（否则同秒签发的替换令牌也会被误杀）。
+- `TokenService.verify` 把 `subject` 传给吊销查询；`/api/auth/revocations` 的快照多一份
+  `subjects`，面板能回答「这个成员的会话为什么停了」。
+
+测试 +7（5 项 subject 吊销语义：停用即失效/重登可用/只影响该 subject/重启后仍失效/单调；
+2 项路由接线：停用写截止时间、启用不清除）。
+
 ### CI：哈希锁在 Linux 上实装 + 索引里两个文件不授予任何东西
 
 - **CI 的 ubuntu backend 把 `requirements.lock` 装进一次性 venv**（`--require-hashes`），

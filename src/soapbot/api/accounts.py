@@ -347,6 +347,14 @@ async def set_status(
             actor=actor,
         )
         raise HTTPException(status_code=400, detail=exc.message) from exc
+    if updated.status == "disabled":
+        # Kill the tokens this account already holds. The account and archive endpoints
+        # re-read the row on every request, but a role-only endpoint (diagnostics,
+        # metrics) never does — without this cut-off those tokens would keep working
+        # until expiry, up to 72h after the operator disabled the account (S-AUTH-06).
+        revocations = _auth_state(request).revocations
+        if revocations is not None:
+            revocations.revoke_subject(str(updated.id))
     _audit(
         action="account_status",
         outcome="allow",

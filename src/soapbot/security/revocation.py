@@ -8,10 +8,14 @@ operator did. Rotating ``SOAPBOT_JWT_SECRET`` was the only remedy, and it logs o
 session at once — so in practice nobody used it.
 
 Two mechanisms, because "revoke this session" and "revoke everything" are different
-requests:
+requests, plus a third that account disabling needs:
 
 * **Per-token** — ``jti`` recorded with its expiry. Cheap, precise, what a logout button
   means.
+* **Per-subject** — a cut-off per account. Disabling an account must kill the tokens it
+  already holds, not only stop new logins: a role-only endpoint (diagnostics, metrics)
+  never looks at the account row, so those tokens would otherwise keep working until they
+  expire (audit S-AUTH-06).
 * **All tokens** — a single ``revoked_before`` timestamp. Any token issued at or before it
   is refused, including ones the operator has no ``jti`` for. This is the "the key may be
   compromised" button, and it must work without knowing which tokens exist.
@@ -50,6 +54,12 @@ class RevocationStore:
         """``jti -> exp``. The expiry is kept so entries can be pruned once the token
         would have expired anyway: keeping them forever makes the file grow without
         bound, and a revocation list that needs maintenance gets deleted instead."""
+        self._subjects: dict[str, float] = {}
+        """``subject -> issued_before``. Every token for that account with ``iat`` at or
+        before the cut-off is refused; tokens minted after it (a re-enabled account
+        signing in again) are valid. One entry per account that was ever disabled, which
+        is bounded by the number of accounts — no pruning needed, and clearing an entry
+        would resurrect exactly the tokens this exists to kill."""
         self._revoked_before: float = 0.0
 
     # ------------------------------------------------------------------ persistence
@@ -80,6 +90,13 @@ class RevocationStore:
                     self._entries[str(jti)] = int(exp)
                 except (TypeError, ValueError):
                     continue
+        subjects = raw.get("subjects")
+        if isinstance(subjects, dict):
+            for subject, cut_off in subjects.items():
+                try:
+                    self._subjects[str(subject)] = float(cut_off)
+                except (TypeError, ValueError):
+                    continue
         try:
             self._revoked_before = float(raw.get("revoked_before") or 0.0)
         except (TypeError, ValueError):
@@ -90,6 +107,7 @@ class RevocationStore:
             "schema": _SCHEMA,
             "revoked_before": self._revoked_before,
             "tokens": dict(sorted(self._entries.items())),
+            "subjects": dict(sorted(self._subjects.items())),
         }
         data = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -109,11 +127,21 @@ class RevocationStore:
         tighten(self.path, what="token revocation record")
 
     # --------------------------------------------------------------------- queries
-    def is_revoked(self, jti: str, issued_at: int, *, now: float | None = None) -> bool:
-        """Whether a token is revoked, by id or by the global cut-off."""
+    def is_revoked(
+        self, jti: str, issued_at: int, *, now: float | None = None, subject: str = ""
+    ) -> bool:
+        """Whether a token is revoked, by id, by its account's cut-off, or globally."""
         self.load()
         if jti and jti in self._entries:
             return True
+        if subject:
+            cut_off = self._subjects.get(str(subject))
+            # ``<=`` here, unlike the global ``<`` below: the per-subject cut-off is
+            # written by *disabling an account*, and a token minted in the same second
+            # belongs to that session. There is no bootstrap credential riding on this
+            # comparison, so the boundary can be the safe direction.
+            if cut_off is not None and issued_at <= cut_off:
+                return True
         # Strictly ``<``, and the boundary is deliberate. ``revoke-all`` means "everything
         # issued before now"; the token the operator is handed back on the same second is
         # *not* before now, and treating it as revoked would log them straight back out —
@@ -137,6 +165,12 @@ class RevocationStore:
                 {"jti": jti, "expires_at": exp, "expired": exp <= moment}
                 for jti, exp in sorted(self._entries.items(), key=lambda kv: kv[1])
             ],
+            # Account ids whose tokens were cut off. Shown so "why did this member's
+            # session stop" has an answer on the security page instead of a guess.
+            "subjects": [
+                {"subject": subject, "revoked_before": cut_off}
+                for subject, cut_off in sorted(self._subjects.items())
+            ],
         }
 
     # -------------------------------------------------------------------- mutation
@@ -153,6 +187,30 @@ class RevocationStore:
         self._entries[jti] = max(int(exp or 0), moment)
         self._flush()
         return True
+
+    def revoke_subject(self, subject: str, *, now: float | None = None) -> float:
+        """Cut off every token already issued to one account. Returns the cut-off.
+
+        Called when an account is disabled. It is deliberately *not* cleared when the
+        account is re-enabled: the tokens that existed at disable time must stay dead,
+        and a fresh login mints one with a later ``iat``. Clearing the entry would
+        resurrect exactly the sessions this is meant to end.
+
+        Whole seconds, for the same reason as ``revoke_all``: ``iat`` is whole seconds,
+        and a fractional cut-off would also kill the token minted right after a
+        re-enable in the same second.
+        """
+        self.load()
+        key = str(subject)
+        if not key:
+            return 0.0
+        moment = int(time.time() if now is None else now)
+        previous = self._subjects.get(key, 0.0)
+        # Monotonic: disabling twice must not move the cut-off *backwards*.
+        self._subjects[key] = max(previous, float(moment))
+        self._flush()
+        logger.info("tokens for subject %s revoked up to %.0f", key, moment)
+        return self._subjects[key]
 
     def revoke_all(self, *, now: float | None = None) -> float:
         """Invalidate every token issued up to now. Returns the cut-off timestamp.

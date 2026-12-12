@@ -198,7 +198,72 @@ def test_snapshot_exposes_no_token_material(tmp_path: Path) -> None:
     payload = store.snapshot()
 
     assert payload["count"] == 1
-    assert set(payload) == {"revoked_before", "count", "tokens"}
+    assert set(payload) == {"revoked_before", "count", "tokens", "subjects"}
     assert set(payload["tokens"][0]) == {"jti", "expires_at", "expired"}
+    assert payload["subjects"] == []
     # The jti is an opaque id, not the token; but bound its exposure anyway.
     assert json.dumps(payload).count("secret-jti-value") == 1
+
+
+# ------------------------------------------------------- per-subject (S-AUTH-06)
+def test_disabling_an_account_revokes_the_tokens_it_already_holds(tmp_path: Path) -> None:
+    """A role-only endpoint never reads the account row, so the cut-off is the fix.
+
+    The account and archive routes re-check the row per request; diagnostics and metrics
+    only look at the role. Without this, disabling a member left their token working on
+    those endpoints until expiry (up to 72h) — audit S-AUTH-06.
+    """
+    store = _store(tmp_path)
+    service = _service(tmp_path, store)
+
+    token, claims = service.issue("7", role="member")
+    assert service.verify(token).subject == "7"
+
+    store.revoke_subject("7", now=claims.issued_at)
+
+    with pytest.raises(TokenError, match="revoked"):
+        service.verify(token)
+
+
+def test_a_token_issued_after_the_subject_cut_off_works(tmp_path: Path) -> None:
+    """Re-enabling an account must not require clearing the cut-off — and must not
+    resurrect the sessions that existed at disable time."""
+    store = _store(tmp_path)
+    service = _service(tmp_path, store)
+
+    store.revoke_subject("7", now=int(time.time()) - 60)
+    fresh, _ = service.issue("7", role="member")
+
+    assert service.verify(fresh).subject == "7"
+
+
+def test_subject_revocation_is_scoped_to_that_subject(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    service = _service(tmp_path, store)
+
+    other, _ = service.issue("8", role="member")
+    store.revoke_subject("7", now=int(time.time()) + 5)
+
+    assert service.verify(other).subject == "8"
+
+
+def test_subject_revocation_survives_a_restart(tmp_path: Path) -> None:
+    """The file is the only memory here; a restart must not un-revoke a disabled member."""
+    store = _store(tmp_path)
+    service = _service(tmp_path, store)
+    token, claims = service.issue("7", role="member")
+    store.revoke_subject("7", now=claims.issued_at)
+
+    restarted = _store(tmp_path)
+    service_again = _service(tmp_path, restarted)
+    with pytest.raises(TokenError, match="revoked"):
+        service_again.verify(token)
+
+
+def test_subject_revocation_is_monotonic(tmp_path: Path) -> None:
+    """Two disables must not move the cut-off backwards and re-admit old tokens."""
+    store = _store(tmp_path)
+    store.revoke_subject("7", now=1000)
+    store.revoke_subject("7", now=900)
+
+    assert store.snapshot()["subjects"] == [{"subject": "7", "revoked_before": 1000.0}]
