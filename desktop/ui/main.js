@@ -17,7 +17,9 @@ const offline = document.getElementById('card-offline')
 const online = document.getElementById('card-online')
 const commandEl = document.getElementById('command')
 const hintLine = document.getElementById('hint-line')
-const updateLine = document.getElementById('update-line')
+const shellVersion = document.getElementById('shell-version')
+const updateNote = document.getElementById('update-note')
+const updateHint = document.getElementById('update-hint')
 
 /** `window.__TAURI__` exists because `withGlobalTauri` is on in tauri.conf.json. */
 const tauri = window.__TAURI__
@@ -153,15 +155,42 @@ document.getElementById('copy').addEventListener('click', () => {
 })
 
 /**
- * 显示壳推来的更新通道进度。
- *
- * 壳已经决定过一次更新的成败（含签名校验），所以这里不做任何判断：文案原样显示，
- * 只确保状态行在第一次事件时出现。检查是显式的（托盘菜单），因此这一行不会自己
- * 冒出来，也不会在检查结束后自动消失——「已是最新版本」本身就是终态信息。
+ * 打开「更新」窗口。检查、下载、验签、安装都在那个窗口里显示，这里不留状态行：
+ * 本页在面板加载后就没了，而更新恰恰多半是在面板开着的时候去点的。
  */
-function showUpdate(line) {
-  updateLine.textContent = String(line ?? '')
-  updateLine.hidden = false
+document.getElementById('check-update').addEventListener('click', async () => {
+  if (!tauri?.core?.invoke) {
+    updateHint.textContent = '「检查更新」只在桌面壳里可用。'
+    updateHint.hidden = false
+    return
+  }
+  try {
+    updateHint.hidden = true
+    // The command only starts the window (it is created on another thread, because on
+    // Windows a webview made on the main thread deadlocks), so this resolves before the
+    // window is up. A rejection means the request itself was refused.
+    await tauri.core.invoke('open_updater')
+  } catch (error) {
+    console.error('update window unavailable', error)
+    // Fixed sentence: the rejection text is Tauri's, in English, and names internals.
+    updateHint.textContent = '更新窗口没有打开，请从窗口菜单「帮助 → 检查更新」再试一次。'
+    updateHint.hidden = false
+  }
+})
+
+/**
+ * 上次更新的结果，只在安装器重新拉起壳后的那一次启动里有一句。两个版本号都由壳
+ * 写入、并在 Rust 侧按「只含版本号字符」校验过；这里仍然只用 textContent。
+ */
+function showUpdateNote(note, current) {
+  let line = ''
+  if (note?.updated) {
+    line = `已从 ${note.updated.from} 更新到 ${current}。`
+  } else if (note?.incomplete) {
+    line = `上次更新到 ${note.incomplete.target} 没有完成，当前仍是 ${current}。可以再试一次。`
+  }
+  updateNote.textContent = line
+  updateNote.hidden = !line
 }
 
 async function init() {
@@ -172,11 +201,12 @@ async function init() {
     } catch (error) {
       console.error('tauri invoke failed, using defaults', error)
     }
-    // Both listeners are wrapped: `core:event` is a capability, and a capability can go
+    // Both calls are wrapped: `core:event` is a capability, and a capability can go
     // missing. It did once — no capability file shipped, `listen` rejected, and because
     // these calls used to sit outside a try the whole init aborted before the probe ran:
     // the window sat on "正在检查本机服务…" forever, even with a healthy backend. A
-    // missing permission must degrade to "no update status line", not to a dead shell.
+    // missing permission must degrade to "no copy button / no version line", not to a
+    // dead shell.
     try {
       // The tray's "复制重启命令" cannot reach the clipboard itself without a plugin, so
       // it asks this page to do it — the page is already allowed to.
@@ -188,13 +218,14 @@ async function init() {
       console.error('copy-restart listener unavailable', error)
     }
     try {
-      // 壳的「检查更新」是显式动作，事件可能在 init 之前就发出（用户点了托盘）。
-      // Tauri 的 event 系统对已发出的事件不等订阅者，所以首帧先留空、之后的每条都显示。
-      await tauri.event?.listen?.('soapbot://update', (event) => {
-        showUpdate(event.payload)
-      })
+      // The shell's own version, and whether the last update landed. This is a plain
+      // command (no capability needed), so it still works where the listener above did
+      // not.
+      const status = await tauri.core.invoke('update_status')
+      shellVersion.textContent = status.current ?? '—'
+      showUpdateNote(status.note, status.current)
     } catch (error) {
-      console.error('update listener unavailable', error)
+      console.error('update status unavailable', error)
     }
   }
   document.getElementById('port').textContent = new URL(panel).port || '6185'

@@ -30,6 +30,11 @@
     "targets": ["nsis"],
     "icon": ["icons/32x32.png", "icons/128x128.png", "icons/icon.ico"],
     "resources": ["binaries/"],
+    "windows": {
+      "nsis": {
+        "installerHooks": "./windows/installer-hooks.nsh"
+      }
+    },
     "shortDescription": "soapbot 控制台桌面壳",
     "longDescription": "打开本机 soapbot 控制台。后端未启动时给出启动命令，而不是一块白屏。"
   },
@@ -38,7 +43,8 @@
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDk1MjRDRTYwRTYxNzJCODYKUldTR0t4Zm1ZTTRrbFZnbGQ4aU5lNjFmMnZXQmFKNW5IdlVRTkRMSTZGTUFrTXZMKzk3NmZ3ZGgK",
       "endpoints": [
         "https://github.com/Soa4P/soapbot/releases/latest/download/latest.json"
-      ]
+      ],
+      "requireSignedVersion": true
     }
   }
 }

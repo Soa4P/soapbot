@@ -111,24 +111,56 @@ Tauri 有两套完全不同的签名，**不要混**：
 
 ### 本机发一版更新的步骤
 
+版本号只写一次。`scripts/check_version_consistency.py` 会核对这个 `VERSION=` 与
+`pyproject.toml` 等六处声明、以及 `CHANGELOG.md` 里对应的段落是否一致——它曾经不一致过
+（一次合并把这里的命令悄悄改回了 0.1.0），所以照抄下面的命令不会再发出一个版本号对不
+上的 `latest.json`。
+
 ```bash
-# 1. 带私钥打包（overlay 打开 createUpdaterArtifacts，缺密钥会直接失败而不是产出半套）
+# 0. 与 pyproject.toml 等六处声明一致
+VERSION=0.1.1
+
+# 1. 先把后端冻进安装包。安装包里的面板是 PyInstaller 打进去的那一份，不是仓库里
+#    的——跳过这一步，发出去的就是上一版的面板配这一版的壳。
+python desktop/sidecar/build.py
+
+# 2. 带私钥打包（overlay 打开 createUpdaterArtifacts，缺密钥会直接失败而不是产出半套）
 export TAURI_SIGNING_PRIVATE_KEY="$(cat ~/.soapbot/desktop-updater.key)"
-cd desktop && npm run build -- --bundles nsis --config src-tauri/tauri.release.json
+cd desktop && npm run build -- --bundles nsis --config src-tauri/tauri.release.json && cd ..
 
-# 2. 生成 latest.json（缺 .sig、版本对不上、包被截断都会拒绝生成）
-cd .. && python scripts/build_update_manifest.py \
-  --artifact "desktop/src-tauri/target/release/bundle/nsis/soapbot_0.1.0_x64-setup.exe" \
-  --version 0.1.0 --notes "这一版改了什么"
+# 3. 生成 latest.json（缺 .sig、版本对不上、包被截断都会拒绝生成）
+python scripts/build_update_manifest.py \
+  --artifact "desktop/src-tauri/target/release/bundle/nsis/soapbot_${VERSION}_x64-setup.exe" \
+  --version "$VERSION" --notes "这一版改了什么"
 
-# 3. 三个文件附加到同一个 release：安装包、.sig、latest.json
-gh release create v0.1.0 \
-  "desktop/src-tauri/target/release/bundle/nsis/soapbot_0.1.0_x64-setup.exe" \
-  "desktop/src-tauri/target/release/bundle/nsis/soapbot_0.1.0_x64-setup.exe.sig" \
+# 4. 三个文件附加到同一个 release：安装包、.sig、latest.json
+gh release create "v${VERSION}" \
+  "desktop/src-tauri/target/release/bundle/nsis/soapbot_${VERSION}_x64-setup.exe" \
+  "desktop/src-tauri/target/release/bundle/nsis/soapbot_${VERSION}_x64-setup.exe.sig" \
   "desktop/src-tauri/target/release/bundle/nsis/latest.json"
 ```
 
-壳里的入口是托盘菜单「检查更新」——**显式触发，没有定时轮询**。下载、验签、安装、重启的每一步都会推一行状态到壳页面；验签失败就停在「下载失败」，不会安装。
+入口有三处，打开的是同一个独立的「更新」窗口：壳页面上的「检查更新」按钮、窗口菜单栏
+的「帮助 → 检查更新」、托盘菜单项。**没有定时轮询**，而且检查只读取清单——要安装必须在
+窗口里再点一次「下载并安装」。下载、校验签名、安装的每一步都显示在那个窗口里；它不会随
+主窗口导航到面板而消失（更新界面曾经是壳页面上的一行状态，而壳的窗口一打开面板就换成
+了远程页面，那一行没有人看得见）。验签失败停在「签名校验未通过」，不会安装。
+
+`requireSignedVersion: true`：清单本身不签名，只有包签。这个开关要求签名里的版本号与
+清单一致，否则改写清单就能做到「新版本号 + 旧包的合法签名」——一次能通过校验的降级。
+它同时意味着**每个要发布的包都必须带版本号签名**：上面的 `npm run build` 会自动带上；
+用别的工具手工签名时要加 `--app-version`。
+
+自托管安装（安装包自带后端、由壳拉起）更新时，壳会在安装器启动前停掉自己拉起的后端：
+安装器就地覆盖文件，而运行中的 exe 无法被打开写入，不停掉就会停在「Error opening file
+for writing」。托管的安装（计划任务 / systemd）不受影响——壳不拥有那个后端。
+
+这一步只有**壳自己发起**的更新才有。手动重装、以及由旧壳发起的应用内更新没有，所以安装器
+也做同一件事：`src-tauri/windows/installer-hooks.nsh`（`bundle.windows.nsis.installerHooks`）
+在 `PREINSTALL` 和 `PREUNINSTALL` 里结束后端。用的是原版安装器对主程序用的那套办法——把
+`binaries\soapbot-backend.exe` 登记进 Restart Manager 会话，关掉占着这个文件的进程（onefile
+sidecar 的引导进程和解释器，映像都是这个文件），不波及别的安装；按映像名结束则会波及。区别
+只有一个：这一步不带提示。主程序仍然先由原版那句提示问过；在那一句上取消，后端不动。
 
 ### CI 没有私钥时会怎样
 
@@ -136,7 +168,7 @@ gh release create v0.1.0 \
 
 **这个仓库不会把私钥放进 CI secret**——项目规则是凭据不入库、不上传，而一份能签更新包的私钥进了 CI，等于任何一次 workflow 改动都能伪造更新。代码里的环境变量分支只是让「将来换成独立发布账号」成为一次配置决定而不是改代码；真要走那条路，需要先改这条规则，并且接受上面的风险。
 
-`scripts/check_desktop.py` 会检查公钥不是占位符、端点必须是 `https://github.com/Soa4P/soapbot/releases/…/latest.json`，所以「端点指到别人的仓库」「退回 http」「公钥忘配」都是红灯，不会拖到发布日才发现。
+`scripts/check_desktop.py` 会检查公钥不是占位符、端点必须是 `https://github.com/Soa4P/soapbot/releases/…/latest.json`、`requireSignedVersion` 已开启、检查与下载设有超时、安装前会释放壳自己拉起的后端，所以「端点指到别人的仓库」「退回 http」「公钥忘配」都是红灯，不会拖到发布日才发现。
 
 ### 换密钥的约束
 
