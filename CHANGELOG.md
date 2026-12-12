@@ -10,6 +10,11 @@
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-13
+
+**替代 v0.1.1 的桌面包。** v0.1.1 的壳点「检查更新」没有反馈、自托管安装上更新卡在
+安装器、启动探测会卡死（#197、#198）。从 v0.1.1 升级直接运行安装包即可，旧版开着也行。
+
 ### 修复：「检查更新」只有托盘一个入口，而且点了没有任何反应
 
 - **窗口里没有更新按钮**。「检查更新」只存在于托盘菜单，而它的全部反馈是往**壳自己的
@@ -132,6 +137,22 @@ release 会成为 `releases/latest`，客户端在其下找不到 `latest.json`�
   `contents: write` 或 `gh release create`——发布只在本机签名后手工做。
 - `delivery-readiness-v2` / `desktop-signing` / `deploy-quickstart` / `CONTRIBUTING`
   四处改为同一口径；`test_required_checks_doc` 的「非必需 job」清单去掉 `release`。
+
+## [0.1.1] - 2026-12-12
+
+**首个带更新签名的桌面包。** Windows 安装包用发布者本机的 minisign 私钥签名
+（`TAURI_SIGNING_PRIVATE_KEY`，私钥不入库、不入 CI、不进备份），`latest.json` 由
+`scripts/build_update_manifest.py` 生成并校验（缺 `.sig` / 版本不符 / 非 PE / 降级
+一律拒绝）。这一版的内容：审计队列 T3–T6 收口（轨迹持久化 / 安装器 `.pth` /
+依赖哈希锁 / 插件 worker 审计钩子）、四个自查缺陷、停用账号即时吊销令牌、
+09 页历史摘要——条目见本节下面各小节。
+
+安装包仍**没有** Authenticode 签名——那是 S-FE-10 的既定决策（需要证书），与本节的
+更新签名是两套东西：前者决定 Windows 是否弹「未知发布者」，后者决定已安装的
+客户端会不会接受一个更新包。
+
+> 这一版带的壳有缺陷：「检查更新」只有托盘入口、点了没有反馈，自托管安装上更新会卡在
+> 安装器。修复见 `[0.1.2]`。
 
 ### 面板：09 页展示落库的历史摘要（#188 的读侧）
 
@@ -2459,22 +2480,6 @@ job（`tests/test_gate_parity.py` 保证两边一致）。
 `tests/test_a11y_gates.py` 三条用例：真实调用必须被抓到、注释里的提及不能误报、仓库当前
 干净。规则按行判断并跳过注释行，这是近似做法，写在函数的 docstring 里。
 
-## [0.1.1] - 2026-12-12
-
-**首个带更新签名的桌面包。** Windows 安装包用发布者本机的 minisign 私钥签名
-（`TAURI_SIGNING_PRIVATE_KEY`，私钥不入库、不入 CI、不进备份），`latest.json` 由
-`scripts/build_update_manifest.py` 生成并校验（缺 `.sig` / 版本不符 / 非 PE / 降级
-一律拒绝）。这一版的内容：审计队列 T3–T6 收口（轨迹持久化 / 安装器 `.pth` /
-依赖哈希锁 / 插件 worker 审计钩子）、四个自查缺陷、停用账号即时吊销令牌、
-09 页历史摘要——条目见上方 `[Unreleased]` 各节。
-
-安装包仍**没有** Authenticode 签名——那是 S-FE-10 的既定决策（需要证书），与本节的
-更新签名是两套东西：前者决定 Windows 是否弹「未知发布者」，后者决定已安装的
-客户端会不会接受一个更新包。
-
-> 这一版带的壳有缺陷：「检查更新」只有托盘入口、点了没有反馈，自托管安装上更新会卡在
-> 安装器。修复见上方 `[Unreleased]`。
-
 ## [0.1.0] - 2026-10-28
 
 首个可 clone、可构建、可部署的版本。
@@ -2552,5 +2557,7 @@ job（`tests/test_gate_parity.py` 保证两边一致）。
 - 额度审批、B 站浏览默认关闭，需显式开启。
 - 清单摘要漂移只报告不阻断（在 `GET /api/plugins` 的 `approval.manifest_changed` 里）。
 
-[Unreleased]: https://example.invalid/soapbot/compare/0.1.0...HEAD
+[Unreleased]: https://example.invalid/soapbot/compare/0.1.2...HEAD
+[0.1.2]: https://example.invalid/soapbot/compare/0.1.1...0.1.2
+[0.1.1]: https://example.invalid/soapbot/compare/0.1.0...0.1.1
 [0.1.0]: https://example.invalid/soapbot/releases/tag/0.1.0
