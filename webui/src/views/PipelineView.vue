@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, onActivated, onDeactivated, onMounted, ref } from 'vue'
 
-import { api, type MessageTrace, type PipelineTopology, type TraceSummary } from '@/api/client'
+import { api, type MessageTrace, type PipelineTopology, type TraceHistoryRow, type TraceSummary } from '@/api/client'
 import EmptyState from '@/components/EmptyState.vue'
 import StageGraph from '@/components/StageGraph.vue'
 import { t } from '@/i18n'
 import { clock, num } from '@/lib/format'
 import { refreshWouldDisrupt } from '@/lib/polling'
+import { useAuthStore } from '@/stores/auth'
 
 /**
  * 09 — pipeline topology plus the trace of one message.
@@ -30,6 +31,42 @@ const live = ref(false)
 /** True while a live tick was skipped, so the header can say so instead of looking stuck. */
 const livePaused = ref(false)
 let timer: number | undefined
+
+const auth = useAuthStore()
+
+/**
+ * Durable history, shown only where it can actually be read.
+ *
+ * The endpoint is ADMIN + credential (it filters across sessions). A member seeing the
+ * section and getting 403 would read the page as broken; a loopback read has no
+ * credential at all and gets the same answer. So the section exists only when the token
+ * session could succeed — and only when the runtime actually attached a durable sink
+ * (`persistence.enabled`), because otherwise the endpoint answers 503 by design.
+ */
+const history = ref<TraceHistoryRow[]>([])
+const historyDays = ref(0)
+const historyError = ref('')
+const historyLoading = ref(false)
+const historyVisible = computed(
+  () =>
+    auth.hasToken &&
+    auth.canReadAuthority &&
+    summary.value?.persistence?.enabled === true,
+)
+
+async function loadHistory(): Promise<void> {
+  historyLoading.value = true
+  try {
+    const body = await api.pipelineTraceHistory(100)
+    history.value = body.traces
+    historyDays.value = body.retention_days
+    historyError.value = ''
+  } catch (err) {
+    historyError.value = (err as Error).message
+  } finally {
+    historyLoading.value = false
+  }
+}
 
 async function loadTopology(): Promise<void> {
   try {
@@ -239,7 +276,11 @@ onActivated(() => {
       <h2>{{ t('pipeline.title') }}</h2>
       <span class="tag">{{ t('common.rows', { n: traces.length }) }}</span>
       <span v-if="summary" class="tag">
-        {{ t('pipeline.kept', { n: summary.traces_kept }) }}
+        {{
+          summary.persistence?.enabled
+            ? t('pipeline.keptPersistent', { n: summary.traces_kept })
+            : t('pipeline.kept', { n: summary.traces_kept })
+        }}
       </span>
       <span class="strip__spacer" />
       <button class="btn ghost" type="button" :disabled="loading" @click="loadTraces()">
@@ -397,6 +438,46 @@ onActivated(() => {
 
         <EmptyState v-else :lead="t('pipeline.pickOne')" />
       </div>
+    </div>
+  </section>
+
+  <section v-if="historyVisible" class="panel">
+    <div class="panel__head">
+      <h2>{{ t('pipeline.historyTitle') }}</h2>
+      <span class="tag">{{ t('pipeline.historyMetaOnly') }}</span>
+      <span v-if="history.length" class="tag">{{ t('common.rows', { n: history.length }) }}</span>
+      <span class="strip__spacer" />
+      <button class="btn ghost" type="button" :disabled="historyLoading" @click="loadHistory()">
+        {{ historyLoading ? t('pipeline.reading') : t('pipeline.historyRead') }}
+      </button>
+    </div>
+    <div class="panel__body">
+      <p class="hint">{{ t('pipeline.historyHint', { days: historyDays || 0 }) }}</p>
+      <div v-if="historyError" class="error-banner" role="alert">{{ historyError }}</div>
+      <EmptyState v-else-if="!history.length" :lead="t('pipeline.historyEmpty')" hint="" />
+      <table v-else class="data">
+        <caption class="visually-hidden">{{ t('pipeline.historyTitle') }}</caption>
+        <thead>
+          <tr>
+            <th scope="col">{{ t('pipeline.colTime') }}</th>
+            <th scope="col">{{ t('pipeline.colSession') }}</th>
+            <th scope="col">{{ t('pipeline.colTotal') }}</th>
+            <th scope="col">{{ t('pipeline.colHalt') }}</th>
+            <th scope="col">{{ t('pipeline.colSlowest') }}</th>
+            <th scope="col">{{ t('pipeline.colStages') }}</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="row in history" :key="row.trace_id">
+            <td class="mono">{{ clock(row.ts) }}</td>
+            <td class="key">{{ row.session_key || t('pipeline.noSession') }}</td>
+            <td class="mono">{{ num(row.total_ms) }} ms</td>
+            <td>{{ row.halted ? row.halt_reason || t('pipeline.stopped') : t('pipeline.completed') }}</td>
+            <td>{{ row.slowest_stage || t('pipeline.unknownStage') }}</td>
+            <td class="mono">{{ row.stage_count }}</td>
+          </tr>
+        </tbody>
+      </table>
     </div>
   </section>
 

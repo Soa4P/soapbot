@@ -243,7 +243,7 @@ soapbot/
 ├── deploy/             # install.sh（一键部署）、Dockerfile 与 docker-compose
 ├── docs/               # 设计记录、安全模型、交付评估
 ├── scripts/            # check_deps.py 等仓库工具
-└── tests/              # pytest（3104 项通过 / 22 项跳过）
+└── tests/              # pytest（3111 项通过 / 22 项跳过）
 ```
 
 ### 各模块的功能定位与实现要点
@@ -303,6 +303,9 @@ soapbot/
   把令牌 subject 还原成账号。
 - `active_account_from_claims`：停用账号不是主体。`authenticate` 只挡住**下一次**登录，
   老 cookie 在过期前仍有效，所以每个读存档的入口都要走这里，否则「停用」只是「不许再登录」。
+- 停用还会在 `security/revocation.py` 写一条 **per-subject 截止时间**（`revoke_subject`），
+  令牌校验时按 `sub` 比对——只按角色判定的端点（诊断/指标）不查账号行，靠这一条同样立即失效。
+  启用时**不清除**截止时间：会话要重新登录换来，而不是被复活。
 - 这一层**不 import 适配器**：存档能读不能发，靠调用图而不是注释保证。
 
 **`security/` — 防护层**

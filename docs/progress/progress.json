@@ -3899,7 +3899,7 @@
       "id": "a24",
       "index": "A24",
       "name": "外部安全审计 124 项分诊与修复（High 全清、Medium 收尾、Low 首批）",
-      "status": "doing",
+      "status": "done",
       "tasks": [
         {
           "id": "a24-t1",
@@ -4114,8 +4114,8 @@
         {
           "id": "a24-t36",
           "name": "S-AUTH-06 残项：停用账号的既有令牌在只读诊断端点上仍有效至过期（≤72h）",
-          "status": "todo",
-          "note": "账号与存档面已按请求查库状态（active_account_from_claims），停用即失访；剩余是只按角色判定的 MEMBER 诊断端点（如 /api/pipeline 的 traces/metrics）。彻底修法 = 在 require_role 统一解析账号状态，或停用时按 sub 批量吊销 jti；两者都给每个成员请求加一次库查询/新状态表，Low 级，登记而非本轮实现。"
+          "status": "done",
+          "note": "已修：停用账号时在 RevocationStore 写 per-subject 截止时间（revoke_subject），TokenService.verify 按 sub 比对，只按角色判定的 MEMBER 端点（diagnostics/metrics）也因此立即失效，不再等 ≤72h 自然过期。启用不清除截止时间（旧会话要重新登录），截止时间单调且整秒对齐。/api/auth/revocations 快照多一份 subjects。测试 +7（5 项 store 语义 + 2 项路由接线）。"
         }
       ],
       "goal": "把外部审计的结论变成可追溯的修复与登记，而不是一份报告"
@@ -4292,7 +4292,7 @@
     }
   ],
   "verification": {
-    "pytest": "3104 passed, 22 skipped",
+    "pytest": "3111 passed, 22 skipped",
     "ruff": "All checks passed",
     "contrast": "PASS（14 组色对）",
     "deploy_check": "静态 0 阻断 / 1 告警 / 36 通过（共 37 条 finding，含安装/部署层安全属性门禁）；真机容器部署 2026-10-30 实测通过（deploy-layer.md §8.1）",

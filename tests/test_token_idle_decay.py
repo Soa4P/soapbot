@@ -89,7 +89,9 @@ def test_the_bookkeeping_map_is_bounded() -> None:
 
 def test_revocation_is_reported_before_idleness() -> None:
     class _AllRevoked:
-        def is_revoked(self, jti: str, issued_at: float) -> bool:
+        def is_revoked(self, jti: str, issued_at: float, *, subject: str = "") -> bool:
+            # ``subject`` is part of the real signature now (disabling an account cuts
+            # off the tokens it already holds); the double must accept the same call.
             return True
 
     service = _service(idle_hours=1, revocations=_AllRevoked())

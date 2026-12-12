@@ -209,9 +209,11 @@ class TokenService:
 
         # Revocation is checked *after* the signature and claims: an unsigned or expired
         # token must not be reported as "revoked", because that would let a caller
-        # distinguish a token we once issued from one we never did.
+        # distinguish a token we once issued from one we never did. The subject goes too:
+        # disabling an account cuts off the tokens it already holds, and role-only
+        # endpoints never look at the account row (audit S-AUTH-06).
         if self._revocations is not None and self._revocations.is_revoked(
-            claims.token_id, claims.issued_at
+            claims.token_id, claims.issued_at, subject=claims.subject
         ):
             raise TokenError("token revoked")
 

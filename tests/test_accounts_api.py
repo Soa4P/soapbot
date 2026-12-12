@@ -9,6 +9,7 @@ even if the route were mounted without ``require_role``.
 
 from __future__ import annotations
 
+import time
 from types import SimpleNamespace
 
 import httpx
@@ -306,6 +307,50 @@ async def test_an_owner_can_disable_a_member_and_the_old_cookie_stops_working(en
 
     env.current.update({"subject": str(env.member.id), "role": env.member.role})
     assert (await env.client.get("/api/accounts/me")).status_code == 401
+
+
+async def test_disabling_cuts_off_the_tokens_the_account_already_holds(env, tmp_path) -> None:
+    """The route must revoke the subject, not only flip the row.
+
+    ``/api/accounts/me`` re-reads the row, so it would 401 on its own; a role-only
+    endpoint (diagnostics/metrics) has no such check and would keep answering the token
+    until expiry. The store is the thing that makes "disable" immediate everywhere.
+    """
+    from soapbot.api.auth import _STATE_KEY, AuthState
+    from soapbot.security.revocation import RevocationStore
+
+    store = RevocationStore(tmp_path / "revocations.json")
+    setattr(env.app.state, _STATE_KEY, AuthState(revocations=store))
+
+    env.current.update({"subject": str(env.owner.id), "role": env.owner.role})
+    response = await env.client.post(
+        f"/api/accounts/{env.member.id}/status", json={"status": "disabled"}
+    )
+    assert response.status_code == 200
+
+    subject = str(env.member.id)
+    now = int(time.time())
+    assert store.is_revoked("", issued_at=now - 1, subject=subject) is True
+    assert store.is_revoked("", issued_at=now + 60, subject=subject) is False, (
+        "a token minted after a later re-login must still work"
+    )
+
+
+async def test_re_enabling_does_not_clear_the_cut_off(env, tmp_path) -> None:
+    """Re-enabling restores the account, not the sessions that existed at disable time."""
+    from soapbot.api.auth import _STATE_KEY, AuthState
+    from soapbot.security.revocation import RevocationStore
+
+    store = RevocationStore(tmp_path / "revocations.json")
+    setattr(env.app.state, _STATE_KEY, AuthState(revocations=store))
+    env.current.update({"subject": str(env.owner.id), "role": env.owner.role})
+
+    await env.client.post(
+        f"/api/accounts/{env.member.id}/status", json={"status": "disabled"}
+    )
+    await env.client.post(f"/api/accounts/{env.member.id}/status", json={"status": "active"})
+
+    assert store.snapshot()["subjects"], "the cut-off must survive the re-enable"
 
 
 async def test_a_disabled_account_can_be_enabled_again(env) -> None:
