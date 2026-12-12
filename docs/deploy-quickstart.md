@@ -297,8 +297,10 @@ python desktop/sidecar/build.py          # 从仓库根冻结后端并 staging �
 留下孤儿并占住端口，所以关闭必须 `taskkill /T`。
 
 CI 里有一个 `desktop-bundle` job（Windows runner）做同样的事，**只在
-`workflow_dispatch` 或 `v*` tag 时触发**——每次 push 都跑会多花几分钟，而 PR 里没人下载
-安装包。手动触发：`gh workflow run ci`。
+`workflow_dispatch` 时触发**——每次 push 都跑会多花几分钟，而 PR 里没人下载
+安装包。手动触发：`gh workflow run ci`。**打 tag 不会触发它，也不会发布**：
+更新签名私钥不进 CI，发版在本机签名后手工 `gh release create`
+（`docs/desktop-signing.md` §六）。
 
 ### 未签名意味着什么
 

@@ -25,8 +25,10 @@ on:
 # Least privilege by default: every job here reads the repository and nothing else. A
 # workflow with no top-level `permissions:` gets whatever the repository default is,
 # which is `read/write` on older repositories — so a compromised step (a dependency, a
-# pinned action whose SHA was subtly wrong) could push to the branch it is testing. The
-# one job that needs `contents: write` declares it itself (audit S-DEP-09).
+# pinned action whose SHA was subtly wrong) could push to the branch it is testing. No
+# job here needs write scope at all: publishing a release requires the updater key, and
+# that key never enters CI (docs/desktop-signing.md §六), so the workflow has no way to
+# sign what it would publish.
 permissions:
   contents: read
 
@@ -421,13 +423,20 @@ jobs:
     # release build, a PyInstaller freeze and NSIS/dmg/AppImage tooling add many
     # minutes to every push for artifacts nobody downloads from a pull request.
     #
-    # Trigger with `gh workflow run ci` or by pushing a `v*` tag.
+    # Trigger with `gh workflow run ci`. **Not** on tags: the workflow's `push` filter
+    # lists branches, so a tag never starts it — the previous `refs/tags/v` condition
+    # here and on the deleted `release` job read as a working tag pipeline while
+    # matching nothing. Publishing moved out of CI entirely: the updater key never
+    # enters CI (project rule), so a CI-built release could only ever be the unsigned
+    # half, and an unsigned Release would take `releases/latest` away from the signed
+    # one and leave clients with a 404 on `latest.json` — "no update" forever. Releases
+    # are cut on the maintainer's machine (docs/desktop-signing.md, §六).
     #
     # All outputs are UNSIGNED: SmartScreen/Gatekeeper show the usual warnings until
     # certificates are configured. That is a documented trade (docs/desktop-signing.md),
     # not an oversight. macOS builds run on GitHub's macOS runners; Linux needs the
     # webkit2gtk system packages Tauri links against.
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'workflow_dispatch'
     needs: [desktop]
     timeout-minutes: 45
     strategy:
@@ -694,34 +703,3 @@ jobs:
           path: dist/*.whl
           retention-days: 7
 
-  release:
-    # Tag-driven. `package` and `desktop-bundle` already produced the two artifacts;
-    # this job only attaches them to a Release, so nobody uploads by hand from a laptop
-    # and quietly ships a build that was never tested.
-    #
-    # `contents: write` is scoped to this job rather than the workflow: a test that
-    # somehow reaches the token still cannot publish anything.
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [package, desktop-bundle]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
-        with:
-          path: artifacts
-
-      - name: Show what will be published
-        run: find artifacts -type f -printf '%p %s bytes\n'
-
-      - name: Create the release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
-        run: |
-          gh release create "$TAG" \
-            --repo "${{ github.repository }}" \
-            --title "$TAG" \
-            --generate-notes \
-            artifacts/soapbot-wheel/*.whl \
-            artifacts/soapbot-desktop-unsigned/*.exe

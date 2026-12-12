@@ -50,17 +50,25 @@ def test_every_action_is_pinned_to_a_commit(workflow: Path) -> None:
     assert not offenders, f"{workflow.name} 有未钉住/未注释的 action：{offenders}"
 
 
-def test_ci_defaults_to_read_only_and_scopes_write_to_the_release_job() -> None:
+def test_ci_defaults_to_read_only_and_cannot_publish() -> None:
+    """CI must not be able to cut a release, and must not hold a token that could.
+
+    There used to be a `release` job with `contents: write`. It was unreachable — the
+    workflow's `push` filter lists *branches*, so a tag never started it — and it was
+    wrong even if it had run: the updater key never enters CI, so a CI-published release
+    could only be the unsigned half, and it would take `releases/latest` away from the
+    signed one (clients would then 404 on `latest.json` and report "no update" forever).
+    Releases are cut on the maintainer's machine; this test pins that CI has no write
+    scope left to publish with.
+    """
     text = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     top = re.search(r"^permissions:\s*\n((?:\s{2,}.*\n)+)", text, re.MULTILINE)
     assert top, "ci.yml 没有顶层 permissions，继承仓库默认值（可能是读写）"
     assert "contents: read" in top.group(1)
-    assert "contents: write" not in top.group(1), "写权限必须在 job 级声明"
-
-    release = text[text.index("Create the release") - 4000 :]
-    assert re.search(r"permissions:\s*\n\s+contents:\s*write", release), (
-        "release job 需要 contents: write，但必须在它自己的 job 里声明"
+    assert "contents: write" not in text, (
+        "发布不在 CI（更新签名私钥不入库/不入 CI）：ci.yml 不应再有 contents: write"
     )
+    assert "gh release create" not in text, "CI 不应创建 release"
 
 
 def test_ai_review_keeps_its_own_scoped_permissions() -> None:
