@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>soapbot 更新</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <!--
+      A window of its own, not a line on the shell page. The main window spends its day
+      on the panel, which is a remote document: once it has navigated there, no listener
+      this bundle installed survives. That is why "检查更新" used to look broken — the
+      shell was reporting progress to a page that no longer existed.
+
+      The page draws whatever state the shell hands it and decides nothing on its own:
+      which phase means which button, and whether a package is safe to install, are the
+      shell's to say.
+    -->
+    <main class="shell" id="updater">
+      <header class="head">
+        <h1>soapbot 更新</h1>
+        <p class="sub">桌面壳 <span id="current">—</span></p>
+      </header>
+
+      <section class="card">
+        <p id="status" class="status" aria-live="polite">正在读取状态…</p>
+        <progress id="progress" max="100" hidden></progress>
+        <p class="hint" id="detail" hidden></p>
+        <div class="actions">
+          <button type="button" id="install" hidden>下载并安装</button>
+          <button type="button" id="cancel" class="ghost" hidden>取消</button>
+          <button type="button" id="retry" class="ghost" hidden>重新检查</button>
+        </div>
+      </section>
+    </main>
+    <script src="updater.js"></script>
+  </body>
+</html>

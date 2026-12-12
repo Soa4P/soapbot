@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "shell",
-  "description": "The shell page listens for the tray's events (copy-restart, update status). Nothing else in this webview needs a core permission.",
-  "windows": ["main"],
+  "description": "The shell page and the update window listen for the shell's own events (copy-restart, update status). Nothing in either webview needs another core permission.",
+  "windows": ["main", "updater"],
   "permissions": ["core:event:default"]
 }

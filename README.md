@@ -192,13 +192,17 @@ ipc-audit、boundary-audit、desktop-check、pytest。只有三项不在其中�
 
 三个静态门禁值得单独说：`scripts/check_plugin_ipc.py` 守插件进程边界，
 `scripts/check_security_boundaries.py` 守 20 项安全与错误日志契约，
-`scripts/check_desktop.py` 守桌面壳的 CSP、单实例与「不自己拉起后端」。它们只读
-源码、打印证据行，失败就退出非零。
+`scripts/check_desktop.py` 守桌面壳的 CSP、单实例、「不自己拉起后端」，以及更新面
+（必须有按钮、界面必须是独立窗口、签名要绑定版本号、网络要有超时、安装前要释放后端、
+安装器自己也要结束后端）。
+它们只读源码、打印证据行，失败就退出非零。
 
 桌面壳在 [desktop/](desktop/)，构建需要 Rust 与 WebView2，`make desktop` 出安装包。
 它先探测 6185：已经有服务在跑（计划任务或 systemd 托管）就只连接、不插手；端口空且
 找到自带的后端才自己拉起，退出时连同子进程一起关掉。两个监管者抢一个端口是它明确
-避免的事，所以顺序是「先探测、再决定」。安装包未签名，SmartScreen 会提示一次，见
+避免的事，所以顺序是「先探测、再决定」。更新有三个入口——壳页面的「检查更新」按钮、
+菜单栏「帮助 → 检查更新」、托盘菜单——打开的是同一个独立的更新窗口；没有定时轮询，
+安装要在窗口里再点一次。安装包未签名，SmartScreen 会提示一次，见
 [桌面端签名](docs/desktop-signing.md)。
 
 ## AI 审查

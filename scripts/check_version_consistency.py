@@ -10,6 +10,14 @@ against the wrong number.
 
 Runtime code is not allowed to restate the version at all: it imports ``__version__``.
 A literal in a module is precisely how two copies start to drift.
+
+Two documents spell the version as well, and both have been silently undone by a merge
+(2026-12-12): the ``[0.1.1]`` section of ``CHANGELOG.md`` and the version in the release
+commands of ``docs/desktop-signing.md`` were both removed by a later pull request whose
+branch had been assembled from an older base. A squash merge does what the diff says, and
+nothing compared the documents with the declared version afterwards. So the same gate now
+reads them: a released version must have its changelog section, and the release commands
+must name the version that is actually declared.
 """
 
 from __future__ import annotations
@@ -22,7 +30,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 INIT = ROOT / "src" / "soapbot" / "__init__.py"
+CHANGELOG = ROOT / "CHANGELOG.md"
+SIGNING_DOC = ROOT / "docs" / "desktop-signing.md"
 _VERSION_LINE = re.compile(r'^__version__\s*=\s*"([^"]+)"', re.M)
+#: The release commands name the version once, in a shell variable the rest of the block
+#: reuses — one line to bump per release, and one line for this gate to compare.
+_DOC_VERSION = re.compile(r"^VERSION=([0-9A-Za-z.+-]+)", re.M)
 
 
 def _toml(path: Path) -> dict:
@@ -68,6 +81,25 @@ def hardcoded(version: str) -> list[str]:
     return offenders
 
 
+def documentation_problems(version: str, changelog: str, signing_doc: str) -> list[str]:
+    """Where the two documents that spell the version disagree with ``version``.
+
+    Pure, so the reverse tests can feed it text instead of editing the real documents.
+    """
+    problems: list[str] = []
+    if re.search(rf"^## \[{re.escape(version)}\]", changelog, re.M) is None:
+        problems.append(f"CHANGELOG.md 没有 `## [{version}]` 段：已发布的版本必须留档")
+    named = _DOC_VERSION.search(signing_doc)
+    if named is None:
+        problems.append("docs/desktop-signing.md 的发版命令里没有 `VERSION=` 行")
+    elif named.group(1) != version:
+        problems.append(
+            f"docs/desktop-signing.md 的发版命令写的是 VERSION={named.group(1)}，"
+            f"声明的版本是 {version}"
+        )
+    return problems
+
+
 def main() -> int:
     # Must run before the first print: the Windows CI runner's console is cp1252, and a
     # Chinese message raised UnicodeEncodeError there — the same failure that once hit
@@ -100,7 +132,21 @@ def main() -> int:
             print(f"  {item}", file=sys.stderr)
         return 1
 
-    print(f"版本一致：{version}（{len(found)} 个声明点，0 处运行时硬编码）")
+    problems = documentation_problems(
+        version,
+        CHANGELOG.read_text(encoding="utf-8"),
+        SIGNING_DOC.read_text(encoding="utf-8"),
+    )
+    if problems:
+        print(f"文档里的版本与声明的 {version} 对不上：", file=sys.stderr)
+        for problem in problems:
+            print(f"  {problem}", file=sys.stderr)
+        return 1
+
+    print(
+        f"版本一致：{version}（{len(found)} 个声明点，0 处运行时硬编码，"
+        "CHANGELOG 与发版命令同步）"
+    )
     return 0
 
 

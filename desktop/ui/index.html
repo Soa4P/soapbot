@@ -36,18 +36,30 @@
 
       <section class="card" id="card-online" hidden>
         <h2>服务已就绪</h2>
-        <p>正在打开面板…</p>
+        <p>后端已在运行，点下面的按钮打开控制台。</p>
         <div class="actions">
           <button type="button" id="open">打开面板</button>
         </div>
       </section>
 
       <!--
-        更新通道的状态行：只在壳真正发起检查（托盘「检查更新」）后出现。壳每推进一步推一条
-        自带文案的事件，这里只负责显示——进度判断和失败归类全在 Rust 侧，页面不做推论，
-        也不显示下载地址。
+        上次更新的结果：只在安装器把我们重新拉起后的那一次启动里出现。
       -->
-      <p class="update" id="update-line" hidden></p>
+      <p class="note" id="update-note" hidden></p>
+
+      <!--
+        更新入口。这里的版本号是「桌面壳」的，面板页脚那个是后端的，两者各走各的。
+        按钮打开一个独立的「更新」窗口，而不是在本页画一行状态：主窗口一旦加载了
+        面板就换成了远程页面，本页连同它的监听器一起消失，状态画在这里等于没画。
+      -->
+      <footer class="foot">
+        <span>桌面壳 <span id="shell-version">—</span></span>
+        <button type="button" id="check-update" class="ghost">检查更新</button>
+        <p class="hint">
+          面板打开以后，从窗口菜单「帮助 → 检查更新」或右键托盘图标也能进来。
+        </p>
+        <p class="hint" id="update-hint" hidden></p>
+      </footer>
     </main>
     <script src="main.js"></script>
   </body>

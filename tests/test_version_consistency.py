@@ -66,3 +66,47 @@ def test_cli_exits_zero_on_a_consistent_tree() -> None:
     )
 
     assert result.returncode == 0, result.stderr
+
+
+def test_a_released_version_needs_its_changelog_section() -> None:
+    """The `[0.1.1]` section was removed from CHANGELOG.md by a later pull request.
+
+    The branch had been assembled from an older base, so its diff "deleted" lines the
+    release commit had added, and the squash merge applied that. Nothing compared the
+    document with the declared version, so master shipped saying 0.1.1 with no record
+    of what 0.1.1 was.
+    """
+    problems = _module().documentation_problems(
+        "0.1.1",
+        "## [Unreleased]\n\n## [0.1.0] - 2026-10-28\n",
+        "VERSION=0.1.1\n",
+    )
+
+    assert len(problems) == 1
+    assert "[0.1.1]" in problems[0]
+
+
+def test_release_commands_must_name_the_declared_version() -> None:
+    """The same merge put the release commands back to `0.1.0`.
+
+    Following them verbatim would have produced a `latest.json` whose version does not
+    match the artifact — the one document a release is executed from, one release stale.
+    """
+    module = _module()
+    changelog = "## [0.1.1] - 2026-12-12\n"
+
+    stale = module.documentation_problems("0.1.1", changelog, "VERSION=0.1.0\n")
+    missing = module.documentation_problems("0.1.1", changelog, "gh release create v0.1.1\n")
+
+    assert len(stale) == 1 and "VERSION=0.1.0" in stale[0]
+    assert len(missing) == 1 and "VERSION=" in missing[0]
+
+
+def test_matching_documents_raise_nothing() -> None:
+    problems = _module().documentation_problems(
+        "0.1.1",
+        "## [Unreleased]\n\n## [0.1.1] - 2026-12-12\n\n## [0.1.0] - 2026-10-28\n",
+        "VERSION=0.1.1   # 与 pyproject.toml 一致\n",
+    )
+
+    assert problems == []
