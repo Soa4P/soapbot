@@ -133,8 +133,20 @@ impl PanelProbe {
 }
 
 /// Probe the panel and prove it is soapbot before the shell navigates to it.
+///
+/// Async on purpose: the body is blocking socket I/O with a 1.5 s connect timeout plus a
+/// 1.5 s read timeout. As a synchronous command it ran on the IPC thread, so a port that
+/// accepts and then never answers froze every other command (and the tray) for up to
+/// three seconds. `spawn_blocking` moves it to the blocking pool where it belongs.
 #[tauri::command]
-fn probe_panel() -> PanelProbe {
+async fn probe_panel() -> PanelProbe {
+    match tauri::async_runtime::spawn_blocking(probe_panel_once).await {
+        Ok(result) => result,
+        Err(_) => PanelProbe::refused("探测任务没有完成"),
+    }
+}
+
+fn probe_panel_once() -> PanelProbe {
     let Ok(addr) = PANEL_ADDR.parse() else {
         return PanelProbe::refused("本机地址配置无效");
     };
@@ -427,7 +439,7 @@ fn check_for_updates(app: tauri::AppHandle) {
                         report(&format!("下载中… {} MiB", downloaded / (1024 * 1024)));
                     }
                 },
-                || report("下载完成，正在校验安装…"),
+                || report("下载完成，正在校验签名并启动安装程序…"),
             )
             .await
         {
@@ -443,8 +455,17 @@ fn check_for_updates(app: tauri::AppHandle) {
             report(&format!("安装失败（{}）", err.kind_label()));
             return;
         }
-        report(&format!("新版本 {version} 已安装，正在重启…"));
-        app.restart();
+        // Windows: `install()` launches the NSIS updater with `/P /UPDATE /R` and then
+        // calls `std::process::exit(0)` — this process is already gone before the next
+        // statement, and the installer relaunches us with `/R`. Emitting "已安装，正在
+        // 重启" here would be dead code that reads like a working status line; the last
+        // line the page can show is the one above. Other platforms return from install
+        // and must restart themselves.
+        #[cfg(not(windows))]
+        {
+            report(&format!("新版本 {version} 已安装，正在重启…"));
+            app.restart();
+        }
     });
 }
 

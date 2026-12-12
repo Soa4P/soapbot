@@ -26,6 +26,10 @@ export function clearAsyncCache(): void {
 export function useAsync<T>(loader: () => Promise<T>, cacheKey?: string) {
   const data = ref<T | null>(null) as { value: T | null }
   const error = ref('')
+  /** HTTP status of the last failure, 0 when there was none. A page that can explain
+   *  "this needs a credential" must be able to tell 401/403 from a real error; the
+   *  message alone is server-authored English and is not a translated surface. */
+  const errorStatus = ref(0)
   const loading = ref(false)
 
   /**
@@ -60,6 +64,7 @@ export function useAsync<T>(loader: () => Promise<T>, cacheKey?: string) {
     // A previous failure must not stay on screen while its replacement is loading;
     // the result of the new request is the only thing that can clear it otherwise.
     error.value = ''
+    errorStatus.value = 0
     try {
       const result = await loader()
       if (disposed || mine !== seq) return
@@ -71,6 +76,7 @@ export function useAsync<T>(loader: () => Promise<T>, cacheKey?: string) {
       // data with a red banner, and the operator reports the data as wrong.
       if (disposed || mine !== seq) return
       error.value = err instanceof ApiError ? err.message : String(err)
+      errorStatus.value = err instanceof ApiError ? err.status : 0
     } finally {
       // Only the newest request may clear the spinner; an older one finishing first
       // would hide the fact that a request is still outstanding.
@@ -95,7 +101,7 @@ export function useAsync<T>(loader: () => Promise<T>, cacheKey?: string) {
     void reload()
   })
 
-  return { data, error, loading, reload }
+  return { data, error, errorStatus, loading, reload }
 }
 
 /**

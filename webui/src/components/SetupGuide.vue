@@ -133,11 +133,13 @@ const items = computed<Item[]>(() => [
  * two are not the same list: the checklist has five rows, three of which only make sense
  * once the first two are done.
  *
- * `ws://127.0.0.1:3001` is the value NapCat's own "WebSocket server" listens on by default,
- * which makes forward mode the only address a beginner can use without changing anything
- * in NapCat. It is here, copyable, instead of buried in a table row on another page.
+ * `ws://127.0.0.1:3001` is the OneBot 11 bridge's default forward target, kept because it
+ * is still the address an operator-supplied protocol end exposes. It used to be described
+ * as "NapCat's default listener"; that installer is gone from the recommended path (the
+ * upstream repository was emptied and community mirrors are not trusted), so the copyable
+ * address is now framed as "whatever protocol end you run".
  */
-const NAPCAT_DEFAULT = 'ws://127.0.0.1:3001'
+const ADAPTER_DEFAULT = 'ws://127.0.0.1:3001'
 const copied = ref(false)
 
 const copyFailed = ref('')
@@ -146,14 +148,14 @@ async function copyAddress(): Promise<void> {
   copyFailed.value = ''
   // copyText keeps working over plain HTTP; when even that fails, say so and show the
   // value inline rather than leaving a button that appears to do nothing.
-  if (await copyText(NAPCAT_DEFAULT)) {
+  if (await copyText(ADAPTER_DEFAULT)) {
     copied.value = true
     window.setTimeout(() => {
       copied.value = false
     }, 2000)
     return
   }
-  copyFailed.value = t('common.copyFailed', { value: NAPCAT_DEFAULT })
+  copyFailed.value = t('common.copyFailed', { value: ADAPTER_DEFAULT })
 }
 
 const failed = computed(() => items.value.filter((item) => !item.ok).length)
@@ -187,7 +189,7 @@ const visible = computed(() => !dismissed.value && failed.value > 0)
           <li>
             {{ t('setup.step2') }}
             <span class="steps__addr">
-              <code>{{ NAPCAT_DEFAULT }}</code>
+              <code>{{ ADAPTER_DEFAULT }}</code>
               <button class="btn ghost" type="button" @click="copyAddress">
                 {{ copied ? t('setup.copied') : t('setup.copy') }}
               </button>

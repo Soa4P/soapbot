@@ -397,13 +397,21 @@ def check_icons() -> Finding:
 
 
 def check_capabilities() -> Finding:
-    """No shell/file-system/http permission, and no plugin that would grant one.
+    """Exactly one core permission, no shell/file-system/http plugin, no widening.
 
     Tauri's capability model is the whole boundary between the webview and the system:
     a page that cannot reach a plugin cannot call it, however the frontend is written.
     This shell loads only its own bundled assets and talks to the panel over HTTP, so
     none of the three plugins has a caller — their presence would be a permission no
     feature needs, which is the kind that gets widened later "just to fix a bug".
+
+    **No file is not the safe default.** Tauri 2 grants *nothing* without a capability
+    file; it does not fall back to ``core:default``. This gate used to treat a missing
+    directory as "only the default core set", and that is exactly how the shell shipped
+    with ``event.listen`` denied: ``init()`` rejected on the first ``listen`` and never
+    reached the boot probe, so the window sat on "正在检查本机服务…" with a healthy
+    backend behind it (found 2026-12-12). The permission is now required, and every
+    permission must be ``core:event:*`` — the one capability the page actually uses.
     """
     cargo = _text(CARGO)
     banned_plugins = [name for name in FORBIDDEN_PLUGINS if name in cargo]
@@ -416,6 +424,17 @@ def check_capabilities() -> Finding:
         )
 
     files = sorted(CAPABILITIES.glob("*.json")) if CAPABILITIES.is_dir() else []
+    if not files:
+        return Finding(
+            False,
+            "capabilities.missing",
+            "没有 capability 文件：Tauri 2 不会默认授予 core 权限，页面里的 event.listen "
+            "被拒后 init() 中断，壳会永远停在「正在检查本机服务…」",
+            "desktop/src-tauri/capabilities/",
+        )
+
+    allowed_prefixes = ("core:event:",)
+    grants_event = False
     for path in files:
         try:
             payload = json.loads(path.read_text(encoding="utf-8-sig"))
@@ -437,13 +456,30 @@ def check_capabilities() -> Finding:
                     f"capability 授权了 {hit}（外壳无需文件/命令/网络插件）",
                     f"{_rel(path)}: {name}",
                 )
+            if name.startswith(allowed_prefixes):
+                grants_event = True
+                continue
+            return Finding(
+                False,
+                "capabilities.widened",
+                "capability 只应授予 core:event:*（页面只用事件）；新增权限需要在审核里解释用途",
+                f"{_rel(path)}: {name}",
+            )
 
-    evidence = (
-        "没有 capabilities/ 目录，仅 Tauri 默认 core 集合"
-        if not files
-        else f"{len(files)} 个 capability 文件，无 shell:/fs:/http: 授权"
+    if not grants_event:
+        return Finding(
+            False,
+            "capabilities.event",
+            "capability 没有授予 core:event —— 托盘事件（复制命令/更新状态）无法到达页面",
+            ", ".join(_rel(path) for path in files),
+        )
+
+    return Finding(
+        True,
+        "capabilities.minimal",
+        "能力面只有 core:event（页面唯一的 IPC 需求）",
+        f"{len(files)} 个 capability 文件，无 shell:/fs:/http: 授权",
     )
-    return Finding(True, "capabilities.minimal", "能力面只有默认 core 集合", evidence)
 
 
 #: Commands the webview may invoke. Tauri's ACL only covers ``plugin:`` commands;

@@ -159,6 +159,7 @@ export default {
   'time.hoursAgo': '{n}h ago',
   'time.daysAgo': '{n}d ago',
   'time.expired': 'expired',
+  'time.dueNow': 'due now',
   'time.secondsIn': 'in {n}s',
   'time.minutesIn': 'in {n}m',
   'time.hoursIn': 'in {n}h',
@@ -493,6 +494,9 @@ export default {
   'security.allowListHint':
     'Both the lists and the switch below come from server config and are read-only here; edit .env and restart. Enabling trust_protocol_roles trusts the role a message declares on the protocol side:',
   'security.trustWarn': 'When on, the protocol side may declare roles in a message — enable it only over a fully trusted transport.',
+  'security.needsCredentialTitle': 'This page needs a credential',
+  'security.needsCredentialBody':
+    'The audit stream and integrity signals are ADMIN with a credential. This is a loopback read-only session (member): the desktop shell can open the panel, but not read these. That is deliberate — a local read-only path should not double as a view of the full audit trail. Run the command below on the server, sign in with that token, and come back to this page.',
 
   // ---------------------------------------------------------------- 05 memory
   'memory.entries': 'Memory entries',
@@ -966,7 +970,7 @@ export default {
   // ------------------------------------------------------ protocol end (NapCat)
   'napcat.title': 'Step 1: get QQ online',
   'napcat.hint':
-    'QQ does not connect to this panel directly; it needs a protocol end (NapCat) in between. On a host with Docker the button below starts it and shows the login QR — scan it with your phone and the login is done.',
+    'QQ does not connect to this panel directly; it needs a protocol end. **Note**: the NapCat upstream repository was emptied and community mirrors are not trusted — prefer the official bot, or a soapbot.protocol end you run yourself. The button below only applies to a trusted NapCat you built yourself (it needs Docker); it then shows the login QR.',
   'napcat.noDocker':
     'No Docker on this host, and the panel cannot install it (it runs unprivileged). On the server run: sudo python3 scripts/bootstrap.py --with-napcat — it installs Docker, starts NapCat and the QR appears here. If NapCat is already installed by hand, use "Open NapCat WebUI" to scan, then "Scan this machine" below.',
   'napcat.absent': 'not started yet',
@@ -1184,7 +1188,7 @@ export default {
   'setup.adaptersMissing': 'No adapter: the service runs, but no QQ message can reach it.',
   'setup.online': 'Adapter online',
   'setup.onlineOk': 'At least one adapter is connected to its protocol end.',
-  'setup.onlineMissing': 'Configured but not connected: check that NapCat is running and the address and token match.',
+  'setup.onlineMissing': 'Configured but not connected: check that the protocol end is running and the address and token match.',
   'setup.startup': 'No startup errors',
   'setup.startupOk': 'Nothing failed to construct at startup.',
   'setup.startupMissing': '{n} error(s) at startup — the adapter may never have been created.',

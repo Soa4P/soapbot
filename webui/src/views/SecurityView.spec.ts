@@ -18,24 +18,44 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const api = vi.hoisted(() => ({
-  audit: vi.fn(async () => ({ events: [], counts: {}, truncated: false })),
-  access: vi.fn(async () => ({ owner_ids: [], admin_ids: [], member_ids: [] })),
-  integrity: vi.fn(async () => ({ ok: true, checks: [] })),
-  screenOps: vi.fn(async () => ({ ops: [] })),
-  screenStatus: vi.fn(async () => ({ killed: false, hold_until: 0 })),
-  revocations: vi.fn(async () => ({ revoked_before: 0, count: 0, tokens: [] })),
-  revokeAllTokens: vi.fn(async () => ({
-    ok: true,
-    revoked_before: 1700000000,
-    bootstrap_token: 'BOOTSTRAP-AFTER-REVOKE',
-    requires_login: true,
-  })),
-}))
+const client = vi.hoisted(() => {
+  /**
+   * The real class, not a bare object: `useAsync` does `err instanceof ApiError` and
+   * keys its `errorStatus` off `.status`. A mock module without this export made every
+   * error path throw `TypeError: Right-hand side of 'instanceof' is not callable`,
+   * which is why no test here ever exercised a failing request.
+   */
+  class ApiError extends Error {
+    status: number
+    constructor(status: number, message: string) {
+      super(message)
+      this.status = status
+    }
+  }
+  return {
+    ApiError,
+    api: {
+      audit: vi.fn(async () => ({ events: [], counts: {}, truncated: false })),
+      access: vi.fn(async () => ({ owner_ids: [], admin_ids: [], member_ids: [] })),
+      integrity: vi.fn(async () => ({ ok: true, checks: [] })),
+      screenOps: vi.fn(async () => ({ ops: [] })),
+      screenStatus: vi.fn(async () => ({ killed: false, hold_until: 0 })),
+      revocations: vi.fn(async () => ({ revoked_before: 0, count: 0, tokens: [] })),
+      revokeAllTokens: vi.fn(async () => ({
+        ok: true,
+        revoked_before: 1700000000,
+        bootstrap_token: 'BOOTSTRAP-AFTER-REVOKE',
+        requires_login: true,
+      })),
+    },
+  }
+})
+
+const { api, ApiError } = client
 
 const auth = vi.hoisted(() => ({ refresh: vi.fn(async () => undefined) }))
 
-vi.mock('@/api/client', () => ({ api }))
+vi.mock('@/api/client', () => ({ api: client.api, ApiError: client.ApiError }))
 vi.mock('@/stores/auth', () => ({
   useAuthStore: () => ({
     refresh: auth.refresh,
@@ -110,5 +130,32 @@ describe('SecurityView token revocation', () => {
     // copies a credential that has already been replaced.
     expect(wrapper.text()).not.toContain('FIRST')
     expect(wrapper.text()).toContain('BOOTSTRAP-AFTER-REVOKE')
+  })
+})
+
+describe('SecurityView credential boundary', () => {
+  beforeEach(() => {
+    for (const fn of Object.values(api)) fn.mockClear()
+  })
+
+  it('explains a loopback session instead of printing the raw 401 body', async () => {
+    // What a loopback (member) session actually gets from /api/security/audit.
+    api.audit.mockRejectedValueOnce(new ApiError(401, 'a credential is required'))
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('This page needs a credential')
+    expect(wrapper.text()).toContain('soapbot token')
+    // The server's English sentence is not a translated surface; it must not be shown.
+    expect(wrapper.text()).not.toContain('a credential is required')
+  })
+
+  it('still shows a real failure as an error banner', async () => {
+    api.audit.mockRejectedValueOnce(new ApiError(500, 'internal error'))
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('internal error')
+    expect(wrapper.text()).not.toContain('This page needs a credential')
   })
 })

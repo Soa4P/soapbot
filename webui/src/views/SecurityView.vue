@@ -24,6 +24,13 @@ const AUDIT_STEP = 300
 const AUDIT_MAX = 1000
 const auditLimit = ref(AUDIT_STEP)
 const audit = useAsync(() => api.audit(auditLimit.value, kind.value))
+/**
+ * The audit stream is ADMIN + credential; loopback is MEMBER. 401/403 here is an
+ * arrangement ("this session cannot read it"), not a failure, and gets its own card.
+ */
+const auditNeedsCredential = computed(
+  () => audit.errorStatus.value === 401 || audit.errorStatus.value === 403,
+)
 const access = useAsync(() => api.access())
 // Approved definitions vs. what the runtime is actually observing. Read-only: this
 // page reports drift, it does not decide whether a change is acceptable.
@@ -878,5 +885,21 @@ async function revokeEveryToken(): Promise<void> {
     </section>
   </div>
 
-  <div v-if="audit.error.value" class="error-banner">{{ audit.error.value }}</div>
+  <!--
+    The audit stream needs ADMIN *with a credential*. A loopback session is a read-only
+    MEMBER by design (strict_loopback_auth), so the desktop shell can open this page but
+    not read what it shows. Printing the raw 401 body ("a credential is required") in a
+    Chinese panel is a server string on a translated surface; explain the arrangement
+    instead, including the one command that produces a credential.
+  -->
+  <section v-if="auditNeedsCredential" class="panel">
+    <div class="panel__head">
+      <h2>{{ t('security.needsCredentialTitle') }}</h2>
+    </div>
+    <div class="panel__body">
+      <p class="hint" style="margin: 0">{{ t('security.needsCredentialBody') }}</p>
+      <p class="hint mono" style="margin: 8px 0 0">soapbot token</p>
+    </div>
+  </section>
+  <div v-else-if="audit.error.value" class="error-banner">{{ audit.error.value }}</div>
 </template>
