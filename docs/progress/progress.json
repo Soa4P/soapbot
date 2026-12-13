@@ -4182,6 +4182,27 @@
         }
       ],
       "goal": "让已安装的桌面端只接受本项目签出的更新包——证书解决 SmartScreen，这一套解决「更新包是不是我们的」"
+    },
+    {
+      "id": "a26",
+      "index": "A26",
+      "name": "协议端交付与自主能力增量（2026-12-13 拍板）",
+      "status": "doing",
+      "tasks": [
+        {
+          "id": "a26-t1",
+          "name": "协议端示例骨架：可运行 ProtocolBackend（不含登录实现）+ 一致性套件入口",
+          "status": "done",
+          "note": "用户拍板「我出示例骨架」。examples/protocol_backend/ 提供内存假平台 + 四个契约方法 + 事件翻译，--backend examples.protocol_backend.example_backend:ExampleBackend 启动后可直接跑 check_protocol_conformance.py；只声明 send.text 与三个读动作；发布必须经 end.publish_message。放在主仓库（同进程 import soapbot.protocol），不放插件仓。测试 +4。"
+        },
+        {
+          "id": "a26-t2",
+          "name": "控制面第三增量（只读）：UIA 控件树枚举 + 窗口白名单",
+          "status": "doing",
+          "note": "用户拍板只做只读控件树，不做注入/窗口绑定。默认关、专用机双门 + 窗口白名单；只读角色/名称/坐标，有界；不落盘。"
+        }
+      ],
+      "goal": "把用户拍板的两项增量落成可验收的交付物，而不是继续挂在待拍板清单里"
     }
   ],
   "archive": [
@@ -4322,7 +4343,7 @@
     }
   ],
   "verification": {
-    "pytest": "3188 passed, 22 skipped",
+    "pytest": "3192 passed, 22 skipped",
     "ruff": "All checks passed",
     "contrast": "PASS（14 组色对）",
     "deploy_check": "静态 0 阻断 / 1 告警 / 36 通过（共 37 条 finding，含安装/部署层安全属性门禁）；真机容器部署 2026-10-30 实测通过（deploy-layer.md §8.1）",
