@@ -14,6 +14,7 @@ pin the rules that must not drift:
 from __future__ import annotations
 
 from http import HTTPStatus
+from pathlib import Path
 
 import pytest
 
@@ -136,3 +137,36 @@ def test_the_query_parser_survives_a_garbage_query() -> None:
 @pytest.mark.parametrize("path", ["/ws?access_token=", "/ws?other=1"])
 def test_an_empty_or_unrelated_query_token_is_missing(path: str) -> None:
     assert ws_auth.presented_token({}, path) == ("", ws_auth.MISSING)
+
+
+def test_every_host_owned_ws_server_rejects_before_the_accept() -> None:
+    """A regression gate for "the new WS server will add auth later".
+
+    ``process_request`` is the hook websockets calls *before* sending 101: returning a
+    response there refuses the upgrade, so the peer never reaches the message loop.
+    Handler-side checks are defence in depth, not the boundary. Scanning the modules
+    that import the websockets server is the cheapest place to catch a fourth server
+    added without the hook — the failure it prevents is exactly the "HTTP side is
+    authenticated, the WS side is open" drift.
+    """
+    #: The mock speaks the *client* side of the protocol for tests; it is never
+    #: deployed and has no token to check. Listed with its reason so a rename or a
+    #: copy into a real adapter cannot silently inherit the exemption.
+    by_design = {
+        "adapters/mock_onebot.py": "test double for the platform side; not deployed",
+    }
+    root = Path(__file__).resolve().parents[1] / "src" / "soapbot"
+    servers = [
+        path
+        for path in root.rglob("*.py")
+        if "websockets.asyncio.server" in path.read_text(encoding="utf-8", errors="replace")
+    ]
+    assert servers, "no websockets server module found — the scan went blind"
+
+    missing = [
+        str(path.relative_to(root))
+        for path in servers
+        if str(path.relative_to(root)).replace("\\", "/") not in by_design
+        and "ws_auth.reject_handshake" not in path.read_text(encoding="utf-8", errors="replace")
+    ]
+    assert missing == [], f"WS server without a pre-accept rejection: {missing}"

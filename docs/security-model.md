@@ -56,10 +56,15 @@ ok = await self.store.delete_memory(memory_id)
   ——URL 会进代理日志、CDN 缓存与历史记录，只有确实无法设置头的 OneBot 实现才由操作者
   显式开启（网关 `SOAPBOT_ONEBOT_ALLOW_QUERY_TOKEN` / 适配器 `allow_query_token`）
 - 鉴权在**握手阶段**完成（websockets 的 `process_request` 返回 401），对端拿不到 101，
-  也不进入消息循环；失败仍写审计，不记录 token 本身
+  也不进入消息循环；失败仍写审计，不记录 token 本身。这条不依赖 HTTP 中间件（它在 WS
+  scope 上根本不运行），也不依赖 Origin 检查（不发 Origin 的客户端能通过它）
 - 三个 WS 服务（OneBot 网关、反向监听、协议端）共用 `core/ws_auth.py` 的同一个函数：
   头解析、查询串策略、常量时间比较、握手拒绝只存在一份——这是 PYSEC-2026-3642 的教训，
-  「在 WS 里重新实现一遍认证」是检查漂移的开始
+  「在 WS 里重新实现一遍认证」是检查漂移的开始。**回归门禁**：扫描所有 import
+  `websockets.asyncio.server` 的模块，必须调用 `ws_auth.reject_handshake`（测试替身
+  `adapters/mock_onebot.py` 带理由豁免）；第四个 WS 服务忘加这一步会红
+- 本仓 FastAPI 侧没有 WS 路由（`api/` 里零 `websocket`），用户令牌只走 HTTP/SSE，
+  所以「Starlette 中间件只标记不关闭 WS」这类边界在本仓没有作用对象
 - 这些是**服务令牌**（bot ↔ 协议端 / OneBot 对端），不是用户会话：没有 `exp` 可供连接期间
   复查，也没有角色行可重载，换 token 需要重启。用户令牌的 HTTP/SSE 路径在 `api/auth.py`
 - 未配置 token 且未显式 `allow_unauthenticated_reverse=True` 时**拒绝启动**
