@@ -308,12 +308,82 @@ def check_data_dir_mode(data_dir: Path | None) -> Finding:
                 "with no other members"
             ),
         )
+    # The parent is only the first directory a swap can happen in. Config, plugins and
+    # the protocol end's env file live in *sub*directories, so the audit command the
+    # advisory gives (`find data -type d -perm /o+w`) is recursive for a reason.
+    world, group, scanned, truncated = _writable_entries(data_dir)
+    suffix = "（已达到扫描上限，深处可能还有未检查项）" if truncated else ""
+    if world:
+        return Finding(
+            check=check,
+            status=Status.FAIL,
+            severity=Severity.HIGH,
+            detail=(
+                "world-writable entries under the data directory: "
+                + ", ".join(world)
+                + suffix
+            ),
+            remediation="chmod -R o-w <data dir>; directories should be 0700",
+        )
+    if group:
+        return Finding(
+            check=check,
+            status=Status.WARN,
+            severity=Severity.MEDIUM,
+            detail=(
+                "group-writable entries under the data directory: "
+                + ", ".join(group)
+                + suffix
+            ),
+            remediation="chmod -R g-w <data dir>, or remove other members from the group",
+        )
     return Finding(
         check=check,
         status=Status.PASS,
         severity=Severity.HIGH,
-        detail=f"{data_dir} mode {oct(mode & 0o777)} (only the owner can write)",
+        detail=(
+            f"{data_dir} mode {oct(mode & 0o777)}; {scanned} entries under it are "
+            "owner-writable only"
+        ),
     )
+
+
+#: Bounded because ``data/`` holds archives and SQLite sidecars; a walk that takes
+#: seconds on a big deployment would make `doctor` something people skip.
+_DATA_SCAN_LIMIT = 5000
+
+
+def _writable_entries(root: Path) -> tuple[list[str], list[str], int, bool]:
+    """Group/other-writable entries under ``root``, capped.
+
+    Directories matter for the SQLite sidecar swap (rename needs write on the *parent*);
+    files matter on their own (a writable config or pid file is a direct write). Only
+    the first three of each kind are reported — a finding that lists 4000 paths is a
+    finding nobody reads.
+    """
+    world: list[str] = []
+    group: list[str] = []
+    scanned = 0
+    truncated = False
+    for dirpath, dirnames, filenames in os.walk(root):
+        for name in [*dirnames, *filenames]:
+            scanned += 1
+            if scanned > _DATA_SCAN_LIMIT:
+                truncated = True
+                break
+            path = Path(dirpath) / name
+            try:
+                entry_mode = path.stat().st_mode
+            except OSError:
+                continue
+            if entry_mode & stat.S_IWOTH:
+                if len(world) < 3:
+                    world.append(f"{path} ({oct(entry_mode & 0o777)})")
+            elif entry_mode & stat.S_IWGRP and len(group) < 3:
+                group.append(f"{path} ({oct(entry_mode & 0o777)})")
+        if truncated:
+            break
+    return world, group, scanned, truncated
 
 
 def check_sqlite_version(version: str | None = None) -> Finding:
