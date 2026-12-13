@@ -153,3 +153,39 @@ def test_require_hashes_needs_the_lock_to_exist(tmp_path: Path, monkeypatch) -> 
 
     with pytest.raises(SystemExit):
         bootstrap.ensure_venv(tmp_path, [], require_hashes=True)
+
+
+# ------------------------------------------------------- index confusion (dependency)
+
+
+def test_no_extra_index_url_is_configured_anywhere() -> None:
+    """A second index turns "highest version wins" into an attacker-chosen install.
+
+    ``--extra-index-url`` makes pip consider the public PyPI *alongside* a private
+    index and take the highest version from either. An attacker who registers the
+    internal package name publicly with a higher version wins the install — the
+    MAL-2026-17198 / Langflow shape. This repository installs only the default index
+    plus the local editable project, so the flag must not appear in code, workflows or
+    deploy scripts (a copy-paste into one is the realistic regression).
+    """
+    import re
+
+    needle = re.compile(r"--extra-index-url|--index-url\s+http(?!s?://pypi\.org)")
+    roots = [REPO / "scripts", REPO / "deploy", REPO / ".github" / "workflows"]
+    files = [REPO / "requirements.txt", REPO / "requirements.lock", REPO / "pyproject.toml"]
+    files += [
+        path for root in roots if root.is_dir() for path in root.rglob("*") if path.is_file()
+    ]
+
+    offenders: list[str] = []
+    for path in files:
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for number, line in enumerate(text.splitlines(), 1):
+            if line.lstrip().startswith("#"):
+                continue
+            if needle.search(line):
+                offenders.append(f"{path.relative_to(REPO)}:{number}")
+    assert offenders == [], offenders
