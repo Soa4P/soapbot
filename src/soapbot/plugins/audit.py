@@ -63,7 +63,11 @@ BANNED_CALLS = frozenset({"__import__", "compile", "eval", "exec", "open"})
 
 #: Attributes used to walk from any object back to the interpreter's internals. The
 #: classic escape starts at ``().__class__``; the rest are the same door under other
-#: names (frames, globals, builtins, code objects, module loaders).
+#: names (frames, globals, builtins, code objects, module loaders). The frame chain
+#: (``__traceback__ → tb_frame → f_back → f_builtins``) and ``__getattribute__`` (the
+#: trampoline that turns an attribute name into a string constant) are included
+#: because a list that stops at ``__class__`` is the "main path hardened, the copy lost
+#: the key entries" pattern: the escape uses whichever name the list forgot.
 BANNED_ATTRIBUTES = frozenset(
     {
         "__base__",
@@ -71,16 +75,23 @@ BANNED_ATTRIBUTES = frozenset(
         "__builtins__",
         "__class__",
         "__code__",
+        "__getattribute__",
         "__globals__",
         "__loader__",
         "__mro__",
+        "__self__",
         "__spec__",
         "__subclasses__",
+        "__traceback__",
         "cr_frame",
         "f_back",
+        "f_builtins",
+        "f_code",
         "f_globals",
         "f_locals",
         "gi_frame",
+        "tb_frame",
+        "tb_next",
     }
 )
 
