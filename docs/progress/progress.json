@@ -4128,6 +4128,12 @@
           "name": "登记缺口收口：工具返回内容的来源降级（model_tainted，污染轮禁止出站工具）",
           "status": "done",
           "note": "2026-12-13。此前参数来源只区分宿主/模型/日志遥测：模型在看过工具返回内容之后发出的下一次调用与普通模型输出没有区别，被污染的网页/文件/MCP 结果可以推动模型发送、发布或操作本机。新增 MODEL_TAINTED：一轮内某工具真的执行并返回后，后续轮次参数带该标记（ai/stages.py）；plugins/dispatch.py 据此拒绝出站/有副作用工具（tainted_egress）——归属插件获批 send/send_media/http/browse/qzone_*/bilibili*/control、宿主内置（默认出站）与 MCP 外部工具。只读工具仍可用，检索链不变；新用户消息重新开始。测试 +7（test_tainted_tool_rounds.py）。"
+        },
+        {
+          "id": "a24-t39",
+          "name": "备份归档可选静态加密（SOAPBOT_BACKUP_PASSPHRASE）",
+          "status": "done",
+          "note": "2026-12-13。归档含 secret.key/jwt.key/.env，等同主密钥；此前只有 0600/0700 与本地存储，副本离开主机即无保护。新增 backup_crypto.py：scrypt 派生 + AES-256-GCM 分块加密、结束记录（截断/重排/改字节/尾随数据均拒绝）、口令仅从环境变量读且不落盘/不入 manifest/sidecar/日志。create 写 .zip.enc；verify/restore 需要同一口令（侧车校验密文、manifest 与摘要校验明文）；list/rotate 同时认两种后缀；默认不设 = 明文 zip 不变，仍不内置上传。测试 +10（test_backup_encryption.py）。"
         }
       ],
       "goal": "把外部审计的结论变成可追溯的修复与登记，而不是一份报告"
@@ -4316,7 +4322,7 @@
     }
   ],
   "verification": {
-    "pytest": "3178 passed, 22 skipped",
+    "pytest": "3188 passed, 22 skipped",
     "ruff": "All checks passed",
     "contrast": "PASS（14 组色对）",
     "deploy_check": "静态 0 阻断 / 1 告警 / 36 通过（共 37 条 finding，含安装/部署层安全属性门禁）；真机容器部署 2026-10-30 实测通过（deploy-layer.md §8.1）",

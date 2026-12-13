@@ -269,6 +269,17 @@ class Settings(BaseSettings):
     control_hold_max_minutes: int = 60
     """授权持有时长上限（分钟），/act-grant 传更大值会被钳制。"""
 
+    backup_passphrase: SecretStr = SecretStr("")
+    """Optional passphrase for encrypting backup archives at rest.
+
+    Empty (the default) keeps the plain ``.zip`` this project has always produced.
+    When set (at least 12 characters), ``backup create`` writes ``.zip.enc`` encrypted
+    with scrypt + AES-256-GCM, and ``backup restore`` / ``backup verify`` need the same
+    value. It is read from the environment at call time and never written to a file, the
+    manifest or the sidecar. This is encryption at rest, not an upload feature: backups
+    still stay on the local disk, and the archive still contains ``secret.key``.
+    """
+
     bili_write_enabled: bool = False
     """Allow the ``bilibili_write`` surface (comment / dynamic / like / coin).
 
