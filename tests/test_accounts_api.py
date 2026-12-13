@@ -372,6 +372,34 @@ async def test_a_member_cannot_disable_anybody(env) -> None:
     assert response.status_code == 403
 
 
+def _as_member(env) -> None:
+    """Act as the member, whatever the token currently claims."""
+    env.current.update({"subject": str(env.member.id), "role": env.member.role})
+
+
+async def test_a_member_cannot_bind_a_qq_number_to_any_account(env) -> None:
+    """The id in the path is not an authorisation: a member cannot reach it at all.
+
+    Cross-account access is an operator power in this single-tenant deployment; the
+    member's own identity always comes from the token subject, never from a path or
+    body id.
+    """
+    _as_member(env)
+    response = await env.client.put(
+        f"/api/accounts/{env.member.id}/binding", json={"qq_user_id": "100012345"}
+    )
+    assert response.status_code == 403
+
+
+async def test_a_member_cannot_grant_membership_to_anyone(env) -> None:
+    _as_member(env)
+    response = await env.client.post(
+        "/api/accounts/memberships",
+        json={"account_id": env.member.id, "session_key": "onebot11:group:999"},
+    )
+    assert response.status_code == 403
+
+
 async def test_the_last_active_owner_cannot_be_disabled(env) -> None:
     """Otherwise nobody could switch it back on without editing the database."""
     env.current.update({"subject": str(env.owner.id), "role": env.owner.role})
