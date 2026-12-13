@@ -1434,6 +1434,32 @@ async def budget_view(
     }
 
 
+@router.get("/llm/usage")
+async def llm_usage(
+    request: Request,
+    auth: dict = Depends(require_api_auth),
+) -> dict:
+    """Today's model token usage against the deployment-wide cap.
+
+    Read-only and operator-scoped: the number is a spend figure for the whole
+    deployment, not a conversation's business. ``enabled=false`` with ``limit=0`` is
+    the default (unlimited) install — the panel shows the card only when a cap is set.
+
+    Reads the persisted ledger through the same object the pipeline writes with, so a
+    restart (or this request arriving before the first model call) still reports the
+    day's real usage instead of zero.
+    """
+    _require_permission(auth, request, Permission.MANAGE_CONFIG, "llm.usage")
+    from soapbot.ai.token_budget import DailyTokenBudget
+    from soapbot.config import settings
+
+    budget = DailyTokenBudget(
+        settings.model_daily_token_budget,
+        path=settings.data_dir / "llm-usage.json",
+    )
+    return budget.snapshot()
+
+
 class BudgetDecision(BaseModel):
     model_config = ConfigDict(extra="forbid")
     session_key: str = Field(..., min_length=1, max_length=200)

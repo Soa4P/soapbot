@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 from soapbot.ai.stages import ModelStage
-from soapbot.ai.token_budget import SessionTokenBudget, estimate_tokens
+from soapbot.ai.token_budget import DailyTokenBudget, SessionTokenBudget, estimate_tokens
 from soapbot.core.message import MessageSegment
 
 
@@ -155,3 +155,98 @@ async def test_without_a_budget_nothing_is_charged() -> None:
 
     assert engine.calls == 1
     assert stage.token_budget is None
+
+
+# --------------------------------------------------------------- daily (deployment) cap
+
+
+def test_a_daily_budget_of_zero_means_unlimited() -> None:
+    budget = DailyTokenBudget(0)
+
+    assert budget.enabled is False
+    assert budget.exceeded() is False
+    assert budget.charge(10_000) == 0
+
+
+def test_the_daily_count_is_persisted_and_a_restart_does_not_refill_it(tmp_path) -> None:
+    """The point of the daily cap: a new conversation or a restart must not reset it."""
+    path = tmp_path / "llm-usage.json"
+    today = lambda: "2026-12-13"  # noqa: E731 - one-line clock, test-local
+
+    first = DailyTokenBudget(100, path=path, today=today)
+    first.charge(30)
+    assert path.is_file()
+
+    restarted = DailyTokenBudget(100, path=path, today=today)
+    assert restarted.used() == 30
+    assert restarted.exceeded() is False
+    assert restarted.snapshot() == {
+        "enabled": True,
+        "limit": 100,
+        "used": 30,
+        "remaining": 70,
+        "date": "2026-12-13",
+    }
+
+
+def test_the_daily_count_rolls_over_on_a_new_date(tmp_path) -> None:
+    current = {"day": "2026-12-13"}
+    budget = DailyTokenBudget(100, path=tmp_path / "llm-usage.json", today=lambda: current["day"])
+    budget.charge(100)
+    assert budget.exceeded() is True
+
+    current["day"] = "2026-12-14"
+
+    assert budget.used() == 0
+    assert budget.exceeded() is False
+
+
+def test_an_unreadable_daily_ledger_starts_fresh_instead_of_breaking_every_call(
+    tmp_path,
+) -> None:
+    path = tmp_path / "llm-usage.json"
+    path.write_text("{not json", encoding="utf-8")
+
+    budget = DailyTokenBudget(100, path=path, today=lambda: "2026-12-13")
+
+    assert budget.used() == 0
+    budget.charge(5)
+    assert DailyTokenBudget(100, path=path, today=lambda: "2026-12-13").used() == 5
+
+
+@pytest.mark.asyncio
+async def test_an_exhausted_daily_budget_refuses_before_the_model_call() -> None:
+    engine = _Engine()
+    daily = DailyTokenBudget(10)
+    daily.charge(10)
+    stage = ModelStage(engine=engine, daily_budget=daily)
+    ctx = _ctx()
+
+    result = await stage.run(ctx)
+
+    assert engine.calls == 0, "the model must not be called once the day's cap is spent"
+    assert ctx.extras["daily_budget_exhausted"] is True
+    assert ctx.extras["token_budget_exhausted"] is True
+    assert "额度" in ctx.model_reply
+    assert result.halt is False
+
+
+@pytest.mark.asyncio
+async def test_the_daily_budget_is_charged_per_round_like_the_session_one() -> None:
+    engine = _Engine(tokens=60)
+    daily = DailyTokenBudget(100)
+    stage = ModelStage(engine=engine, daily_budget=daily)
+    per_round = 60 + estimate_tokens("回复")
+
+    await stage.run(_ctx())
+    assert daily.used() == per_round
+
+    ctx = _ctx()
+    await stage.run(ctx)
+    assert engine.calls == 2, f"{per_round} < 100, so a second turn is still allowed"
+    assert daily.used() == per_round * 2
+
+    ctx = _ctx()
+    await stage.run(ctx)
+    assert engine.calls == 2, f"{per_round * 2} >= 100, so the third turn is refused"
+    assert ctx.extras["daily_budget_exhausted"] is True

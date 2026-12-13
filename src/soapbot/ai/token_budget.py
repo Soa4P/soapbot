@@ -25,8 +25,19 @@ Design choices worth stating:
 
 from __future__ import annotations
 
+import contextlib
+import json
+import logging
+import os
 import re
+import tempfile
+import threading
+import time
 from collections import OrderedDict
+from collections.abc import Callable
+from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 #: Rough characters-per-token for estimating a streamed reply's usage. Deliberately
 #: the same order of magnitude the compressor uses; the guard must not be so tight
@@ -52,6 +63,121 @@ def estimate_tokens(text: str) -> int:
     compact = _WHITESPACE.sub(" ", text)
     cjk = len(_CJK.findall(compact))
     return max(1, cjk + (len(compact) - cjk) // CHARS_PER_TOKEN)
+
+
+class DailyTokenBudget:
+    """A deployment-wide daily ceiling, persisted so a restart does not reset it.
+
+    The per-session budget above bounds one conversation; a caller who starts a new
+    session gets a new budget, so "open a new chat" walks around it. This one counts
+    every model call the process makes against one calendar day and is on disk: a
+    crash, a restart or a new session does not refill it.
+
+    Same approximation as the session budget (prompt estimate + reported/estimated
+    completion). The unit is tokens, not currency: providers price tokens, but a
+    price table would need maintenance and would be wrong in a different way for each
+    provider — the operator turns tokens into money with their own invoice.
+
+    The file is operator-visible state (the panel reads it), so it is plain JSON at a
+    fixed path, written with the same atomic replace as the other host ledgers.
+    """
+
+    _SCHEMA = 1
+
+    def __init__(
+        self,
+        limit: int,
+        *,
+        path: Path | None = None,
+        today: Callable[[], str] | None = None,
+    ) -> None:
+        if limit < 0:
+            raise ValueError("daily token budget must not be negative")
+        self.limit = int(limit)
+        self._path = path
+        self._today = today or (lambda: time.strftime("%Y-%m-%d"))
+        self._lock = threading.Lock()
+        self._date = ""
+        self._used = 0
+
+    @property
+    def enabled(self) -> bool:
+        return self.limit > 0
+
+    def _load(self) -> None:
+        date = self._today()
+        if date == self._date:
+            return
+        self._date = date
+        self._used = 0
+        if self._path is None or not self._path.is_file():
+            return
+        try:
+            payload = json.loads(self._path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            # Unreadable ledger: start today's count fresh. The alternative — refusing
+            # every model call because a stale file cannot be parsed — turns a disk
+            # hiccup into an outage; the daily cap is still enforced from here on, and
+            # the per-session ceiling is unaffected. A warning makes it visible.
+            logger.warning("daily token ledger unreadable; starting today's count fresh")
+            return
+        if isinstance(payload, dict) and payload.get("date") == date:
+            tokens = payload.get("tokens")
+            if isinstance(tokens, int) and tokens >= 0:
+                self._used = tokens
+
+    def _save(self) -> None:
+        if self._path is None:
+            return
+        payload = {"schema": self._SCHEMA, "date": self._date, "tokens": self._used}
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+            "w", encoding="utf-8", dir=self._path.parent, delete=False, suffix=".tmp"
+        ) as handle:
+            temp_name = handle.name
+            json.dump(payload, handle, ensure_ascii=False)
+            handle.flush()
+            os.fsync(handle.fileno())
+        try:
+            os.replace(temp_name, self._path)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(temp_name)
+            raise
+
+    def used(self) -> int:
+        with self._lock:
+            self._load()
+            return self._used
+
+    def remaining(self) -> int:
+        if not self.enabled:
+            return 0
+        return max(0, self.limit - self.used())
+
+    def exceeded(self) -> bool:
+        """Checked *before* the model call: after the call it is a report, not a stop."""
+        return self.enabled and self.used() >= self.limit
+
+    def charge(self, tokens: int) -> int:
+        if not self.enabled or tokens <= 0:
+            return self.used()
+        with self._lock:
+            self._load()
+            self._used += int(tokens)
+            self._save()
+            return self._used
+
+    def snapshot(self) -> dict:
+        """What the panel shows. Reads the file fresh, so a CLI can call it too."""
+        used = self.used()
+        return {
+            "enabled": self.enabled,
+            "limit": self.limit,
+            "used": used,
+            "remaining": max(0, self.limit - used) if self.enabled else 0,
+            "date": self._date,
+        }
 
 
 class SessionTokenBudget:

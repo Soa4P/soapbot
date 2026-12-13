@@ -60,5 +60,6 @@
     "pipeline.constraint.persist.skip_reply": "Archiving must happen before the reply is skipped, or ordinary messages in a collected group are never stored",
     "pipeline.constraint.persist.model": "The history the model sees must already contain the current message",
     "pipeline.constraint.safety.reply": "The safety check must precede sending, or it cannot stop a reply that already went out",
-    "llm.budget_exhausted": "This conversation has reached its model usage budget. Let's pause here; send a message later to continue."
+    "llm.budget_exhausted": "This conversation has reached its model usage budget. Let's pause here; send a message later to continue.",
+    "llm.daily_budget_exhausted": "Today's model budget is used up; let's continue tomorrow."
 }

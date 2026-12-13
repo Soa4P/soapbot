@@ -429,6 +429,18 @@ class Settings(BaseSettings):
     user complaining in the group.
     """
 
+    model_daily_token_budget: int = 0
+    """Tokens the whole deployment may spend on model calls per calendar day.
+
+    ``0`` means unlimited. Unlike the per-session budget this one is persisted
+    (``data/llm-usage.json``), so starting a new conversation, restarting the process
+    or a crash does not refill it — it is the stop for "the bill is running". Counted
+    in tokens, not currency: a price table would need per-provider maintenance and
+    would still disagree with the invoice. When the cap is reached the bot stops
+    calling the model and answers with a fixed notice; the panel's budget page shows
+    today's usage.
+    """
+
     model_session_token_budget: int = 0
     """Tokens one conversation may spend before the bot stops calling the model.
 

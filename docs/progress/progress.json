@@ -4116,6 +4116,12 @@
           "name": "S-AUTH-06 残项：停用账号的既有令牌在只读诊断端点上仍有效至过期（≤72h）",
           "status": "done",
           "note": "已修：停用账号时在 RevocationStore 写 per-subject 截止时间（revoke_subject），TokenService.verify 按 sub 比对，只按角色判定的 MEMBER 端点（diagnostics/metrics）也因此立即失效，不再等 ≤72h 自然过期。启用不清除截止时间（旧会话要重新登录），截止时间单调且整秒对齐。/api/auth/revocations 快照多一份 subjects。测试 +7（5 项 store 语义 + 2 项路由接线）。"
+        },
+        {
+          "id": "a24-t37",
+          "name": "登记缺口收口：模型花费的部署级每日硬熔断（token 持久计数）",
+          "status": "done",
+          "note": "2026-12-13。此前只有单会话 token 上限（内存、换会话即重置）与消费审批，没有部署级硬停。新增 SOAPBOT_MODEL_DAILY_TOKEN_BUDGET（0=不限）：DailyTokenBudget 落盘 data/llm-usage.json（原子替换），换会话/重启/崩溃不重置；ModelStage 每轮调用前检查、调用后计入（provider 用量或流式长度估算），超限回固定话术并写审计 budget/model_tokens_daily/deny；GET /api/llm/usage（MANAGE_CONFIG）+ 面板额度页「今日模型用量」卡片；台账损坏从当日起始并 warning。测试 +9（6 项 budget/stage + 3 项 API）。"
         }
       ],
       "goal": "把外部审计的结论变成可追溯的修复与登记，而不是一份报告"
@@ -4304,7 +4310,7 @@
     }
   ],
   "verification": {
-    "pytest": "3162 passed, 22 skipped",
+    "pytest": "3171 passed, 22 skipped",
     "ruff": "All checks passed",
     "contrast": "PASS（14 组色对）",
     "deploy_check": "静态 0 阻断 / 1 告警 / 36 通过（共 37 条 finding，含安装/部署层安全属性门禁）；真机容器部署 2026-10-30 实测通过（deploy-layer.md §8.1）",
