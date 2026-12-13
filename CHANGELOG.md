@@ -10,6 +10,22 @@
 
 ## [Unreleased]
 
+### 依赖：面板开发依赖的 CVE 修复（12 → 5，critical 清零）
+
+全量依赖审计结果（`npm audit` / `pip-audit` / `cargo audit`，2026-12-13）：
+
+- **面板（webui）**：12 条（11 moderate、1 critical），全部在开发/测试工具链，未进入运行时
+  bundle。`npm audit fix`（非破坏）把 `@vue/test-utils` 升到 2.6.0、`js-beautify` 升到
+  2.0.3，**critical（cross-spawn 经 editorconfig 传递）清零**；剩余 5 条 moderate 全在
+  `editorconfig/glob/minimatch` 这条链上，npm 只给 `--force` 降级方案（会把
+  `@vue/test-utils` 降回更旧的版本），故保留并在此登记：只影响 `npm test` 工具链，
+  不进入发布产物。
+- **运行时**：Python `requirements.lock`、updatepilot 的 `constraints.txt`、桌面壳
+  `Cargo.lock`、`desktop/package-lock.json` 均为 **0 条已知漏洞**。
+- **本机 venv**（非仓库）：审计发现 32 条（filelock 4.2.4、opentelemetry-api 1.45.1、
+  dnspython 2.9.1），已升级到修复版本并复扫为 0。
+- `webui/package-lock.json` 随本条目更新；`vitest 69 项`、`eslint`、`vue-tsc` 通过。
+
 ### 新增：控制面第三增量的只读部分——UIA 控件树（`soapbot uia`）
 
 用户拍板「只做只读控件树」，不做注入、不做窗口绑定、不做浏览器通道。
