@@ -10,6 +10,22 @@
 
 ## [Unreleased]
 
+### 安全：WS「accept 前拒绝」变成回归门禁；data/ 粘滞位与 journal 切换的边界写明
+
+- **WS 双平面**：三个宿主侧 WS 服务在 #211 已在 `process_request`（握手阶段、101 之前）
+  拒绝未鉴权连接；FastAPI 侧没有任何 WS 路由，HTTP 中间件不覆盖 WS 这一点在本仓没有
+  作用对象。新增**结构性回归门禁**：扫描所有 import `websockets.asyncio.server` 的模块，
+  必须出现 `ws_auth.reject_handshake`；唯一豁免是 `adapters/mock_onebot.py`（测试用
+  平台替身，不部署，理由写在测试里）。第四个 WS 服务如果忘了这一步，测试会红。
+- **data/ 的粘滞位与 journal 模式**：本仓的 mitigations 是 `0700`（属主专用）+ 安装器
+  显式 chmod；`0700` 下非属主无法 rename/unlink 旁路文件，所以不需要粘滞位，也不存在
+  「先粘滞再降级」的顺序问题。**不切换到 `journal_mode=DELETE`**：面板读与管线写并发，
+  `DELETE` 让读阻塞写。本仓也从不做运行时 journal 模式切换——只在 `Database.init()`
+  里设置一次（与「并发写入者活跃时降级会销毁已提交但未 checkpoint 的事务」那条正好相反：
+  我们没有降级路径可触发）。
+- **复核不适用**：委派衰减（无子 agent）、`weights_only` fail-open（无 torch/joblib，
+  s03 已禁）、MCP 描述（#215 与用户消息同一处理且命中不暴露）、Tauri ACL（#213）。
+
 ### 安全/文档：Ollama 自身姿态、记忆「先判后写」确认、描述投毒与 fail-open 复核
 
 - **Ollama（CVE-2026-103663，`/api/pull` 路径遍历 → 重启 root RCE）**：本仓只做客户端，

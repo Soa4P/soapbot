@@ -4242,6 +4242,12 @@
           "name": "Ollama 部署姿态文档 + 记忆「先判后写」确认 + 描述投毒/fail-open 复核",
           "status": "done",
           "note": "2026-12-14，按外部材料逐条核对。①Ollama CVE-2026-103663（/api/pull 路径遍历 → 重启 root RCE）：本仓只做客户端、预设全为 127.0.0.1，docs/model-providers.md 新增「Ollama 自身安全姿态」——≥0.35.0、禁止 0.0.0.0、服务账户不得写 /usr/lib/ollama、不以 root 运行，并写明本仓不探测远端版本。②记忆写入经核实是「先判后写」：抽取与摘要都在 insert 前过 vet_memory，被拒候选不产生行/不推进水印/不写向量（e2e 零行断言 + fold 隔离用例），不存在 LateGate 的「回滚前可见」；组合式/休眠投毒仍在残余风险。③MCP 描述与用户消息走同一套不可信处理且命中即不暴露（#215）。④pickle fail-open 维持 #218 结论（无 torch/joblib，s03 已禁）。文档与看板更新，无代码变更。"
+        },
+        {
+          "id": "a27-t10",
+          "name": "WS「accept 前拒绝」回归门禁 + data/ 粘滞位/journal 边界写明",
+          "status": "done",
+          "note": "2026-12-14，按外部材料（CVE-2026-53869 HTTP 中间件不覆盖 WS、Marimo CVE-2026-39987 中间件只标记不关闭、CVE-2026-112940 粘滞目录/rename 窗口）核对。#211 已在 process_request（101 之前）拒绝且 FastAPI 无 WS 路由；本轮把它变成结构门禁：扫描所有 import websockets.asyncio.server 的模块必须调用 ws_auth.reject_handshake，测试替身 adapters/mock_onebot.py 带理由豁免（测试 +1，test_ws_auth 13 项）。data/：0700 属主专用使非属主无法 rename/unlink，不需要粘滞位；不切 journal_mode=DELETE（并发契约），也从不做运行时 journal 模式切换（只在 init 设一次，无降级路径），与「并发写入时降级销毁已提交事务」的坑正好相反。"
         }
       ],
       "goal": "把用户拍板的两项增量落成可验收的交付物，而不是继续挂在待拍板清单里"
@@ -4385,7 +4391,7 @@
     }
   ],
   "verification": {
-    "pytest": "3238 passed, 28 skipped（本机 Windows 口径；CI 各平台因平台专用用例的 skip 数不同，数字不同）",
+    "pytest": "3239 passed, 28 skipped（本机 Windows 口径；CI 各平台因平台专用用例的 skip 数不同，数字不同）",
     "ruff": "All checks passed",
     "contrast": "PASS（14 组色对）",
     "deploy_check": "静态 0 阻断 / 1 告警 / 36 通过（共 37 条 finding，含安装/部署层安全属性门禁）；真机容器部署 2026-10-30 实测通过（deploy-layer.md §8.1）",
