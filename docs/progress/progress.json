@@ -4230,6 +4230,12 @@
           "name": "插件源码审计补齐帧链与 __getattribute__ 逃逸属性",
           "status": "done",
           "note": "2026-12-14，按 PYSEC-2026-486（两套 blocklist：主路径 30+ 属性、子进程 11 个，漏了 __traceback__/tb_frame/f_back/f_builtins）与 CVE-2026-40158（type.__getattribute__ 跳板：被禁名字是字符串常量）核对。本仓没有第二份列表可漂移：code.run 的边界是容器（无 Python 级 blocklist），插件源码审计只有 plugins/audit.py 的 BANNED_ATTRIBUTES 一份。补齐 __traceback__、tb_frame、tb_next、f_builtins、f_code、__self__、__getattribute__；两条用例分别走完整帧链与跳板。边界写明：静态审计只挡源码里写出来的名字，计算出的名字靠导入钩子与进程边界。测试 +2。"
+        },
+        {
+          "id": "a27-t8",
+          "name": "MCP 工具组合的策略对象（待拍板，未实现）",
+          "status": "todo",
+          "note": "2026-12-14 核实：逐调用控制已齐（vet_arguments 的来源/污点/出站 + 能力授权；工具返回污染后的下一轮拒绝出站 #204；投毒描述的工具不暴露 #215），但「多个各自合法的调用组合成一个越权工作流」没有策略对象。缺口需要先定三件事：组合的粒度（按轮/会话/工作流）、审批对象（谁批、批什么）、面板 UX；属产品决策，未擅自实现。若未来做多 agent 委托，同一张策略还必须携带「子任务权限 ⊆ 父任务权限」的衰减。"
         }
       ],
       "goal": "把用户拍板的两项增量落成可验收的交付物，而不是继续挂在待拍板清单里"
