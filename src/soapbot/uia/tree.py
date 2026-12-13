@@ -26,6 +26,7 @@ starting UI Automation (which needs an interactive desktop).
 
 from __future__ import annotations
 
+import ctypes
 import os
 import re
 import socket
@@ -38,6 +39,37 @@ NAME_LIMIT = 120
 
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]+")
 _SPACES = re.compile(r"\s+")
+
+#: ``PROCESS_QUERY_LIMITED_INFORMATION``: enough to read the image path of a process we
+#: do not own, and the least privilege that answers "which executable is this window".
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+
+
+def process_image_name(pid: int) -> str:
+    """Basename of the executable behind ``pid``; empty when it cannot be read.
+
+    The allowlist documents title *or executable name* matching, and titles change per
+    document — without this the executable half of that promise would silently never
+    match on the real backend. Windows-only; callers on other platforms never reach it.
+    """
+    if os.name != "nt" or not pid:
+        return ""
+    handle = ctypes.windll.kernel32.OpenProcess(  # type: ignore[attr-defined]
+        _PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid)
+    )
+    if not handle:
+        return ""
+    try:
+        size = ctypes.c_ulong(1024)
+        buffer = ctypes.create_unicode_buffer(1024)
+        ok = ctypes.windll.kernel32.QueryFullProcessImageNameW(  # type: ignore[attr-defined]
+            handle, 0, buffer, ctypes.byref(size)
+        )
+        if not ok:
+            return ""
+        return os.path.basename(buffer.value)
+    finally:
+        ctypes.windll.kernel32.CloseHandle(handle)  # type: ignore[attr-defined]
 
 
 class UiaRefusedError(RuntimeError):
@@ -274,7 +306,7 @@ class ComtypesBackend:
                 "name": node.CurrentName,
                 "automation_id": node.CurrentAutomationId,
                 "handle": int(node.CurrentNativeWindowHandle or 0),
-                "process_name": "",
+                "process_name": process_image_name(int(node.CurrentProcessId or 0)),
                 "bounds": {
                     "x": int(rectangle.left),
                     "y": int(rectangle.top),

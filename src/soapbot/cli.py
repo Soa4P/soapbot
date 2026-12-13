@@ -272,6 +272,9 @@ def _run_uia(args: argparse.Namespace) -> int:
             "SOAPBOT_UIA_WINDOW_ALLOWLIST；只读，不做注入。"
         )
         return 1
+    except UiaUnavailableError as exc:
+        print(f"UI Automation 不可用：{exc}")
+        return 1
 
 
 def _run_backup(args: argparse.Namespace) -> int:

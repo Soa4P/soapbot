@@ -76,3 +76,19 @@ def test_the_capabilities_do_not_promise_what_the_example_cannot_send() -> None:
     # The stand-in only sends text; advertising richer segments would fail at the peer.
     assert "send.text" in caps
     assert {"send.image", "send.at", "send.reply", "send.record", "send.file"} & caps == set()
+
+
+@pytest.mark.asyncio
+async def test_the_documented_demo_runs_without_a_client(capsys) -> None:
+    """`python example_backend.py` is in the README; it must not crash on publish.
+
+    Publishing requires a connected client (the service refuses otherwise), so the demo
+    exercises the four calls and leaves the translation to ``on_platform_event``.
+    """
+    module = importlib.import_module(MODULE)
+
+    await module._demo()
+
+    out = capsys.readouterr().out
+    assert "send_message -> example-" in out
+    assert "stopped" in out
