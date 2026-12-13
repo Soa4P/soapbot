@@ -4122,6 +4122,12 @@
           "name": "登记缺口收口：模型花费的部署级每日硬熔断（token 持久计数）",
           "status": "done",
           "note": "2026-12-13。此前只有单会话 token 上限（内存、换会话即重置）与消费审批，没有部署级硬停。新增 SOAPBOT_MODEL_DAILY_TOKEN_BUDGET（0=不限）：DailyTokenBudget 落盘 data/llm-usage.json（原子替换），换会话/重启/崩溃不重置；ModelStage 每轮调用前检查、调用后计入（provider 用量或流式长度估算），超限回固定话术并写审计 budget/model_tokens_daily/deny；GET /api/llm/usage（MANAGE_CONFIG）+ 面板额度页「今日模型用量」卡片；台账损坏从当日起始并 warning。测试 +9（6 项 budget/stage + 3 项 API）。"
+        },
+        {
+          "id": "a24-t38",
+          "name": "登记缺口收口：工具返回内容的来源降级（model_tainted，污染轮禁止出站工具）",
+          "status": "done",
+          "note": "2026-12-13。此前参数来源只区分宿主/模型/日志遥测：模型在看过工具返回内容之后发出的下一次调用与普通模型输出没有区别，被污染的网页/文件/MCP 结果可以推动模型发送、发布或操作本机。新增 MODEL_TAINTED：一轮内某工具真的执行并返回后，后续轮次参数带该标记（ai/stages.py）；plugins/dispatch.py 据此拒绝出站/有副作用工具（tainted_egress）——归属插件获批 send/send_media/http/browse/qzone_*/bilibili*/control、宿主内置（默认出站）与 MCP 外部工具。只读工具仍可用，检索链不变；新用户消息重新开始。测试 +7（test_tainted_tool_rounds.py）。"
         }
       ],
       "goal": "把外部审计的结论变成可追溯的修复与登记，而不是一份报告"
@@ -4310,7 +4316,7 @@
     }
   ],
   "verification": {
-    "pytest": "3171 passed, 22 skipped",
+    "pytest": "3178 passed, 22 skipped",
     "ruff": "All checks passed",
     "contrast": "PASS（14 组色对）",
     "deploy_check": "静态 0 阻断 / 1 告警 / 36 通过（共 37 条 finding，含安装/部署层安全属性门禁）；真机容器部署 2026-10-30 实测通过（deploy-layer.md §8.1）",

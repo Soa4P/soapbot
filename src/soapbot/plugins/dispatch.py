@@ -56,6 +56,25 @@ logger = logging.getLogger(__name__)
 
 _HANDLER_TIMEOUT = 8.0
 
+#: Capabilities that let a tool send data out or change state. A tool owned by a
+#: plugin holding any of these is an *egress* tool for parameter provenance: a turn
+#: that has already seen tool output may not call it (see
+#: :func:`soapbot.security.provenance.vet_arguments`). Read-only faces (recall, view,
+#: subtitle, storage read) are deliberately absent — research chains keep working.
+EGRESS_CAPABILITIES = frozenset(
+    {
+        "send",
+        "send_media",
+        "http",
+        "browse",
+        "qzone_read",
+        "qzone_write",
+        "bilibili",
+        "bilibili_write",
+        "control",
+    }
+)
+
 #: External tools own this prefix. A plugin must not be able to register a name that
 #: the dispatcher would route to a third-party process, and two sources must not be
 #: able to offer the same name — the model resolves by name, so a collision is an
@@ -558,6 +577,39 @@ class PluginToolRegistry:
             return "错误：外部工具调用失败。"
         return "错误：没有这个工具。"
 
+    def _tool_is_egress(self, name: str) -> bool:
+        """Whether this tool can send data out or change state.
+
+        Builtins default to egress (``code.run`` executes code); a builtin that is
+        genuinely read-only must say ``egress = False`` on itself. External (MCP)
+        tools are third-party processes — treat every one as egress, because the
+        host cannot know what the server does with an argument. Plugin tools inherit
+        the capabilities of the plugin that registered them: a plugin that can send
+        or fetch is a channel out, whichever individual tool is called.
+        """
+        builtin = self._builtins.get(name)
+        if builtin is not None:
+            return bool(getattr(builtin, "egress", True))
+        meta = self.loader.all_tools().get(name)
+        if meta is None:
+            # Not a builtin and not a loaded plugin's tool: an external (MCP) server
+            # owns it. The host cannot see what that process does with an argument, so
+            # the conservative answer is "leaves the machine".
+            return True
+        plugin = str((meta or {}).get("plugin") or "")
+        loaded_map = getattr(self.loader, "loaded", None) or {}
+        loaded = loaded_map.get(plugin)
+        if loaded is None:
+            # A tool whose plugin is no longer loaded is about to be refused by the
+            # dispatch anyway; until then, assume the stronger property.
+            return True
+        guard = getattr(getattr(loaded, "context", None), "_guard", None)
+        grant = getattr(guard, "grant", None)
+        approved = getattr(grant, "approved", frozenset())
+        return any(
+            getattr(cap, "value", "") in EGRESS_CAPABILITIES for cap in approved
+        )
+
     async def invoke(
         self,
         name: str,
@@ -573,7 +625,11 @@ class PluginToolRegistry:
         # and MCP tools. Role checks answer "may this caller use this tool"; this
         # answers "may *these arguments* select that resource". Keeping the check in
         # the same function as the dispatch removes the check-then-act window.
-        admission = vet_arguments(arguments, resource_check=_resource_allowed)
+        admission = vet_arguments(
+            arguments,
+            resource_check=_resource_allowed,
+            egress=self._tool_is_egress(name),
+        )
         if not admission.allowed:
             self.audit.record(
                 kind="plugin",

@@ -76,7 +76,7 @@ async def test_tool_calls_per_turn_are_bounded() -> None:
     stage = ModelStage(engine=None, tools=tools)
     ctx = SimpleNamespace(extras={}, event=SimpleNamespace(session_key="s"))
 
-    note = await stage._run_tools(ctx, calls, principal=None)
+    note, _ran = await stage._run_tools(ctx, calls, principal=None)
 
     assert tools.invoked == [f"t{i}" for i in range(MAX_TOOL_CALLS_PER_TURN)]
     assert ctx.extras["tools_used"] == tools.invoked
@@ -96,7 +96,7 @@ async def test_a_slow_tool_is_reported_as_not_completed(monkeypatch) -> None:
     stage = ModelStage(engine=None, tools=_Tools())
     ctx = SimpleNamespace(extras={}, event=SimpleNamespace(session_key="s", trace_id="t"))
 
-    note = await stage._run_tools(
+    note, _ran = await stage._run_tools(
         ctx, [{"function": {"name": "slow", "arguments": "{}"}}], principal=None
     )
 
@@ -128,7 +128,7 @@ async def test_the_turn_budget_stops_later_calls(monkeypatch) -> None:
     stage = ModelStage(engine=None, tools=tools)
     ctx = SimpleNamespace(extras={}, event=SimpleNamespace(session_key="s", trace_id="t"))
 
-    note = await stage._run_tools(
+    note, _ran = await stage._run_tools(
         ctx,
         [
             {"function": {"name": "first", "arguments": "{}"}},

@@ -10,6 +10,21 @@
 
 ## [Unreleased]
 
+### 新增：工具返回内容的来源降级（`model_tainted`）
+
+参数来源标记此前只区分「宿主构造 / 模型输出 / 日志遥测」：模型输出的资源要过宿主检查，
+但在**看过工具返回内容之后**发出的下一次工具调用与普通模型输出没有任何区别——被污染的
+网页、文件或 MCP 结果可以推动模型去发送、发布或操作本机。
+
+- 新来源 `model_tainted`：一轮里只要某个工具真的执行并返回了内容，后续轮次的参数就带这个
+  标记（`ai/stages.py`）。
+- 动作边界（`plugins/dispatch.py`）据此把**出站/有副作用**的工具拒绝掉
+  （`tainted_egress`）：归属插件获批 `send` / `send_media` / `http` / `browse` /
+  `qzone_read` / `qzone_write` / `bilibili` / `bilibili_write` / `control` 的工具，宿主内置
+  工具（默认出站，`code.run` 在内）与 MCP 外部工具（第三方进程，无法判断）。
+- 只读工具仍可用，检索链不受影响；新的一条用户消息重新开始，不带污染。
+- 审计：拒绝写 `parameter provenance: tainted_egress`，与被拒绝的工具调用同一股流。
+
 ### 新增：模型花费的每日硬熔断（`MODEL_DAILY_TOKEN_BUDGET`）
 
 此前只有「单会话 token 上限」（内存里、换会话就重新开始）与消费审批（申请/批准），

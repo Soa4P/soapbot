@@ -31,7 +31,12 @@ from soapbot.security.injection import (
     looks_like_injection,
     redact,
 )
-from soapbot.security.provenance import MODEL, Provenance, ToolArguments
+from soapbot.security.provenance import (
+    MODEL,
+    MODEL_TAINTED,
+    Provenance,
+    ToolArguments,
+)
 from soapbot.voice.stt import render_prompt
 
 logger = logging.getLogger(__name__)
@@ -247,6 +252,10 @@ class ModelStage(Stage):
         notes: list[str] = []
         result = None
         rounds = 0
+        #: Set once a tool has actually produced output in this turn. A fresh user
+        #: message starts a fresh ModelStage turn, so the taint does not outlive the
+        #: content that caused it.
+        tainted = False
 
         session_key = ctx.event.session_key
         if self.daily_budget is not None and self.daily_budget.exceeded():
@@ -369,7 +378,16 @@ class ModelStage(Stage):
                 break
 
             rounds += 1
-            notes.append(await self._run_tools(ctx, calls, principal=principal))
+            round_notes, ran_any = await self._run_tools(
+                ctx, calls, principal=principal, tainted=tainted
+            )
+            notes.append(round_notes)
+            # Once the model has seen a tool's output, the next round's arguments are
+            # derived from text an attacker may have written. Tag them as such: the
+            # action boundary then refuses egress tools (send / post / http / control)
+            # for the rest of this turn. Read-only tools stay usable.
+            if ran_any:
+                tainted = True
             # Preserve a partial answer: some providers return prose *and* a tool
             # call, and dropping the prose would lose context the model already
             # established. Used only if the later rounds produce nothing.
@@ -550,13 +568,20 @@ class ModelStage(Stage):
             image_descriptions=call.image_descriptions,
         )
 
-    async def _run_tools(self, ctx: PipelineContext, calls: list[dict], *, principal) -> str:
+    async def _run_tools(
+        self, ctx: PipelineContext, calls: list[dict], *, principal, tainted: bool = False
+    ) -> tuple[str, bool]:
         """Execute the model's tool calls and render their results as a note.
 
         Every call is authorised *again* here, inside the registry, against the
         principal resolved for this message. The model decided what to call; the
         host decides whether it may. Passing the model's choice straight to a
         handler would make prompt text equivalent to a permission grant.
+
+        ``tainted`` marks a round that follows one whose output the model has already
+        seen: the arguments are then tagged as derived from tool content, and the
+        registry refuses egress tools for them. Returns ``(note, ran_any)`` — the flag
+        becomes the next round's ``tainted``.
         """
         lines: list[str] = []
         executed: list[str] = []
@@ -600,7 +625,14 @@ class ModelStage(Stage):
             # it reaches the registry; the registry re-validates the tag and checks
             # resource-selecting parameters at its own action boundary. Parsing above
             # established structure only — it made no authorisation decision.
-            arguments = ToolArguments(arguments, provenance=Provenance(origin=MODEL))
+            #
+            # A tainted round (earlier tool output is already in the prompt) is tagged
+            # separately: the registry then refuses egress tools, which closes the
+            # "poisoned tool result drives a send" path without a check-then-act gap.
+            arguments = ToolArguments(
+                arguments,
+                provenance=Provenance(origin=MODEL_TAINTED if tainted else MODEL),
+            )
 
             call_timeout = min(TOOL_CALL_TIMEOUT_S, remaining)
             try:
@@ -650,7 +682,7 @@ class ModelStage(Stage):
             )
         if timed_out:
             lines.append(f"其中 {timed_out} 个工具调用超时，结果未知。")
-        return "\n".join(lines)
+        return "\n".join(lines), bool(executed)
 
 
 #: Strings that only ever appear in the system prompt. A reply containing one means the

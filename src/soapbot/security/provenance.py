@@ -47,6 +47,7 @@ from typing import Any
 
 OPERATOR = "operator"
 MODEL = "model"
+MODEL_TAINTED = "model_tainted"
 TOOL_RESULT = "tool_result"
 LOG = "log"
 TELEMETRY = "telemetry"
@@ -55,7 +56,7 @@ TELEMETRY = "telemetry"
 #: back into the prompt is still data: letting it select the next tool's resource is
 #: exactly the "log/telemetry as command channel" path these rules close.
 DATA_ONLY_ORIGINS = frozenset({LOG, TELEMETRY, TOOL_RESULT})
-KNOWN_ORIGINS = frozenset({OPERATOR, MODEL, *DATA_ONLY_ORIGINS})
+KNOWN_ORIGINS = frozenset({OPERATOR, MODEL, MODEL_TAINTED, *DATA_ONLY_ORIGINS})
 
 RESOURCE_PARAMETERS = frozenset({"url", "uri", "endpoint", "host", "address"})
 
@@ -154,6 +155,7 @@ def vet_arguments(
     arguments: Mapping[str, Any],
     *,
     resource_check: Any = None,
+    egress: bool = False,
 ) -> Admission:
     """Deterministic admission at the action boundary.
 
@@ -165,6 +167,14 @@ def vet_arguments(
     ``resource_check`` is injected by the host and returns a bool. Keeping it outside
     this module means the authorisation rule never depends on parsing, text content or
     a network call made here — and a checker that cannot run is a denial, not a pass.
+
+    ``egress`` says the target tool can send data out or change state. Arguments tagged
+    :data:`MODEL_TAINTED` (a model turn that has already seen tool output) are refused
+    for those tools outright: the injection path being closed is "a poisoned tool
+    result talks the model into sending something out / acting", and no argument-level
+    check can tell a legitimate destination from an attacker's. Read-only tools stay
+    available in a tainted turn, so research chains still work; the model answers the
+    user instead of reaching further out, and the next user message is a fresh turn.
     """
     provenance = getattr(arguments, "provenance", None)
     if provenance is None:
@@ -174,7 +184,9 @@ def vet_arguments(
         return Admission(False, "forged_provenance")
     if provenance.origin in DATA_ONLY_ORIGINS:
         return Admission(False, "data_only_origin")
-    if provenance.origin == MODEL:
+    if provenance.origin == MODEL_TAINTED and egress:
+        return Admission(False, "tainted_egress")
+    if provenance.origin in (MODEL, MODEL_TAINTED):
         pending = RESOURCE_PARAMETERS.intersection(arguments) - provenance.vetted
         for name in sorted(pending):
             value = arguments.get(name)
