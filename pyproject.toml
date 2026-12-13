@@ -51,6 +51,10 @@ voice = ["edge-tts==7.3.1"]
 # machine, view only). Pillow is already a core dependency; mss is the only
 # platform-specific piece and stays optional so headless servers never pull it.
 screen = ["mss==10.2.0"]
+# Read-only UI Automation for `soapbot uia list|tree` (Windows only, optional). comtypes
+# is pure Python and generates the UIA bindings at runtime; nothing imports it unless the
+# command runs, so servers never pull a Windows COM layer.
+uia = ["comtypes==1.5.0"]
 # Freezing the backend into the desktop sidecar. Build-time only: nothing at runtime
 # imports PyInstaller, and `check_deps.py` keeps it out of the runtime pins. A separate
 # extra rather than part of `dev`, so fixing a test does not pull in a 50 MB bundler.

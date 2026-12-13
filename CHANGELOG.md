@@ -10,6 +10,20 @@
 
 ## [Unreleased]
 
+### 新增：控制面第三增量的只读部分——UIA 控件树（`soapbot uia`）
+
+用户拍板「只做只读控件树」，不做注入、不做窗口绑定、不做浏览器通道。
+
+- `soapbot uia list` / `soapbot uia tree <序号>`：输出有界控件树（角色/名称/
+  AutomationId/坐标），序号是**白名单过滤后**的下标，不能指名被排除的窗口。
+- 三道门与抓屏同构但开关独立：`SOAPBOT_UIA_ENABLED`、
+  `SOAPBOT_SCREEN_DEDICATED_MACHINE`（同一份物理隔离声明）、
+  `SOAPBOT_UIA_WINDOW_ALLOWLIST`（标题或 exe 子串，空 = 全拒）。
+- 固定上限 depth 4 / 200 节点 / 名称 120 字符；控制字符折叠、名称无法伪造多行；
+  句柄消失时拒绝而不是顶替。
+- 可选依赖 `soapbot[uia]`（comtypes，Windows only）；测试用假树覆盖门/白名单/上限/
+  名称净化，不启动真实 UIA。
+
 ### 新增：协议端示例骨架（`examples/protocol_backend/`）
 
 用户拍板「我出示例骨架」。给个人号协议端一份**可运行、不含登录实现**的
