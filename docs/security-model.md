@@ -368,6 +368,11 @@ $env:PYTHONPATH="f:/soapbot/src"
 Provider 响应正文可能回显提示词、密钥或别人的数据，所以它不进 `last_error`，
 不进 WebUI 的日志环。异常消息只保留 `kind + HTTP status`。用户消息正文继续不写日志。
 
+数据库连接串是另一条容易漏的出口：SQLAlchemy 的 URL 字符串带明文密码，
+`logger.info(url)` 或 `print(f"...{url}")` 会把它写进 journal。`memory.db.redacted_db_url()`
+是唯一允许输出连接串的入口（`render_as_string(hide_password=True)`，解析失败再正则剥
+userinfo）；`Database.init()` 的日志与 `soapbot migrate` 的错误提示都走它。
+
 20 项契约、每条的判定与证据在 [security-boundaries.md](security-boundaries.md)。
 
 ## 11. 语义授权与证据链的逐条判定

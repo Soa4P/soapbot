@@ -201,8 +201,10 @@ def run(args: Any) -> int:
     url = settings.resolved_db_url
     db_path = sqlite_path(url)
     if db_path is None:
+        from soapbot.memory.db import redacted_db_url
+
         print(
-            f"soapbot migrate 只支持 SQLite（当前 SOAPBOT_DB_URL={url}）。\n"
+            f"soapbot migrate 只支持 SQLite（当前 SOAPBOT_DB_URL={redacted_db_url(url)}）。\n"
             "服务端数据库请用它自己的迁移工具。",
             file=sys.stderr,
         )

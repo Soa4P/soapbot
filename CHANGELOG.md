@@ -10,6 +10,27 @@
 
 ## [Unreleased]
 
+### 安全：数据库连接串在日志与 CLI 输出中脱敏；归档/移动端/传输层复核
+
+- **真缺陷（已修）**：`soapbot migrate` 在非 SQLite URL 时把 `SOAPBOT_DB_URL` 原样
+  `print` 到 stderr，`Database.init()` 也直接 `logger.info("database ready: %s", self.url)`。
+  SQLAlchemy 的 URL 字符串含明文密码——这正是「日志作为凭据泄露通道」那一类
+  （CVE-2024 系列里 `str(engine.URL())` 的用法）。新增 `memory.db.redacted_db_url()`
+  （`make_url(...).render_as_string(hide_password=True)`，解析失败则用正则剥去 userinfo），
+  两处都改走它；SQLite 路径无凭据、保持不变。测试 +2（正常 URL 脱敏、畸形 URL 兜底脱敏）。
+- **归档解压（已成立，只补说明）**：插件安装不使用 `extractall`：逐成员 `_safe_parts`
+  拒绝绝对路径/`..`、拒绝符号链接条目、剥前缀后再做一次 `resolve()` containment、
+  解压总量有上限；备份恢复同样逐成员校验前缀与遍历，写到临时目录后再安装，符号链接
+  元数据不会被沿用。CVE-2007-4559 / CVE-2024-12718 的「filter 不等于完全受限」在这里
+  不是唯一防线。
+- **移动端（不适用）**：Flutter 客户端没有文件选择/上传路径（无 file_picker/image_picker），
+  `Uri.parse` 只用于拼接运营者配置的 `baseUrl` 与固定路径，不做基于 URL 的安全决策，
+  因此 image_picker 文件名覆盖与 Dart 反斜杠解析差异都没有作用对象。
+- **MCP 传输（不适用）**：本仓的 MCP 客户端只有 **stdio** 传输（换行分隔 JSON-RPC），
+  没有 HTTP+SSE，所以「SSE 长连接缺少逐消息认证」不成立；描述处理与工具暴露已在 #215。
+- **Pydantic（已修复版本）**：锁文件固定 `pydantic==2.14.3`，早于 2.4 的 `EmailStr` ReDoS
+  不在依赖里。
+
 ### 安全：WS「accept 前拒绝」变成回归门禁；data/ 粘滞位与 journal 切换的边界写明
 
 - **WS 双平面**：三个宿主侧 WS 服务在 #211 已在 `process_request`（握手阶段、101 之前）

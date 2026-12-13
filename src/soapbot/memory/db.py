@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime
@@ -59,6 +60,23 @@ _BUSY_TIMEOUT_S = 5.0
 #: and keeping the interpolation out of the ``execute`` call makes it obvious that no
 #: request data ever reaches this string.
 _BUSY_TIMEOUT_PRAGMA = f"PRAGMA busy_timeout={int(_BUSY_TIMEOUT_S * 1000)}"
+
+
+def redacted_db_url(url: str) -> str:
+    """The database URL with any password removed, for logs and CLI output.
+
+    ``str(engine.URL)`` renders the password in clear; a careless log line or a
+    ``print`` on the migrate path therefore leaks it to whoever reads the journal.
+    The SQLite path this project ships with has no credentials and is unchanged.
+    """
+    from sqlalchemy.engine import make_url
+
+    try:
+        return make_url(url).render_as_string(hide_password=True)
+    except Exception:
+        # Not a SQLAlchemy URL (or a malformed one): strip the common userinfo form
+        # rather than echoing the whole string unredacted.
+        return re.sub(r"(://[^:/@\s]+):[^@\s]*@", r"\1:***@", url)
 
 
 class Base(DeclarativeBase):
@@ -531,7 +549,7 @@ class Database:
             from soapbot.memory.migrations import migrate
 
             await migrate(conn, target=SCHEMA_VERSION)
-        logger.info("database ready: %s", self.url)
+        logger.info("database ready: %s", redacted_db_url(self.url))
 
     async def _create_fts(self, conn) -> None:
         """FTS5 virtual tables for BM25 keyword search.

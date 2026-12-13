@@ -4248,6 +4248,12 @@
           "name": "WS「accept 前拒绝」回归门禁 + data/ 粘滞位/journal 边界写明",
           "status": "done",
           "note": "2026-12-14，按外部材料（CVE-2026-53869 HTTP 中间件不覆盖 WS、Marimo CVE-2026-39987 中间件只标记不关闭、CVE-2026-112940 粘滞目录/rename 窗口）核对。#211 已在 process_request（101 之前）拒绝且 FastAPI 无 WS 路由；本轮把它变成结构门禁：扫描所有 import websockets.asyncio.server 的模块必须调用 ws_auth.reject_handshake，测试替身 adapters/mock_onebot.py 带理由豁免（测试 +1，test_ws_auth 13 项）。data/：0700 属主专用使非属主无法 rename/unlink，不需要粘滞位；不切 journal_mode=DELETE（并发契约），也从不做运行时 journal 模式切换（只在 init 设一次，无降级路径），与「并发写入时降级销毁已提交事务」的坑正好相反。"
+        },
+        {
+          "id": "a27-t11",
+          "name": "数据库连接串脱敏 + 归档/移动端/传输层复核",
+          "status": "done",
+          "note": "2026-12-14，按外部材料核对。真缺陷：soapbot migrate 在非 SQLite URL 时把 SOAPBOT_DB_URL 原样 print 到 stderr，Database.init() 也直接 logger.info(self.url)——SQLAlchemy URL 字符串含明文密码（日志作为凭据泄露通道）。新增 memory.db.redacted_db_url()（render_as_string(hide_password=True)，解析失败正则兜底），两处改走它；SQLite 默认路径无凭据不变。测试 +2。其余复核：①归档解压已成立——插件安装逐成员拒绝绝对路径/..、拒绝符号链接条目、剥前缀后 resolve containment、总量上限，不用 extractall；备份恢复逐成员校验前缀与遍历、先写临时目录再安装，不沿用链接元数据。②移动端无文件选择/上传，Uri.parse 只拼 baseUrl 与固定路径，不做基于 URL 的安全决策。③MCP 客户端只有 stdio 传输，无 HTTP+SSE，逐消息认证问题不成立。④锁文件 pydantic==2.14.3，早于 2.4 的 EmailStr ReDoS 不在依赖里。"
         }
       ],
       "goal": "把用户拍板的两项增量落成可验收的交付物，而不是继续挂在待拍板清单里"
@@ -4391,7 +4397,7 @@
     }
   ],
   "verification": {
-    "pytest": "3239 passed, 28 skipped（本机 Windows 口径；CI 各平台因平台专用用例的 skip 数不同，数字不同）",
+    "pytest": "3241 passed, 28 skipped（本机 Windows 口径；CI 各平台因平台专用用例的 skip 数不同，数字不同）",
     "ruff": "All checks passed",
     "contrast": "PASS（14 组色对）",
     "deploy_check": "静态 0 阻断 / 1 告警 / 36 通过（共 37 条 finding，含安装/部署层安全属性门禁）；真机容器部署 2026-10-30 实测通过（deploy-layer.md §8.1）",
