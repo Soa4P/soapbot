@@ -10,6 +10,22 @@
 
 ## [Unreleased]
 
+### 新增：备份归档的可选静态加密（`SOAPBOT_BACKUP_PASSPHRASE`）
+
+备份归档里有 `secret.key`、`jwt.key` 与 `.env`——它是主密钥，不是普通数据。以前只有
+0600/0700 与本地存储，副本离开主机（U 盘、rsync 目标、网盘目录）就没有保护。
+
+- 设置 `SOAPBOT_BACKUP_PASSPHRASE`（≥12 字符）后，`backup create` 写
+  `soapbot-backup-<时间戳>.zip.enc`：scrypt 派生密钥 + AES-256-GCM 分块加密，带结束
+  记录（截断、重排、改字节、尾随数据都会拒绝，且不会产出一个「更短但合法」的归档）。
+- 口令只从环境变量读，不写进归档、manifest、sidecar 或日志；`backup restore` /
+  `backup verify` 需要同一口令，缺口令时明确报「这是加密备份」。
+- `.sha256` 边车对**密文**校验（副本在盘上就是密文）；manifest 与逐文件摘要对解密后的
+  明文校验；轮换与 `backup list` 同时认 `.zip` 与 `.zip.enc`。
+- 默认不设 = 行为完全不变（明文 zip）；仍然是本地备份，**不内置上传**。
+- 边界：保护静态副本，不保护已攻陷的运行中主机（口令在其环境变量里）；归档仍含
+  `secret.key`，能解开插件加密存储。
+
 ### 文档：自主能力设计稿与实现对齐（挑音色早已实现、控制面第二阶段已落地）
 
 `docs/autonomous-capabilities-design.md` 的抬头仍写着「挑音色管线未实现、控制面未开工」，

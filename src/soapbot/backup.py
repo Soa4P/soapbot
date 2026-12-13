@@ -45,6 +45,14 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from soapbot.backup_crypto import (
+    MIN_PASSPHRASE_CHARS,
+    BackupCryptoError,
+    decrypt_file,
+    encrypt_file,
+    is_encrypted,
+)
+
 logger = logging.getLogger(__name__)
 
 #: The database file name inside the data directory.
@@ -189,16 +197,25 @@ def create_backup(
     keep: int = DEFAULT_KEEP,
     config_dir: Path | None = None,
     archive_path: Path | None = None,
+    passphrase: str = "",
 ) -> BackupReport:
     """Archive ``data_dir`` (and ``config_dir`` when given); return a report.
 
     ``archive_path`` writes to that exact file and skips rotation — that is the
     deployment timer's mode, where ``deploy/backup.sh`` owns naming and retention.
     ``keep=0`` skips rotation for the same reason.
+
+    ``passphrase`` (from ``SOAPBOT_BACKUP_PASSPHRASE``) encrypts the archive at rest.
+    Empty means the plain zip this module has always produced; rotation and the
+    sidecar work the same either way.
     """
     data_dir = Path(data_dir)
     if not data_dir.is_dir():
         raise BackupError(f"数据目录不存在：{data_dir}")
+    if passphrase and len(passphrase) < MIN_PASSPHRASE_CHARS:
+        raise BackupError(
+            f"备份口令至少 {MIN_PASSPHRASE_CHARS} 个字符（SOAPBOT_BACKUP_PASSPHRASE）"
+        )
     if archive_path is not None:
         out = Path(archive_path)
         out.parent.mkdir(parents=True, exist_ok=True)
@@ -208,7 +225,8 @@ def create_backup(
         # The archive carries secret.key — it is a credential, not a data file.
         with contextlib.suppress(OSError):  # POSIX-only; Windows has no mode
             out_dir.chmod(0o700)
-        out = out_dir / f"soapbot-backup-{_now_stamp()}.zip"
+        suffix = ".zip.enc" if passphrase else ".zip"
+        out = out_dir / f"soapbot-backup-{_now_stamp()}{suffix}"
 
     tmp_fd, tmp_name = tempfile.mkstemp(suffix=".zip", dir=str(out.parent))
     os.close(tmp_fd)
@@ -294,6 +312,8 @@ def create_backup(
                 "format": ARCHIVE_FORMAT,
                 "created_at": time.time(),
                 "schema_version": schema_version,
+                "encrypted": bool(passphrase),
+                "encryption": "scrypt+aes-256-gcm" if passphrase else "",
                 "files": files,
                 "checksums": checksums,
             }
@@ -302,7 +322,11 @@ def create_backup(
         # mkstemp already created it 0600; the explicit chmod survives a umask that
         # would otherwise widen it, and it lands before the file has a useful name.
         os.chmod(tmp_path, 0o600)
-        tmp_path.replace(out)
+        if passphrase:
+            encrypt_file(tmp_path, out, passphrase)
+            tmp_path.unlink(missing_ok=True)
+        else:
+            tmp_path.replace(out)
     except BaseException:
         tmp_path.unlink(missing_ok=True)
         raise
@@ -325,13 +349,22 @@ def create_backup(
     return BackupReport(path=out, files=len(files), schema_version=schema_version)
 
 
+def _archive_glob(out_dir: Path) -> list[Path]:
+    """Every archive rotation owns: plain zips and their encrypted form."""
+    out_dir = Path(out_dir)
+    return sorted(
+        [*out_dir.glob("soapbot-backup-*.zip"), *out_dir.glob("soapbot-backup-*.zip.enc")],
+        key=lambda path: path.name,
+    )
+
+
 def list_backups(out_dir: Path) -> list[dict[str, Any]]:
     """Archives with size and recorded digest, newest first."""
     out_dir = Path(out_dir)
     if not out_dir.is_dir():
         return []
     entries: list[dict[str, Any]] = []
-    for archive in sorted(out_dir.glob("soapbot-backup-*.zip"), reverse=True):
+    for archive in sorted(_archive_glob(out_dir), reverse=True, key=lambda path: path.name):
         sidecar = archive.with_suffix(archive.suffix + ".sha256")
         entries.append({
             "name": archive.name,
@@ -341,6 +374,7 @@ def list_backups(out_dir: Path) -> list[dict[str, Any]]:
                 if sidecar.is_file() else ""
             ),
             "modified": archive.stat().st_mtime,
+            "encrypted": archive.name.endswith(".enc"),
         })
     return entries
 
@@ -350,7 +384,7 @@ def rotate_backups(out_dir: Path, keep: int) -> list[str]:
     if keep <= 0:
         raise BackupError("keep must be positive")
     removed: list[str] = []
-    archives = sorted(Path(out_dir).glob("soapbot-backup-*.zip"))
+    archives = _archive_glob(Path(out_dir))
     for archive in archives[:-keep] if keep < len(archives) else []:
         archive.unlink(missing_ok=True)
         archive.with_suffix(archive.suffix + ".sha256").unlink(missing_ok=True)
@@ -532,18 +566,41 @@ def _verify_checksums(archive: Path, manifest: dict[str, Any]) -> None:
                 )
 
 
-def verify_backup(archive: Path, *, allow_unverified: bool = False) -> dict[str, Any]:
+def verify_backup(
+    archive: Path, *, allow_unverified: bool = False, passphrase: str = ""
+) -> dict[str, Any]:
     """Sidecar, manifest shape and every per-file digest; return the manifest.
 
     Both layers matter for different attacks: the sidecar covers the archive bytes as
     a whole (including the manifest), while the manifest covers what extraction will
     write. Rewriting every digest to match substituted files passes the per-file check
     and fails the sidecar.
+
+    The sidecar is checked against the bytes on disk — for an encrypted archive that is
+    the ciphertext, which is exactly what a copy at rest is. The manifest lives inside
+    the encrypted payload, so it is read after decryption.
     """
     archive = Path(archive)
     if not archive.is_file():
         raise BackupError(f"备份文件不存在：{archive}")
     _check_sidecar(archive, allow_unverified=allow_unverified)
+    if is_encrypted(archive):
+        if not passphrase:
+            raise BackupError(
+                "这是加密备份，需要口令：设置 SOAPBOT_BACKUP_PASSPHRASE 后重试"
+            )
+        fd, temp_name = tempfile.mkstemp(suffix=".zip")
+        os.close(fd)
+        plain = Path(temp_name)
+        try:
+            decrypt_file(archive, plain, passphrase)
+            manifest = _peek_manifest(plain)
+            _verify_checksums(plain, manifest)
+            return manifest
+        except BackupCryptoError as exc:
+            raise BackupError(str(exc)) from exc
+        finally:
+            plain.unlink(missing_ok=True)
     manifest = _peek_manifest(archive)
     _verify_checksums(archive, manifest)
     return manifest
@@ -616,7 +673,7 @@ def harden_archives(out_dir: Path) -> dict[str, Any]:
             # with the archives on purpose: one mode, one rule, nothing to forget.
             if path.suffix == ".sha256":
                 report["sidecars"] += 1
-            elif path.suffix in (".zip", ".gz"):
+            elif path.suffix in (".zip", ".gz", ".enc"):
                 report["archives"] += 1
     return report
 
@@ -630,6 +687,7 @@ def restore_backup(
     dry_run: bool = False,
     keep: int = DEFAULT_KEEP,
     allow_unverified: bool = False,
+    passphrase: str = "",
 ) -> dict[str, Any]:
     """Verify, (optionally) snapshot the current state, then extract.
 
@@ -641,12 +699,66 @@ def restore_backup(
     The order is chosen for the operator, too: "from a newer program", "entry escapes
     the target" and "a file was replaced" are different incidents, and each check runs
     before the ones that would mask it with a vaguer message.
+
+    An encrypted archive is decrypted to a private temp file first, and the rest of the
+    pipeline runs on that: the sidecar is checked against the ciphertext (what a copy at
+    rest is), the manifest and per-file digests against the plaintext.
     """
     archive = Path(archive)
     data_dir = Path(data_dir)
     if not archive.is_file():
         raise BackupError(f"备份文件不存在：{archive}")
     _check_sidecar(archive, allow_unverified=allow_unverified)
+    if is_encrypted(archive):
+        if not passphrase:
+            raise BackupError(
+                "这是加密备份，需要口令：设置 SOAPBOT_BACKUP_PASSPHRASE 后重试"
+            )
+        fd, temp_name = tempfile.mkstemp(suffix=".zip")
+        os.close(fd)
+        plain = Path(temp_name)
+        try:
+            decrypt_file(archive, plain, passphrase)
+        except BackupCryptoError as exc:
+            plain.unlink(missing_ok=True)
+            raise BackupError(str(exc)) from exc
+        try:
+            return _restore_plain(
+                plain,
+                data_dir,
+                original=archive,
+                config_dir=config_dir,
+                with_config=with_config,
+                dry_run=dry_run,
+                keep=keep,
+                passphrase=passphrase,
+            )
+        finally:
+            plain.unlink(missing_ok=True)
+    return _restore_plain(
+        archive,
+        data_dir,
+        original=archive,
+        config_dir=config_dir,
+        with_config=with_config,
+        dry_run=dry_run,
+        keep=keep,
+        passphrase="",
+    )
+
+
+def _restore_plain(
+    archive: Path,
+    data_dir: Path,
+    *,
+    original: Path,
+    config_dir: Path | None = None,
+    with_config: bool = True,
+    dry_run: bool = False,
+    keep: int = DEFAULT_KEEP,
+    passphrase: str = "",
+) -> dict[str, Any]:
+    """The restore pipeline over a readable zip (``original`` is what the operator named)."""
     manifest = _peek_manifest(archive)
 
     from soapbot.memory.db import SCHEMA_VERSION
@@ -664,14 +776,16 @@ def restore_backup(
         _safe_member(name)
     _verify_checksums(archive, manifest)
 
-    report = BackupReport(path=archive, members=members, schema_version=backup_version)
+    report = BackupReport(path=original, members=members, schema_version=backup_version)
     if dry_run:
         report.dry_run = True
         report.pre_restore_snapshot = f"soapbot-backup-{_now_stamp()}.zip (pre-restore)"
         return report.to_dict()
 
     if data_dir.is_dir():
-        snapshot = create_backup(data_dir, keep=keep, config_dir=config_dir)
+        snapshot = create_backup(
+            data_dir, keep=keep, config_dir=config_dir, passphrase=passphrase
+        )
         report.pre_restore_snapshot = snapshot.path.name
 
     restored: list[str] = []

@@ -216,6 +216,7 @@ def _run_backup(args: argparse.Namespace) -> int:
 
     if args.backup_cmd == "create":
         try:
+            passphrase = settings.backup_passphrase.get_secret_value()
             report = create_backup(
                 settings.data_dir,
                 args.out,
@@ -224,8 +225,9 @@ def _run_backup(args: argparse.Namespace) -> int:
                 # rewrite it; a backup without it restores a bot pointing at whatever
                 # config it happens to find.
                 config_dir=settings.config_dir,
+                passphrase=passphrase,
             )
-            manifest = verify_backup(report.path)
+            manifest = verify_backup(report.path, passphrase=passphrase)
         except BackupError as exc:
             print(f"备份失败：{exc}")
             return 1
@@ -274,6 +276,7 @@ def _run_backup(args: argparse.Namespace) -> int:
                 dry_run=args.dry_run,
                 keep=args.keep,
                 allow_unverified=args.allow_unverified,
+                passphrase=settings.backup_passphrase.get_secret_value(),
             )
         except BackupError as exc:
             print(f"恢复被拒绝：{exc}")
