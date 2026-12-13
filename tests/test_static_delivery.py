@@ -54,6 +54,31 @@ def test_shell_stays_uncached(client: TestClient) -> None:
     assert response.headers.get("cache-control") == "no-store"
 
 
+@pytest.mark.parametrize(
+    "target",
+    [
+        "/%2e%2e/%2e%2e/etc/passwd",
+        "/..%2f..%2fsoapbot%2fapp.py",
+        "/assets/../../app.py",
+    ],
+)
+def test_a_traversal_looking_path_never_serves_a_file(client: TestClient, target: str) -> None:
+    """The SPA catch-all does not join ``full_path`` onto a directory.
+
+    The 2026 FastAPI pattern is ``/{full_path:path}`` concatenated with a frontend
+    directory; encoded ``%2F``/``%2E%2E`` are decoded *after* routing and escape it.
+    This route returns one fixed ``index.html`` regardless of the path, and the asset
+    mount is Starlette's ``StaticFiles`` (realpath + commonpath containment). Either
+    way the bytes served never depend on the request path.
+    """
+    response = client.get(target)
+
+    assert response.status_code in (200, 404)
+    assert "root:.*:0:0:" not in response.text
+    assert "class Settings" not in response.text
+    assert "apiVersion" not in response.text
+
+
 def test_small_responses_are_not_compressed(client: TestClient) -> None:
     """The 1 KB floor keeps framing overhead from exceeding the saving."""
     response = client.get("/api/health", headers={"Accept-Encoding": "gzip"})
