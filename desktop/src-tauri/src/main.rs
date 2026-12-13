@@ -182,12 +182,36 @@ impl PanelProbe {
 /// 1.5 s read timeout. As a synchronous command it ran on the IPC thread, so a port that
 /// accepts and then never answers froze every other command (and the tray) for up to
 /// three seconds. `spawn_blocking` moves it to the blocking pool where it belongs.
-#[tauri::command]
-async fn probe_panel() -> PanelProbe {
-    match tauri::async_runtime::spawn_blocking(probe_panel_once).await {
-        Ok(result) => result,
-        Err(_) => PanelProbe::refused("探测任务没有完成"),
+/// A ``generate_handler!`` command is callable from every webview in this app.
+///
+/// The capability files under ``src-tauri/capabilities`` gate *plugin* permissions, not
+/// app commands: once a page is loaded in one of our own windows, it can invoke every
+/// registered command. The ACL therefore has to be the review point, and the window that
+/// asked is the only caller identity available here. Naming the expected window at the
+/// command keeps "this command belongs to the updater page" a fact in the code instead
+/// of a convention in a config file.
+fn window_allowed(label: &str, allowed: &[&str]) -> bool {
+    allowed.contains(&label)
+}
+
+fn require_window(window: &tauri::WebviewWindow, allowed: &[&str]) -> Result<(), String> {
+    let label = window.label();
+    if window_allowed(label, allowed) {
+        Ok(())
+    } else {
+        Err(format!("command is not available from window {label:?}"))
     }
+}
+
+#[tauri::command]
+async fn probe_panel(window: tauri::WebviewWindow) -> Result<PanelProbe, String> {
+    require_window(&window, &[MAIN_WINDOW])?;
+    Ok(
+        match tauri::async_runtime::spawn_blocking(probe_panel_once).await {
+            Ok(result) => result,
+            Err(_) => PanelProbe::refused("探测任务没有完成"),
+        },
+    )
 }
 
 fn probe_panel_once() -> PanelProbe {
@@ -505,14 +529,16 @@ fn main() {
 
 /// The panel origin, so the local page never hardcodes a port.
 #[tauri::command]
-fn panel_url() -> &'static str {
-    PANEL_URL
+fn panel_url(window: tauri::WebviewWindow) -> Result<&'static str, String> {
+    require_window(&window, &[MAIN_WINDOW])?;
+    Ok(PANEL_URL)
 }
 
 /// The command to show when the probe fails.
 #[tauri::command]
-fn restart_hint() -> String {
-    restart_command()
+fn restart_hint(window: tauri::WebviewWindow) -> Result<String, String> {
+    require_window(&window, &[MAIN_WINDOW])?;
+    Ok(restart_command())
 }
 
 /// Where the shell is in the update flow. The names are what the pages switch on.
@@ -650,8 +676,10 @@ fn announce<R>(app: &AppHandle, change: impl FnOnce(&mut Updater) -> R) -> R {
 /// The shell page's button. The menu bar and the tray item cannot come through here —
 /// they are not commands — so they call the same function this calls.
 #[tauri::command]
-fn open_updater(app: AppHandle) {
+fn open_updater(window: tauri::WebviewWindow, app: AppHandle) -> Result<(), String> {
+    require_window(&window, &[MAIN_WINDOW])?;
     open_update_window(&app);
+    Ok(())
 }
 
 /// Never creates the window itself. Both callers are on the main thread — a synchronous
@@ -701,26 +729,32 @@ fn launch_update_window(app: &AppHandle) {
 }
 
 #[tauri::command]
-fn update_status(app: AppHandle) -> UpdateStatus {
-    edit(&app, |u| u.snapshot())
+fn update_status(window: tauri::WebviewWindow, app: AppHandle) -> Result<UpdateStatus, String> {
+    require_window(&window, &[MAIN_WINDOW, UPDATER_WINDOW])?;
+    Ok(edit(&app, |u| u.snapshot()))
 }
 
 /// Check again. A no-op while a check, a download or an install is already running.
 #[tauri::command]
-fn update_check(app: AppHandle) {
+fn update_check(window: tauri::WebviewWindow, app: AppHandle) -> Result<(), String> {
+    require_window(&window, &[UPDATER_WINDOW])?;
     start_check(&app);
+    Ok(())
 }
 
 /// Download the release the last check found and install it. Only valid in `Available`.
 #[tauri::command]
-fn update_install(app: AppHandle) {
+fn update_install(window: tauri::WebviewWindow, app: AppHandle) -> Result<(), String> {
+    require_window(&window, &[UPDATER_WINDOW])?;
     start_install(&app);
+    Ok(())
 }
 
 /// Stop the download. A no-op once the bytes are in: the signature check and the
 /// installer are not interruptible, and by then the page no longer offers this.
 #[tauri::command]
-fn update_cancel(app: AppHandle) {
+fn update_cancel(window: tauri::WebviewWindow, app: AppHandle) -> Result<(), String> {
+    require_window(&window, &[UPDATER_WINDOW])?;
     let task = edit(&app, |u| {
         if u.phase != Phase::Downloading {
             return None;
@@ -729,7 +763,7 @@ fn update_cancel(app: AppHandle) {
         u.task.take()
     });
     let Some(task) = task else {
-        return;
+        return Ok(());
     };
     task.abort();
     announce(&app, |u| {
@@ -737,6 +771,7 @@ fn update_cancel(app: AppHandle) {
         u.phase = Phase::Available;
         u.detail = Some("已取消下载".into());
     });
+    Ok(())
 }
 
 fn start_check(app: &AppHandle) {
@@ -1055,6 +1090,15 @@ fn is_version_like(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_command_is_only_available_from_the_windows_it_names() {
+        assert!(window_allowed("main", &[MAIN_WINDOW]));
+        assert!(window_allowed("updater", &[MAIN_WINDOW, UPDATER_WINDOW]));
+        assert!(!window_allowed("updater", &[MAIN_WINDOW]));
+        assert!(!window_allowed("main", &[UPDATER_WINDOW]));
+        assert!(!window_allowed("panel", &[MAIN_WINDOW, UPDATER_WINDOW]));
+    }
 
     #[test]
     fn a_listening_port_is_never_started_again() {

@@ -21,8 +21,8 @@ const shellVersion = document.getElementById('shell-version')
 const updateNote = document.getElementById('update-note')
 const updateHint = document.getElementById('update-hint')
 
-/** `window.__TAURI__` exists because `withGlobalTauri` is on in tauri.conf.json. */
-const tauri = window.__TAURI__
+/** `tauri-api.js` exposes the two calls this page needs; `withGlobalTauri` is off. */
+const tauri = window.soapbotTauri
 
 let panel = DEFAULT_PANEL
 
@@ -75,9 +75,9 @@ function stopAutoPoll() {
  * stays available for development.
  */
 async function probeIdentity() {
-  if (!tauri?.core?.invoke) return null
+  if (!tauri?.invoke) return null
   try {
-    return await tauri.core.invoke('probe_panel')
+    return await tauri.invoke('probe_panel')
   } catch (error) {
     console.error('panel identity probe failed', error)
     return null
@@ -159,7 +159,7 @@ document.getElementById('copy').addEventListener('click', () => {
  * 本页在面板加载后就没了，而更新恰恰多半是在面板开着的时候去点的。
  */
 document.getElementById('check-update').addEventListener('click', async () => {
-  if (!tauri?.core?.invoke) {
+  if (!tauri?.invoke) {
     updateHint.textContent = '「检查更新」只在桌面壳里可用。'
     updateHint.hidden = false
     return
@@ -169,7 +169,7 @@ document.getElementById('check-update').addEventListener('click', async () => {
     // The command only starts the window (it is created on another thread, because on
     // Windows a webview made on the main thread deadlocks), so this resolves before the
     // window is up. A rejection means the request itself was refused.
-    await tauri.core.invoke('open_updater')
+    await tauri.invoke('open_updater')
   } catch (error) {
     console.error('update window unavailable', error)
     // Fixed sentence: the rejection text is Tauri's, in English, and names internals.
@@ -194,10 +194,10 @@ function showUpdateNote(note, current) {
 }
 
 async function init() {
-  if (tauri?.core?.invoke) {
+  if (tauri?.invoke) {
     try {
-      panel = await tauri.core.invoke('panel_url')
-      commandEl.textContent = await tauri.core.invoke('restart_hint')
+      panel = await tauri.invoke('panel_url')
+      commandEl.textContent = await tauri.invoke('restart_hint')
     } catch (error) {
       console.error('tauri invoke failed, using defaults', error)
     }
@@ -210,7 +210,7 @@ async function init() {
     try {
       // The tray's "复制重启命令" cannot reach the clipboard itself without a plugin, so
       // it asks this page to do it — the page is already allowed to.
-      await tauri.event?.listen?.('soapbot://copy-restart', (event) => {
+      await tauri.listen?.('soapbot://copy-restart', (event) => {
         commandEl.textContent = event.payload
         void copyCommand()
       })
@@ -221,7 +221,7 @@ async function init() {
       // The shell's own version, and whether the last update landed. This is a plain
       // command (no capability needed), so it still works where the listener above did
       // not.
-      const status = await tauri.core.invoke('update_status')
+      const status = await tauri.invoke('update_status')
       shellVersion.textContent = status.current ?? '—'
       showUpdateNote(status.note, status.current)
     } catch (error) {

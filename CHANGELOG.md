@@ -43,6 +43,26 @@ SQLite 把 `-wal` / `-journal` 当作**数据库的一部分**：能写数据库
   对应建议中的这一条不适用，已写明而不是"看起来做过"。
 - 测试：`tests/test_posture.py` 新增 5 项（world/group/owner-only/缺失/报告接线）。
 
+### 安全：桌面壳 IPC 面收窄（全局 API 关闭，命令按窗口授权）
+
+Tauri 的 capability/ACL 只覆盖 **plugin** 权限；通过 `generate_handler!` 注册的 app
+command 对壳里任意一个 webview 都可调用。此前 `withGlobalTauri` 是开的，等于把整个
+IPC API 挂到 `window.__TAURI__` 上——注入进页面的脚本不需要找能用的命令，`update_install`
+就在那里。
+
+- `tauri.conf.json` 的 `withGlobalTauri` 改为 `false`；新增 `desktop/ui/tauri-api.js`，
+  只暴露页面真正用到的 `invoke` 与 `listen`（都在 `__TAURI_INTERNALS__` 之上），两个页面
+  先加载 shim 再加载自己的脚本。
+- 8 个 app command 全部加 `require_window(&window, &[...])`：`probe_panel`/`panel_url`/
+  `restart_hint`/`open_updater` 只接受 main，`update_check`/`update_install`/`update_cancel`
+  只接受 updater，`update_status` 两者都接受（主页面要显示版本行）。
+- 桌面壳门禁新增三项：`ipc.windows`（每个命令必须声明调用窗口，且辅助函数存在）、
+  `ipc.global_api`（全局 API 必须关、页面必须先加载 shim）、`ipc.remote_origins`
+  （capability 的 `remote` 块与 v1 的 `dangerousRemoteDomainIpcAccess` 都拒绝）；
+  现有 capability 仍只授予 `core:event`。
+- 验证：`cargo check --locked`、`cargo test`（19 项，新增窗口白名单 1 项）、
+  `check_desktop.py` 32/32、`tests/test_desktop_config.py` 46 项（新增 5 项反向用例）。
+
 ### 依赖：面板开发依赖的 CVE 修复（12 → 5，critical 清零）
 
 全量依赖审计结果（`npm audit` / `pip-audit` / `cargo audit`，2026-12-13）：

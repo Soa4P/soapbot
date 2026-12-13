@@ -93,9 +93,12 @@ _BUILT_WINDOW = re.compile(
     r'WebviewWindowBuilder::new\(\s*\w+,\s*([A-Za-z_][A-Za-z0-9_]*|"[a-z0-9-]+")\s*,'
 )
 #: The update page's one subscription: what `listen` resolved to, bound to a name. The
-#: event name reaches the call as the page's own constant, not as a literal.
+#: event name reaches the call as the page's own constant, not as a literal. The optional
+#: `event?.` prefix accepts the pre-shim spelling; today the call goes through
+#: `tauri-api.js`, which throws instead of resolving to `undefined` — the guard below is
+#: what still matters, because a future shim could regress to a no-op.
 _SUBSCRIPTION = re.compile(
-    r"const\s+(\w+)\s*=\s*await\s+tauri\.event\?\.listen\?\.\(\s*"
+    r"const\s+(\w+)\s*=\s*await\s+tauri\.(?:event\?\.)?listen\?\.\(\s*"
     r"(?:UPDATE_EVENT|" + re.escape(UPDATE_EVENT) + r")"
 )
 #: The backend executable as the shell names it: the Windows arm of `SIDECAR`.
@@ -817,10 +820,10 @@ IPC_COMMANDS = frozenset(
 def check_ipc_surface() -> Finding:
     """The app-command surface is an allowlist, not "whatever main.rs registered".
 
-    ``withGlobalTauri`` is on in this shell (the UI has no bundler), so any script that
-    ends up in the webview can call ``window.__TAURI__.core.invoke``. The commands
-    registered here never pass through the capability system, so the review has to
-    happen at the only place that sees them all: the registration itself.
+    App commands never pass through the capability system, so the review has to happen
+    at the only place that sees them all: the registration itself. Two other properties
+    are checked next to it — see :func:`check_ipc_windows` (which window may call which
+    command) and :func:`check_global_tauri` (whether the whole API is on ``window``).
     """
     main = _text(MAIN_RS)
     match = re.search(r"generate_handler!\[(.*?)\]", main, re.S)
@@ -842,6 +845,109 @@ def check_ipc_surface() -> Finding:
             else "IPC 命令面与允许清单一致"
         ),
         "注册：" + ", ".join(sorted(registered)),
+    )
+
+
+def check_ipc_windows() -> Finding:
+    """Every command must name the window it serves, as its first statement.
+
+    A capability file does not gate an app command: once a page is loaded in one of our
+    windows it can invoke all of them. Naming the caller is the only identity available,
+    so each command starts with ``require_window(&window, &[...])``. The check is
+    deliberately narrow — the guard has to be at the top, where a future edit is forced
+    to see it, not buried in a branch.
+    """
+    main = _text(MAIN_RS)
+    match = re.search(r"generate_handler!\[(.*?)\]", main, re.S)
+    if match is None:
+        return Finding(False, "ipc.windows", "找不到 generate_handler! 注册表")
+    registered = sorted(
+        token.strip().rstrip(",")
+        for token in match.group(1).split()
+        if token.strip().rstrip(",")
+    )
+    unguarded: list[str] = []
+    for name in registered:
+        found = re.search(rf"fn\s+{re.escape(name)}\s*\(", main)
+        opening = main[found.end() : found.end() + 320] if found else ""
+        if "require_window(&window" not in opening:
+            unguarded.append(name)
+    helper = "fn window_allowed(" in main and "fn require_window(" in main
+    ok = not unguarded and helper
+    if not helper:
+        unguarded.append("缺少 window_allowed/require_window 辅助函数")
+    return Finding(
+        ok,
+        "ipc.windows",
+        (
+            f"命令没有声明调用窗口：{unguarded}"
+            if not ok
+            else "每个 IPC 命令都限定了调用窗口"
+        ),
+        "注册：" + ", ".join(registered),
+    )
+
+
+def check_global_tauri() -> Finding:
+    """The IPC API must not be reachable through a global object.
+
+    ``withGlobalTauri`` puts every command on ``window.__TAURI__`` for any script in the
+    webview. The pages need exactly two calls, so they load ``ui/tauri-api.js`` — a shim
+    over ``__TAURI_INTERNALS__`` that exposes only ``invoke`` and ``listen``. Turning the
+    global back on would silently restore the wider surface, and loading the page script
+    before the shim would leave it without either.
+    """
+    try:
+        conf = json.loads(_text(CONF))
+    except json.JSONDecodeError:
+        return Finding(False, "ipc.global_api", "tauri.conf.json 不是合法 JSON")
+    enabled = conf.get("app", {}).get("withGlobalTauri", False)
+    if enabled is not False:
+        return Finding(
+            False,
+            "ipc.global_api",
+            "app.withGlobalTauri 必须为 false；页面用 ui/tauri-api.js 的窄接口",
+            _line_of(_text(CONF), "withGlobalTauri"),
+        )
+    problems: list[str] = []
+    for page, own in (("index.html", "main.js"), ("updater.html", "updater.js")):
+        text = _text(UI / page)
+        shim_at = text.find('src="tauri-api.js"')
+        own_at = text.find(f'src="{own}"')
+        if shim_at < 0:
+            problems.append(f"{page} 没有加载 tauri-api.js")
+        elif own_at < 0 or shim_at > own_at:
+            problems.append(f"{page} 必须在 {own} 之前加载 tauri-api.js")
+    return Finding(
+        not problems,
+        "ipc.global_api",
+        "；".join(problems) if problems else "withGlobalTauri 关闭，页面只走窄接口",
+        "tauri-api.js 只暴露 invoke/listen",
+    )
+
+
+def check_remote_ipc_origins() -> Finding:
+    """No remote origin may call app commands.
+
+    Tauri 1 spelled this ``dangerousRemoteDomainIpcAccess``; Tauri 2 moves it into a
+    capability with a ``remote`` block. Either shape would matter here: the panel is a
+    document served over HTTP, so a wildcard would hand it ``update_install``.
+    """
+    problems: list[str] = []
+    if "dangerousRemoteDomainIpcAccess" in _text(CONF):
+        problems.append("tauri.conf.json 出现 dangerousRemoteDomainIpcAccess")
+    payloads, files, error = _capability_payloads()
+    if error:
+        problems.append(error)
+    for payload, path in zip(payloads, files):
+        if "remote" in payload or "urls" in payload:
+            problems.append(f"{_rel(path)} 含 remote/urls（远程 origin 授权）")
+    return Finding(
+        not problems,
+        "ipc.remote_origins",
+        "；".join(problems) if problems else "没有远程 IPC 授权（只有本地窗口）",
+        "capabilities："
+        + ", ".join(sorted({w for p in payloads for w in p.get("windows", [])})),
     )
 
 
@@ -871,6 +977,9 @@ def main(argv: list[str]) -> int:
     findings.append(check_tray())
     findings.append(check_capabilities())
     findings.append(check_ipc_surface())
+    findings.append(check_ipc_windows())
+    findings.append(check_global_tauri())
+    findings.append(check_remote_ipc_origins())
 
     failed = [f for f in findings if not f.ok]
     for finding in findings:

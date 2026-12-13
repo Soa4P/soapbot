@@ -699,3 +699,76 @@ def test_a_new_ipc_command_is_rejected(shell: Path) -> None:
     assert not finding.ok
     assert finding.code == "ipc.surface"
     assert "download_file" in finding.detail
+
+
+def test_a_command_without_a_window_guard_is_rejected(shell: Path) -> None:
+    """Every registered command names the window it serves; removing one must fail the
+    gate, because the capability ACL does not cover app commands."""
+    main = shell / "src-tauri" / "src" / "main.rs"
+    text = main.read_text(encoding="utf-8")
+    broken = text.replace(
+        "    require_window(&window, &[UPDATER_WINDOW])?;\n    start_install(&app);",
+        "    start_install(&app);",
+        1,
+    )
+    assert broken != text, "could not remove a guard from the copy"
+    main.write_text(broken, encoding="utf-8")
+
+    finding = check_desktop.check_ipc_windows()
+
+    assert not finding.ok
+    assert finding.code == "ipc.windows"
+    assert "update_" in finding.detail
+
+
+def test_the_global_tauri_object_is_rejected(shell: Path) -> None:
+    """`withGlobalTauri` puts every IPC command on `window` for any script in the webview."""
+    _rewrite_conf(shell, lambda conf: conf["app"].__setitem__("withGlobalTauri", True))
+
+    finding = check_desktop.check_global_tauri()
+
+    assert not finding.ok
+    assert finding.code == "ipc.global_api"
+    assert "tauri-api.js" in finding.detail
+
+
+def test_a_page_loading_its_script_before_the_shim_is_rejected(shell: Path) -> None:
+    page = shell / "ui" / "index.html"
+    text = page.read_text(encoding="utf-8")
+    page.write_text(
+        text.replace('    <script src="tauri-api.js"></script>\n', "", 1), encoding="utf-8"
+    )
+
+    finding = check_desktop.check_global_tauri()
+
+    assert not finding.ok
+    assert "tauri-api.js" in finding.detail
+
+
+def test_a_remote_capability_is_rejected(shell: Path) -> None:
+    """A `remote` block authorises an HTTP origin to call app commands — the panel is
+    exactly such an origin, and `update_install` sits behind it."""
+    capability = shell / "src-tauri" / "capabilities" / "shell.json"
+    payload = json.loads(capability.read_text(encoding="utf-8"))
+    payload["remote"] = {"urls": ["http://127.0.0.1:6185"]}
+    capability.write_text(json.dumps(payload), encoding="utf-8")
+
+    finding = check_desktop.check_remote_ipc_origins()
+
+    assert not finding.ok
+    assert finding.code == "ipc.remote_origins"
+    assert "remote" in finding.detail
+
+
+def test_the_v1_remote_ipc_switch_is_rejected(shell: Path) -> None:
+    _rewrite_conf(
+        shell,
+        lambda conf: conf["app"]["security"].__setitem__(
+            "dangerousRemoteDomainIpcAccess", {"urls": ["*"]}
+        ),
+    )
+
+    finding = check_desktop.check_remote_ipc_origins()
+
+    assert not finding.ok
+    assert "dangerousRemoteDomainIpcAccess" in finding.detail
