@@ -4278,6 +4278,12 @@
           "name": "静态投递的路径穿越回归钉子（SPA 不按路径取文件）",
           "status": "done",
           "note": "2026-12-14，按外部材料（FastAPI catch-all /{full_path:path} 拼接 + %2F/%2E%2E 路由后解码、Starlette Windows StaticFiles UNC SSRF CVE-2026-48818）核对。本仓 SPA 兜底不使用 full_path 取文件——永远返回同一个 index.html；/assets 由 StaticFiles 的 realpath+commonpath 负责，starlette 1.10 的 lookup_path 还拒绝以 / 或 \\ 开头的路径（UNC 不做出站）。新增 3 个参数化用例：%2e%2e、%2f、/assets/../../ 都不得返回文件内容（断言无 class Settings 等源码特征），只允许 index 或 404。测试 +3。"
+        },
+        {
+          "id": "a27-t16",
+          "name": "依赖升级：SQLAlchemy 2.1.8 → 2.1.10（冷却到 2026-12-18 后执行）",
+          "status": "todo",
+          "note": "2026-12-14 按外部材料核对：SQLAlchemy 2.0.59 / 2.1.10 修复了「编译器占位符令牌在带引号的标识符内部被替换」导致的 SQL 注入。本仓当前锁 2.1.8；但代码里没有把用户输入作为表名/列名/ORDER BY 标识符的路径（FTS 表名过 _FTS_TABLES 白名单、migrations 的 table/column 全是常量、order_by/group_by 全用列对象），该类不可达。2.1.10 发布于 2026-12-04，按 CONTRIBUTING 的 14 天冷却规则（且不属于「正在被利用的 CVE」例外）在 2026-12-18 之后升级，随季度批次一起走：改 requirements.txt 两个 pin → 重新生成 hash 锁 → 全量测试 → PR。"
         }
       ],
       "goal": "把用户拍板的两项增量落成可验收的交付物，而不是继续挂在待拍板清单里"
