@@ -10,6 +10,24 @@
 
 ## [Unreleased]
 
+### 安全：禁止 `--extra-index-url`（依赖混淆）作为回归门禁；WS 端点级认证复核
+
+- **依赖混淆（真钉子）**：材料给的 N 号是「私有索引 + `--extra-index-url` 时，
+  pip 在所有可见索引里取最高版本」，攻击者在公共 PyPI 注册同名更高版本即可接管安装
+  （MAL-2026-17198 / Langflow）。本仓现状：`requirements.txt`/`requirements.lock`/
+  `pyproject.toml`、`scripts/`、`deploy/`、`.github/workflows/` 里**没有任何**
+  `--extra-index-url` 或自定义 `--index-url`；安装只走默认索引 + 本地 editable，
+  且 lock 的每个 artefact 都有 sha256。新增门禁
+  `test_no_extra_index_url_is_configured_anywhere`：把这行加进脚本、部署文件或 workflow
+  都会红。
+- **WS 端点级认证（PYSEC-2026-407，不适用）**：本仓没有「每个 WS 端点自己记得调
+  validate_auth」的结构——认证挂在**整台 server** 的 `process_request` 上，同一服务
+  里新增一个消息类型也绕不过它；#220 的模块级门禁保证每个 `websockets` server 都必须
+  有该钩子，FastAPI 侧零 WS 路由。
+- **pickle / tarfile / FTS5 / MCP OAuth / Tauri / Jinja2 / DNS 重绑定**：与 #211–#227
+  的结论相同（无加载器、零 tarfile、版本 WARN、只有 stdio、`#213`、零 Jinja、
+  已钉住校验过的 IP），本轮没有新落点。
+
 ### 安全：Vite 开发服务器显式绑定回环；vite 相似包名回归钉子
 
 外部材料给了两条前端供应链路径：Vite 开发服务器的 `__vite-browser-external` 转义缺陷

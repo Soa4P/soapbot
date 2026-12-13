@@ -101,6 +101,7 @@
 | 账户按 id 操作的对象级授权 | `api/accounts.py`、`accounts/service.py` | `test_accounts_api.py` 新增 2 项（成员对任意账户绑定 QQ → 403、成员对任意账户授予会话成员 → 403；既有「成员不能停用账户」不变） | 单租户部署里跨账户操作是运营者权力；成员身份只来自 token subject，从不读路径/正文 id，因此 GHSA 的「按 id 查再应用层检查」在成员侧没有入口；删除语句均为显式 `WHERE id`（记忆再加 `AND scope IN`），无隐式笛卡尔积 | **仅自动** |
 | 静态投递不按请求路径取文件 | `app.py`（SPA 兜底固定返回 `index.html`、`/assets` 用 `StaticFiles`）、`tests/test_static_delivery.py` | 参数化 3 项（`%2e%2e` 编码、`%2f` 编码、`/assets/../../` 三条路径都不得返回文件内容；gzip / immutable / no-store 既有用例不变） | 2026 的 catch-all 拼接模式在本仓没有作用面：兜底路由不 join `full_path`；`StaticFiles` 做 realpath+commonpath，`lookup_path` 还拒绝以 `/` 或 `\` 开头的路径（UNC 不做出站） | **仅自动** |
 | Web 构建的开发服务器与包名 | `webui/vite.config.ts`（显式 `host: '127.0.0.1'`）、`webui/package.json`、`tests/test_webui_dev_server.py` | 2 项（配置必须写明 loopback 且任何脚本不得出现 `--host`；依赖里名字含 `vite` 的只能是 `vite`/`vitest`/`@vitejs/*`/`@vitest/*`） | Vite dev server 会求值模块并读磁盘，不能对非回环可达；typosquat 包在 CLI 首次调用时执行。锁文件 `vite 8.4.0`；OSV 与 `npm audit` 对它均为 0 条 advisory，8.4.2 发布不足 14 天按冷却规则暂不升级（观察项，不是「已修」） | **仅自动** |
+| 依赖索引钉死（依赖混淆） | `requirements.txt`、`requirements.lock`、`pyproject.toml`、`scripts/`、`deploy/`、`.github/workflows/`、`tests/test_requirements_lock.py` | 1 项（全仓不得出现 `--extra-index-url`，自定义 `--index-url` 只允许 pypi.org） | MAL-2026-17198 形态：`--extra-index-url` 让 pip 在所有可见索引取最高版本，公共同名包可接管内网包。本仓安装只走默认索引 + 本地 editable，lock 每个 artefact 带 sha256；门禁防止后续把该 flag 复制进部署脚本 | **仅自动** |
 | 记忆写入「先判后写」（无回滚窗口） | `memory/stages.py`（写入前 `vet_memory`）、`memory/store.py`（`save_summary` 再判一次） | `tests/test_security_e2e.py` 的 `test_poisoned_memory_is_not_persisted`（毒记忆零行）、`tests/test_incremental_fold.py` 的隔离摘要用例（旧摘要保留、水印推进） | 拒绝发生在 insert 之前，不存在 ICML LateGate 描述的「回滚前已对下一轮可见」；组合式/休眠投毒不在单记录门禁射程内（残余风险） | **仅自动** |
 | Ollama 自身部署姿态（文档） | `docs/model-providers.md` | 无自动化用例（部署者侧） | CVE-2026-103663：`/api/pull` 路径遍历 → 重启 root RCE；文档要求 ≥0.35.0、只绑回环、服务账户不得写 `/usr/lib/ollama`、不以 root 运行；本仓不启动/不打包 Ollama，`doctor` 不探测远端版本 | **仅文档** |
 | 协议端示例骨架 | `examples/protocol_backend/example_backend.py`、`docs/protocol-end.md` | `tests/test_protocol_example_backend.py`（5 项：服务按 `module:Class` 加载示例、四个方法返回文档形状、未 start 时拒绝发布、能力不承诺发不出的段类型、文档里的 demo 无客户端也能跑） | 示例不含登录实现、不捆绑第三方协议端；发布经 `end.publish_message`；位置在主仓库（同进程 `import soapbot.protocol`） | **仅自动** |
@@ -114,7 +115,7 @@
 
 | 多端对话与历史翻页 | `adapters/web.py`、`api/chat.py`、`core/stages.py`（WhitelistStage web 分支）、`memory/store.py`（`messages_page`）、`webui/src/views/ChatView.vue`、`webui/src/views/AccountsView.vue`、`mobile/lib/` | `tests/test_chat_talk.py`（10 项：talk 关闭时端点 404、无 web 适配器 503、owner 直聊且 user/assistant 两行落档、无授权成员 404、有授权成员可聊、halted 无回复 429、空白内容 400、pydantic 边界 422、白名单放行 web 事件而 QQ 私聊仍拒绝）、`webui/src/views/ChatView.spec.ts`（5 项：latest 首屏、加载更早 prepend 且按钮消失、对话发送经 POST 并同步尾部、非对话会话仍是备注框、30 秒会话轮询）、`webui/src/views/AccountsView.spec.ts`（4 项：列表渲染、停用调状态端点并重载、一键对话授权推导 `web:private:account-<id>`、邀请码生成与一次性展示） | 手动 E2E（起服务→授权→对话收回复→关 flag 404）待跑；CI 已做 `flutter analyze` / `flutter test` 与 debug APK 构建 | **仅自动**（本轮） |
 | 轨迹持久化与保留策略 | `core/trace.py`、`core/trace_persistence.py`、`memory/trace_log.py`、`memory/db.py`（schema v7）、`memory/migrations.py`、`runtime.py`、`builder.py`、`api/pipeline.py` | `tests/test_trace_persistence.py`（13 项：快照只含摘要且不含正文/分片/extras、行经新连接仍可查、查询过滤与倒序、按写入时间而非事件时间过期、窗口内不删、TraceStore→队列→批量落库且 `historical` 变真、队列满丢最旧并计数、写失败丢批次不重排、`retention_days=0` 不过期、启动即保留扫描且后台循环自动刷盘与 stop 最终刷盘、`/traces/history` 不被 `{trace_id}` 路由遮蔽、无 sink 时 503、loopback 无凭据 401）、`tests/test_migrations.py`（v6→v7 的 DDL 与 ORM 列一致，走真实 store 写入）、`tests/test_security_claims.py`（摘要边界、不可回放） | 本机 `pytest`；**未做 6 个月量级的真实数据量实测**（容量按每天消息数线性增长，估算见 `SECURITY.md`） | **仅自动** |
-| 依赖哈希锁 | `requirements.in`、`requirements.lock`、`scripts/check_requirements_lock.py`、`scripts/bootstrap.py` | `tests/test_requirements_lock.py`（12 项：锁与清单一致、缺项、版本漂移、无哈希、范围、重复项、extras 不影响包名、门禁读到的文件真实存在、`--require-hashes` 先装锁再 `--no-deps` 装项目、与 `--extra` 同用被拒、锁缺失被拒） | 本机 `uv pip compile --universal --generate-hashes` 生成后，`pip install --dry-run --require-hashes` 在 Windows 通过；**CI 的 ubuntu backend 额外把锁装进一次性 venv**（`--require-hashes`，逐件验哈希），Windows 侧由维护者本机 dry-run 覆盖 | **自动 + 实测（Windows + Linux CI）** |
+| 依赖哈希锁 | `requirements.in`、`requirements.lock`、`scripts/check_requirements_lock.py`、`scripts/bootstrap.py` | `tests/test_requirements_lock.py`（13 项：锁与清单一致、缺项、版本漂移、无哈希、范围、重复项、extras 不影响包名、门禁读到的文件真实存在、`--require-hashes` 先装锁再 `--no-deps` 装项目、与 `--extra` 同用被拒、锁缺失被拒、全仓不得出现 `--extra-index-url`） | 本机 `uv pip compile --universal --generate-hashes` 生成后，`pip install --dry-run --require-hashes` 在 Windows 通过；**CI 的 ubuntu backend 额外把锁装进一次性 venv**（`--require-hashes`，逐件验哈希），Windows 侧由维护者本机 dry-run 覆盖 | **自动 + 实测（Windows + Linux CI）** |
 
 ## 二、没有变化的能力（沿用上几轮结论）
 
@@ -151,7 +152,7 @@ python -m soapbot.cli start
 ## 四、复现这套结论
 
 ```bash
-# 全量测试（本机 Windows 基线：3255 passed / 28 skipped；CI 各平台因平台专用
+# 全量测试（本机 Windows 基线：3256 passed / 28 skipped；CI 各平台因平台专用
 # 用例的 skip 数不同，数字不同，以本机为准；另有 1 条 opt-in 的真实 MCP 测试）
 PYTHONPATH=src SOAPBOT_ENABLE_RUNTIME=false python -m pytest -q
 

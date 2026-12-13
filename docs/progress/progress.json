@@ -4290,6 +4290,12 @@
           "name": "Vite 开发服务器显式回环 + vite 相似包名门禁",
           "status": "done",
           "note": "2026-12-14，按外部材料（Vite dev server __vite-browser-external 转义缺陷 CVE-2026-140097、scoped vite 包 typosquatting MSC-2026-6353）核对。本仓依赖只有 vite 与 @vitejs/plugin-vue，无任何非官方 vite 相似包；锁文件 vite 8.4.0，OSV 与 npm audit 对它均 0 条 advisory，8.4.2（2026-12-08）未过 14 天冷却，暂不升级并登记为观察项。改动：vite.config.ts 显式 host: '127.0.0.1'（不再依赖默认）；新增 tests/test_webui_dev_server.py 2 项——配置必须写明 loopback 且任何脚本不得出现 --host、依赖里名字含 vite 的只能是 vite/vitest/@vitejs/*/@vitest/*。未把「没查到 advisory」写成「已安全」。测试 +2。"
+        },
+        {
+          "id": "a27-t18",
+          "name": "依赖索引钉死门禁（--extra-index-url）+ WS 端点级认证复核",
+          "status": "done",
+          "note": "2026-12-14，按外部材料（MAL-2026-17198/Langflow 依赖混淆、PYSEC-2026-407 Marimo 端点级 WS 认证遗漏）核对。依赖：全仓（requirements*、pyproject、scripts/、deploy/、workflows）无 --extra-index-url、无自定义 --index-url；安装只走默认索引 + 本地 editable，lock 每个 artefact 带 sha256。新增 test_no_extra_index_url_is_configured_anywhere（+1），把该 flag 复制进部署脚本会红。WS：认证挂在整台 server 的 process_request，不是每个端点自己调 validate_auth；同一服务新增消息类型绕不过，#220 的模块门禁保证每个 websockets server 都有该钩子，FastAPI 侧零 WS 路由。"
         }
       ],
       "goal": "把用户拍板的两项增量落成可验收的交付物，而不是继续挂在待拍板清单里"
@@ -4433,7 +4439,7 @@
     }
   ],
   "verification": {
-    "pytest": "3255 passed, 28 skipped（本机 Windows 口径；CI 各平台因平台专用用例的 skip 数不同，数字不同）",
+    "pytest": "3256 passed, 28 skipped（本机 Windows 口径；CI 各平台因平台专用用例的 skip 数不同，数字不同）",
     "ruff": "All checks passed",
     "contrast": "PASS（14 组色对）",
     "deploy_check": "静态 0 阻断 / 1 告警 / 36 通过（共 37 条 finding，含安装/部署层安全属性门禁）；真机容器部署 2026-10-30 实测通过（deploy-layer.md §8.1）",
