@@ -4284,6 +4284,12 @@
           "name": "依赖升级：SQLAlchemy 2.1.8 → 2.1.10（冷却到 2026-12-18 后执行）",
           "status": "todo",
           "note": "2026-12-14 按外部材料核对：SQLAlchemy 2.0.59 / 2.1.10 修复了「编译器占位符令牌在带引号的标识符内部被替换」导致的 SQL 注入。本仓当前锁 2.1.8；但代码里没有把用户输入作为表名/列名/ORDER BY 标识符的路径（FTS 表名过 _FTS_TABLES 白名单、migrations 的 table/column 全是常量、order_by/group_by 全用列对象），该类不可达。2.1.10 发布于 2026-12-04，按 CONTRIBUTING 的 14 天冷却规则（且不属于「正在被利用的 CVE」例外）在 2026-12-18 之后升级，随季度批次一起走：改 requirements.txt 两个 pin → 重新生成 hash 锁 → 全量测试 → PR。"
+        },
+        {
+          "id": "a27-t17",
+          "name": "Vite 开发服务器显式回环 + vite 相似包名门禁",
+          "status": "done",
+          "note": "2026-12-14，按外部材料（Vite dev server __vite-browser-external 转义缺陷 CVE-2026-140097、scoped vite 包 typosquatting MSC-2026-6353）核对。本仓依赖只有 vite 与 @vitejs/plugin-vue，无任何非官方 vite 相似包；锁文件 vite 8.4.0，OSV 与 npm audit 对它均 0 条 advisory，8.4.2（2026-12-08）未过 14 天冷却，暂不升级并登记为观察项。改动：vite.config.ts 显式 host: '127.0.0.1'（不再依赖默认）；新增 tests/test_webui_dev_server.py 2 项——配置必须写明 loopback 且任何脚本不得出现 --host、依赖里名字含 vite 的只能是 vite/vitest/@vitejs/*/@vitest/*。未把「没查到 advisory」写成「已安全」。测试 +2。"
         }
       ],
       "goal": "把用户拍板的两项增量落成可验收的交付物，而不是继续挂在待拍板清单里"
@@ -4427,7 +4433,7 @@
     }
   ],
   "verification": {
-    "pytest": "3253 passed, 28 skipped（本机 Windows 口径；CI 各平台因平台专用用例的 skip 数不同，数字不同）",
+    "pytest": "3255 passed, 28 skipped（本机 Windows 口径；CI 各平台因平台专用用例的 skip 数不同，数字不同）",
     "ruff": "All checks passed",
     "contrast": "PASS（14 组色对）",
     "deploy_check": "静态 0 阻断 / 1 告警 / 36 通过（共 37 条 finding，含安装/部署层安全属性门禁）；真机容器部署 2026-10-30 实测通过（deploy-layer.md §8.1）",
