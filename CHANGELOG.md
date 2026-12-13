@@ -10,6 +10,25 @@
 
 ## [Unreleased]
 
+### 安全：Vite 开发服务器显式绑定回环；vite 相似包名回归钉子
+
+外部材料给了两条前端供应链路径：Vite 开发服务器的 `__vite-browser-external` 转义缺陷
+（CVE-2026-140097，材料称已进 CISA KEV），以及冒充官方包的 scoped 包
+（`@vite-tab/tab`、`@vite-pro/vite-ui` 等）在 CLI 首次调用时拉取并执行载荷。
+
+本仓核对结果：
+
+- 构建链是 `vite` + `@vitejs/plugin-vue`；**没有**任何非 `@vitejs/` / `@vitest/` 的
+  vite 相似包名（typosquat 前提不成立）。
+- 锁文件是 `vite 8.4.0`。查询 OSV（vite/npm/8.4.0）返回 **0 条 advisory**，本地
+  `npm audit` 也没有 vite 条目——材料给的 CVE 编号在当前 advisory 库里查不到。8.4.2
+  发布于 2026-12-08（6 天），按仓库的 14 天冷却规则暂不升级；这一条登记为观察项，不是
+  「已修」。
+- 开发服务器默认只在回环，但「默认」不是决定：`webui/vite.config.ts` 现在**显式**
+  `host: '127.0.0.1'`，并新增回归门禁（`tests/test_webui_dev_server.py`）：
+  配置必须写明 loopback，`package.json` 的任何脚本不得出现 `--host`（防止有人用命令行
+  把它放开），依赖里凡名字含 `vite` 的只能是 `vite`/`vitest`/`@vitejs/*`/`@vitest/*`。
+
 ### 安全/测试：静态投递的路径穿越用例（SPA 兜底不按路径取文件）
 
 外部材料里的 2026 模式是 `/{full_path:path}` 直接拼到前端目录、编码后的 `%2F`/`%2E%2E`

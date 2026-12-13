@@ -100,6 +100,7 @@
 | 宿主启动的系统程序用绝对路径 | `core/exec_paths.py`、`plugins/isolation.py`、`ai/code_exec.py`、`protocol/napcat.py`、`desktop/src-tauri/src/main.rs` | `test_exec_paths.py` 6 项（`taskkill` 固定到 System32 且存在、`resolved` 返回绝对路径或原名、三个旧调用点的裸名不得回归、`code.run` 的 `argv[0]` 必须是 `which` 返回的路径）；Rust 侧 `cargo test` 19 项 | 裸名由加载器解析，Windows 搜索顺序在 System32/PATH 之前包含当前目录（Dart PATH-cwd 类）；`docker`/`podman` 先 `which` 却再交裸名执行的口子一并关掉；MCP 本来就是 `which` 后执行绝对路径 | **仅自动**（Rust 未真机跑更新流程） |
 | 账户按 id 操作的对象级授权 | `api/accounts.py`、`accounts/service.py` | `test_accounts_api.py` 新增 2 项（成员对任意账户绑定 QQ → 403、成员对任意账户授予会话成员 → 403；既有「成员不能停用账户」不变） | 单租户部署里跨账户操作是运营者权力；成员身份只来自 token subject，从不读路径/正文 id，因此 GHSA 的「按 id 查再应用层检查」在成员侧没有入口；删除语句均为显式 `WHERE id`（记忆再加 `AND scope IN`），无隐式笛卡尔积 | **仅自动** |
 | 静态投递不按请求路径取文件 | `app.py`（SPA 兜底固定返回 `index.html`、`/assets` 用 `StaticFiles`）、`tests/test_static_delivery.py` | 参数化 3 项（`%2e%2e` 编码、`%2f` 编码、`/assets/../../` 三条路径都不得返回文件内容；gzip / immutable / no-store 既有用例不变） | 2026 的 catch-all 拼接模式在本仓没有作用面：兜底路由不 join `full_path`；`StaticFiles` 做 realpath+commonpath，`lookup_path` 还拒绝以 `/` 或 `\` 开头的路径（UNC 不做出站） | **仅自动** |
+| Web 构建的开发服务器与包名 | `webui/vite.config.ts`（显式 `host: '127.0.0.1'`）、`webui/package.json`、`tests/test_webui_dev_server.py` | 2 项（配置必须写明 loopback 且任何脚本不得出现 `--host`；依赖里名字含 `vite` 的只能是 `vite`/`vitest`/`@vitejs/*`/`@vitest/*`） | Vite dev server 会求值模块并读磁盘，不能对非回环可达；typosquat 包在 CLI 首次调用时执行。锁文件 `vite 8.4.0`；OSV 与 `npm audit` 对它均为 0 条 advisory，8.4.2 发布不足 14 天按冷却规则暂不升级（观察项，不是「已修」） | **仅自动** |
 | 记忆写入「先判后写」（无回滚窗口） | `memory/stages.py`（写入前 `vet_memory`）、`memory/store.py`（`save_summary` 再判一次） | `tests/test_security_e2e.py` 的 `test_poisoned_memory_is_not_persisted`（毒记忆零行）、`tests/test_incremental_fold.py` 的隔离摘要用例（旧摘要保留、水印推进） | 拒绝发生在 insert 之前，不存在 ICML LateGate 描述的「回滚前已对下一轮可见」；组合式/休眠投毒不在单记录门禁射程内（残余风险） | **仅自动** |
 | Ollama 自身部署姿态（文档） | `docs/model-providers.md` | 无自动化用例（部署者侧） | CVE-2026-103663：`/api/pull` 路径遍历 → 重启 root RCE；文档要求 ≥0.35.0、只绑回环、服务账户不得写 `/usr/lib/ollama`、不以 root 运行；本仓不启动/不打包 Ollama，`doctor` 不探测远端版本 | **仅文档** |
 | 协议端示例骨架 | `examples/protocol_backend/example_backend.py`、`docs/protocol-end.md` | `tests/test_protocol_example_backend.py`（5 项：服务按 `module:Class` 加载示例、四个方法返回文档形状、未 start 时拒绝发布、能力不承诺发不出的段类型、文档里的 demo 无客户端也能跑） | 示例不含登录实现、不捆绑第三方协议端；发布经 `end.publish_message`；位置在主仓库（同进程 `import soapbot.protocol`） | **仅自动** |
@@ -150,7 +151,7 @@ python -m soapbot.cli start
 ## 四、复现这套结论
 
 ```bash
-# 全量测试（本机 Windows 基线：3253 passed / 28 skipped；CI 各平台因平台专用
+# 全量测试（本机 Windows 基线：3255 passed / 28 skipped；CI 各平台因平台专用
 # 用例的 skip 数不同，数字不同，以本机为准；另有 1 条 opt-in 的真实 MCP 测试）
 PYTHONPATH=src SOAPBOT_ENABLE_RUNTIME=false python -m pytest -q
 

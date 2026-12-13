@@ -41,6 +41,11 @@ export default defineConfig({
     },
   },
   server: {
+    // Explicit rather than "whatever Vite's default happens to be": the dev server
+    // evaluates modules and serves files from disk, so it must never be reachable from
+    // another host. A `--host` flag on the command line can still override this, which
+    // is why the test asserts the dev script does not pass one.
+    host: '127.0.0.1',
     port: 5173,
     proxy: {
       // Dev only: the FastAPI origin. Keeping the proxy means the client can use
