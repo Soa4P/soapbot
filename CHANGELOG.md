@@ -10,6 +10,19 @@
 
 ## [Unreleased]
 
+### 安全/测试：静态投递的路径穿越用例（SPA 兜底不按路径取文件）
+
+外部材料里的 2026 模式是 `/{full_path:path}` 直接拼到前端目录、编码后的 `%2F`/`%2E%2E`
+在路由之后才解码，从而越过框架对字面 `../` 的规范化。本仓的兜底路由**不使用**
+`full_path` 取文件——它永远返回同一个 `index.html`；静态资源由 `StaticFiles` 的
+realpath + commonpath 包含性检查负责（starlette 1.10 的 `lookup_path` 还会拒绝以
+`/` 或 `\` 开头的路径，UNC 不做出站）。
+
+新增 3 个参数化用例（`tests/test_static_delivery.py`）：`%2e%2e` 编码、`%2f` 编码、
+`/assets/../../` 三条路径都不得返回文件内容（断言响应里没有 `class Settings` 这类源码
+特征，也不会出现 passwd 格式），只允许 index 或 404。这是「响应字节与请求路径无关」的
+回归钉子，而不是依赖某个框架版本的规范化行为。
+
 ### 安全：重复 `Authorization` 头一律拒绝；MCP 审批锚定元数据哈希；.pth 门禁复核
 
 - **重复头的读取语义（真改动）**：Codecov 那次事故的根因是两条传输对「哪个重复的

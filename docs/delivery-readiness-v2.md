@@ -4,7 +4,7 @@
 > 它记录的是「内核扎实但仓库为零提交」那一刻的状态，删掉会让之后的人无法判断
 > 哪些问题是曾经存在过的。
 
-**当前状态**：可 clone、可安装、可运行、可升级；本机（Windows）`3250 passed, 28 skipped`；
+**当前状态**：可 clone、可安装、可运行、可升级；本机（Windows）`3253 passed, 28 skipped`；
 CI 各平台的 skip 数不同（平台专用用例），总数以本机为准，job 日志里是各平台自己的数字；CI 六个
 必需检查全绿（`backend` 两个平台、`frontend`、`desktop`、`package`、`review`），另有两个
 按需 job：`desktop-bundle`（`workflow_dispatch`）出 Windows 安装包；**发布不在 CI**——更新签名私钥不进 CI，发版在本机签名后手工 `gh release create`（见 `docs/desktop-signing.md` §六）。
@@ -259,7 +259,7 @@ DNS 解析走 `loop.getaddrinfo`，不是同步的 `socket.getaddrinfo`：后者
 ## 五、如何自行验证
 
 ```bash
-python -m pytest -q                 # 本机 Windows：3250 passed, 28 skipped（CI 数字随平台 skip 不同）
+python -m pytest -q                 # 本机 Windows：3253 passed, 28 skipped（CI 数字随平台 skip 不同）
 python -m ruff check src tests
 python scripts/check_deploy.py      # 静态检查，0 阻断
 python scripts/check_contrast.py    # 配色对比度

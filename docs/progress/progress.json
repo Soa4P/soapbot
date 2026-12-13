@@ -4272,6 +4272,12 @@
           "name": "重复 Authorization 头 fail-closed + MCP 审批哈希/SSE/.pth 复核",
           "status": "done",
           "note": "2026-12-14，按外部材料（Codecov 重复头读取顺序漂移、MCP CVE-2025-54136 定义修改绕过审批、SSE 分块脱敏、.pth 持久化）核对。真改动：ws_auth 的共享读取用 websockets Headers.get，键重复时抛 MultipleValuesError，异常被映射为「无 token」→ 重复 Authorization 直接 401，不挑第一个/最后一个（两端都不接受歧义头，就不会出现 HTTP 校验一个、WS 用另一个）。测试 +1（test_ws_auth 14 项）。复核：MCP 审批已锚定原始元数据规范化摘要（pinned_tools_digest），漂移即 mcp_tool_metadata_drift + 拒绝；.pth 门禁已在 CI、make check、bootstrap.report_pth 三处（我一度想再加一处，发现重复后撤回）；SSE 是已归档消息的游标重放、服务端自写帧，不解析第三方 data 行，分块脱敏类问题无管道。"
+        },
+        {
+          "id": "a27-t15",
+          "name": "静态投递的路径穿越回归钉子（SPA 不按路径取文件）",
+          "status": "done",
+          "note": "2026-12-14，按外部材料（FastAPI catch-all /{full_path:path} 拼接 + %2F/%2E%2E 路由后解码、Starlette Windows StaticFiles UNC SSRF CVE-2026-48818）核对。本仓 SPA 兜底不使用 full_path 取文件——永远返回同一个 index.html；/assets 由 StaticFiles 的 realpath+commonpath 负责，starlette 1.10 的 lookup_path 还拒绝以 / 或 \\ 开头的路径（UNC 不做出站）。新增 3 个参数化用例：%2e%2e、%2f、/assets/../../ 都不得返回文件内容（断言无 class Settings 等源码特征），只允许 index 或 404。测试 +3。"
         }
       ],
       "goal": "把用户拍板的两项增量落成可验收的交付物，而不是继续挂在待拍板清单里"
@@ -4415,7 +4421,7 @@
     }
   ],
   "verification": {
-    "pytest": "3250 passed, 28 skipped（本机 Windows 口径；CI 各平台因平台专用用例的 skip 数不同，数字不同）",
+    "pytest": "3253 passed, 28 skipped（本机 Windows 口径；CI 各平台因平台专用用例的 skip 数不同，数字不同）",
     "ruff": "All checks passed",
     "contrast": "PASS（14 组色对）",
     "deploy_check": "静态 0 阻断 / 1 告警 / 36 通过（共 37 条 finding，含安装/部署层安全属性门禁）；真机容器部署 2026-10-30 实测通过（deploy-layer.md §8.1）",
