@@ -3606,9 +3606,9 @@
         },
         {
           "id": "a15-t8",
-          "name": "待拍板项：bilibili 写面（已拍板并落地）/ qzone 启用",
-          "status": "doing",
-          "note": "2026-12-13 操作者拍板「B 站完整写面（评论/动态/点赞）」，已按 bili-cli 护栏清单落地：新能力位 bilibili_write（与只读的 bilibili 分开审批）+ 宿主开关 SOAPBOT_BILI_WRITE_ENABLED + Cookie 须含 SESSDATA 与 bili_jct；surface bilibili.write 四个动词，confirm=true 才真正写、dry_run 只预览；每动词最小间隔与每小时上限、每日硬上限持久化（data/bilibili-write.json，重启不重置）、单次投币 ≤2；风控立即停不重试；审计只记动作/目标/字数。test_bilibili_write.py 25 项。**真实账号联调未做**（需要操作者本机配置自己的 Cookie，本机没有）。qzone 启用仍待单独拍板。"
+          "name": "拍板项收口：bilibili 写面（已落地）/ qzone（拍板维持关闭）",
+          "status": "done",
+          "note": "2026-12-13 操作者拍板「B 站完整写面（评论/动态/点赞）」，已按 bili-cli 护栏清单落地（PR #201，master 3e39849）：新能力位 bilibili_write（与只读的 bilibili 分开审批）+ 宿主开关 SOAPBOT_BILI_WRITE_ENABLED + Cookie 须含 SESSDATA 与 bili_jct；surface bilibili.write 四个动词，confirm=true 才真正写、dry_run 只预览；每动词最小间隔与每小时上限、每日硬上限持久化（data/bilibili-write.json，重启不重置）、单次投币 ≤2；风控立即停不重试；审计只记动作/目标/字数。test_bilibili_write.py 25 项。**真实账号联调未做**（需要操作者本机配置自己的 Cookie，本机没有）。同日拍板 qzone **维持关闭**（读写都不开），不再单独排期。"
         }
       ],
       "goal": "把散在各批次的未完成目标收进一张清单：已收口的写明证据，未动工的标 todo，需要操作者决策的单独列出"
