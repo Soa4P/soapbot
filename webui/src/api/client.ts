@@ -557,6 +557,9 @@ export const api = {
     query.set('limit', String(params.limit ?? 100))
     return request<any>(`/api/budget?${query.toString()}`)
   },
+  // Deployment-wide model token usage for today, against the persisted hard cap.
+  // Read-only: the cap is configuration, not something this page can raise.
+  llmUsage: () => request<any>('/api/llm/usage'),
   // session_key locates the row; authority comes from the owner credential, never
   // from the body. Separate literal paths keep check-api-paths.mjs able to match
   // them statically, and make a typo turn into a missing route rather than a

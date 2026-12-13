@@ -11,12 +11,17 @@ type Decision = { id: number; kind: 'approve' | 'deny'; sessionKey: string }
 
 const status = ref('')
 const budget = useAsync(() => api.budget({ status: status.value, limit: 200 }))
+// Separate fetch: the token cap exists whether or not the money ledger is enabled,
+// and a failure to read one must not blank the other.
+const usage = useAsync(() => api.llmUsage())
 
 watch(status, () => void budget.reload())
 
 const enabled = computed(() => Boolean(budget.data.value?.enabled))
 const policy = computed<any>(() => budget.data.value?.policy ?? {})
 const requests = computed<any[]>(() => budget.data.value?.requests ?? [])
+const tokens = computed<any>(() => usage.data.value ?? {})
+const tokensEnabled = computed(() => Boolean(tokens.value.enabled))
 
 const totals = computed(() => {
   let pending = 0
@@ -131,6 +136,33 @@ async function confirmDecision(): Promise<void> {
       <span class="readout__value">{{ money(totals.approved, policy.currency) }}</span>
     </div>
   </div>
+
+  <!-- Model token cap: shown only when the operator set one. It is deployment-wide and
+       persisted, so the number is "today", not "this conversation" — the per-session
+       ceiling is a different, in-memory limit that has no dashboard. -->
+  <section v-if="tokensEnabled" class="panel">
+    <div class="panel__head">
+      <h2>{{ t('budget.tokensTitle') }}</h2>
+      <span class="tag">{{ num(tokens.limit) }}</span>
+    </div>
+    <div class="panel__body">
+      <div class="grid cols-3">
+        <div class="readout">
+          <span class="readout__label">{{ t('budget.tokensUsed') }}</span>
+          <span class="readout__value">{{ num(tokens.used) }}</span>
+        </div>
+        <div class="readout">
+          <span class="readout__label">{{ t('budget.tokensRemaining') }}</span>
+          <span class="readout__value" style="color: var(--brand)">{{ num(tokens.remaining) }}</span>
+        </div>
+        <div class="readout">
+          <span class="readout__label">{{ t('budget.tokensDay') }}</span>
+          <span class="readout__value mono">{{ tokens.date }}</span>
+        </div>
+      </div>
+      <p class="hint">{{ t('budget.tokensHint') }}</p>
+    </div>
+  </section>
 
   <section class="panel">
     <div class="panel__head">

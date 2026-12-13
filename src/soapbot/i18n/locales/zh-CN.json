@@ -60,5 +60,6 @@
     "pipeline.constraint.persist.skip_reply": "采集要发生在跳过回复之前，否则采集群里的普通消息一条也存不下",
     "pipeline.constraint.persist.model": "模型看到的历史必须已包含当前这条",
     "pipeline.constraint.safety.reply": "安全检查必须早于发送，否则拦不住已经发出去的回复",
-    "llm.budget_exhausted": "这次对话的模型用量已达上限，先聊到这里。稍后发消息可以继续。"
+    "llm.budget_exhausted": "这次对话的模型用量已达上限，先聊到这里。稍后发消息可以继续。",
+    "llm.daily_budget_exhausted": "今天的模型额度已经用完，明天再聊。"
 }

@@ -21,7 +21,7 @@ from soapbot.ai.compressor import CompressionConfig, ContextCompressor
 from soapbot.ai.engine import AIEngine
 from soapbot.ai.persona import PersonaStore
 from soapbot.ai.stages import ModelStage, PersonaStage, SafetyStage
-from soapbot.ai.token_budget import SessionTokenBudget
+from soapbot.ai.token_budget import DailyTokenBudget, SessionTokenBudget
 from soapbot.ai.vision import DescriptionCache
 from soapbot.config import settings
 from soapbot.core.bus import EventBus
@@ -329,6 +329,14 @@ def build_pipeline(
                 token_budget=(
                     SessionTokenBudget(settings.model_session_token_budget)
                     if settings.model_session_token_budget > 0
+                    else None
+                ),
+                daily_budget=(
+                    DailyTokenBudget(
+                        settings.model_daily_token_budget,
+                        path=settings.data_dir / "llm-usage.json",
+                    )
+                    if settings.model_daily_token_budget > 0
                     else None
                 ),
             )

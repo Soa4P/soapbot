@@ -284,7 +284,13 @@ soapbot doctor --strict
   （默认 0 = 不限）按会话累计 prompt+completion token，超限时**在调用模型之前**拒绝并
   回一句降级话术 + 写审计（`ai/token_budget.py`）。它不是账单核对：prompt 用压缩器估算、
   completion 用 provider 报的用量，流式无用量时按长度估算；**换一个会话就重新开始一份
-  预算**，所以它约束的是一次对话，不是整个部署——按天/按月的硬上限需要落库计数，仍未做。
+  预算**，所以它约束的是一次对话，不是整个部署。
+- ~~按天/按月的硬上限需要落库计数~~ → **已实现**：`SOAPBOT_MODEL_DAILY_TOKEN_BUDGET`
+  （默认 0 = 不限）是部署级每日上限，计数落盘 `data/llm-usage.json`，换会话、重启、崩溃
+  都不重置；同样在调用前检查、调用后计入，超限回固定话术并写
+  `budget / model_tokens_daily / deny`。面板「额度」页的 `GET /api/llm/usage` 显示今日
+  已用/剩余。边界：单进程写入（`threading.Lock`）；计数是近似值，与 provider 发票会有偏差；
+  它挡的是「账单失控」，不是精确计费。
 
 ## 流入信息的完整性校验
 

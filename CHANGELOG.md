@@ -10,6 +10,20 @@
 
 ## [Unreleased]
 
+### 新增：模型花费的每日硬熔断（`MODEL_DAILY_TOKEN_BUDGET`）
+
+此前只有「单会话 token 上限」（内存里、换会话就重新开始）与消费审批（申请/批准），
+**没有部署级的硬停**：新开一个会话、或者重启进程，成本就能重新跑。补上：
+
+- `SOAPBOT_MODEL_DAILY_TOKEN_BUDGET`（默认 `0` = 不限）：整个部署每天累计的模型
+  token 上限，**落盘在 `data/llm-usage.json`**，换会话、重启、崩溃都不重置。
+- 每轮模型调用前检查、调用后按同一近似口径（provider 报的用量 / 流式按长度估算）
+  计入；超限即不再调用模型，回固定话术「今天的模型额度已经用完」，并写审计
+  `budget / model_tokens_daily / deny`。
+- `GET /api/llm/usage`（MANAGE_CONFIG）返回 `{enabled, limit, used, remaining, date}`；
+  面板「额度」页新增「今日模型用量」卡片（仅在上限非 0 时出现）。
+- 台账不可读时从当日起始计数并记 warning，而不是因为一个坏文件让所有模型调用失败。
+
 ### 新增：B 站写面（`bilibili_write`）——评论 / 动态 / 点赞 / 投币
 
 用户拍板做完整写面，按 `docs/reference-batch9-evaluation.md` 的 bili-cli 护栏清单落地。
