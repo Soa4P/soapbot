@@ -4224,6 +4224,12 @@
           "name": "记忆归属结构解析 + SQLite 隔离/取消语义复核 + 投毒 MCP 工具不暴露",
           "status": "done",
           "note": "2026-12-14，按外部 CVE 分析（CVE-2026-116575 分隔符碰撞、CVE-2026-54519 认证无归属、CVE-2026-51290 共享缓存 UAF）逐条核对。真缺陷一处：_owns_scope 原用 scope.endswith(\":private:<uid>\")，群号含该子串时群作用域命中，群成员可删他人私聊记忆；改为按字段解析（中间段 private 且目标段等于 user_id），红绿验证旧逻辑下用例失败。作用域键本身固定三段（adapter:scene:target），撞键不成立；技能目录用可逆百分号编码。面板记忆端点要 MANAGE_CONFIG，/forget 缺失与非本人同文案。SQLite 全仓无 read_uncommitted/cache=shared（WAL + 单写锁），新增回归测试同时断言 PRAGMA=0 与源码零出现。24 处 CancelledError/suppress 站点复核：业务路径全部 re-raise，suppress 只在 teardown，唯一 __aenter__ 不持资源 → 不需要 uncancel，未改代码。另收紧 MCP 投毒面：描述/inputSchema 命中指令样式的工具不进 schemas() 且 call() 直接拒（CVE-2026-54140），status 增 suspicious_tools；doctor 新增 db.sqlite_version（<3.54.0 WARN：FTS5 前缀残留 + CVE-2026-119374，本机 3.49.1，属检测）。测试 +11（归属 4、带作用域删除 1、SQLite 隔离 1、MCP 2、SQLite 版本 3）。"
+        },
+        {
+          "id": "a27-t7",
+          "name": "插件源码审计补齐帧链与 __getattribute__ 逃逸属性",
+          "status": "done",
+          "note": "2026-12-14，按 PYSEC-2026-486（两套 blocklist：主路径 30+ 属性、子进程 11 个，漏了 __traceback__/tb_frame/f_back/f_builtins）与 CVE-2026-40158（type.__getattribute__ 跳板：被禁名字是字符串常量）核对。本仓没有第二份列表可漂移：code.run 的边界是容器（无 Python 级 blocklist），插件源码审计只有 plugins/audit.py 的 BANNED_ATTRIBUTES 一份。补齐 __traceback__、tb_frame、tb_next、f_builtins、f_code、__self__、__getattribute__；两条用例分别走完整帧链与跳板。边界写明：静态审计只挡源码里写出来的名字，计算出的名字靠导入钩子与进程边界。测试 +2。"
         }
       ],
       "goal": "把用户拍板的两项增量落成可验收的交付物，而不是继续挂在待拍板清单里"
@@ -4367,7 +4373,7 @@
     }
   ],
   "verification": {
-    "pytest": "3236 passed, 28 skipped（本机 Windows 口径；CI 各平台因平台专用用例的 skip 数不同，数字不同）",
+    "pytest": "3238 passed, 28 skipped（本机 Windows 口径；CI 各平台因平台专用用例的 skip 数不同，数字不同）",
     "ruff": "All checks passed",
     "contrast": "PASS（14 组色对）",
     "deploy_check": "静态 0 阻断 / 1 告警 / 36 通过（共 37 条 finding，含安装/部署层安全属性门禁）；真机容器部署 2026-10-30 实测通过（deploy-layer.md §8.1）",

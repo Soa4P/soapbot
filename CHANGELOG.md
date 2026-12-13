@@ -10,6 +10,26 @@
 
 ## [Unreleased]
 
+### 安全：插件源码审计补齐帧链与 `__getattribute__` 逃逸属性
+
+PYSEC-2026-486 的根因是**两套 blocklist**：主执行路径禁用 30+ 个属性，子进程包装器只
+禁用 11 个，恰好漏了 `__traceback__`/`tb_frame`/`f_back`/`f_builtins`——从异常出发
+走帧链就能拿到真实 builtins。CVE-2026-40158 是同一张表的另一个洞：`type.__getattribute__`
+是属性访问，被禁的 `__subclasses__` 只是字符串常量，AST 检查只盯 `ast.Attribute` 的
+`.attr` 就漏掉了这个跳板。
+
+本仓没有第二份列表可漂移：`code.run` 不靠 Python 级 blocklist，靠容器（无网络、只读根、
+tmpfs、非 root、资源上限）；插件源码审计只有 `BANNED_ATTRIBUTES` 这一份。本次把这
+一份补齐：
+
+- 新增 `__traceback__`、`tb_frame`、`tb_next`、`f_builtins`、`f_code`、`__self__`、
+  `__getattribute__`；原有 `__class__`/`__subclasses__`/`f_back` 等不动。
+- 两个用例：完整帧链 `exc.__traceback__.tb_frame.f_back.f_builtins['exec']` 必须
+  同时命中四个属性；`type(()).__getattribute__(…, '__subclasses__')` 必须命中
+  `__getattribute__`。
+- 边界照旧：静态审计挡「源码里写出来的名字」，计算出来的名字（`getattr(x, name)`）
+  由导入钩子与进程边界兜底——文档写明，不声称静态审计能枚举所有绕过。
+
 ### 安全：记忆归属结构解析；SQLite 不用共享缓存；取消语义复核；投毒 MCP 工具不暴露
 
 外部 CVE 分析（CVE-2026-116575 分隔符注入、CVE-2026-54519 认证但无归属校验、

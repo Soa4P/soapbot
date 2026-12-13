@@ -122,3 +122,30 @@ def test_mro_traversal_is_refused() -> None:
     violations = audit_source("type(()).__mro__[1]", "main.py")
 
     assert [v.detail for v in violations] == ["__mro__"]
+
+
+def test_the_traceback_frame_chain_is_refused() -> None:
+    """The other classic chain: catch, then walk to the frame's real builtins.
+
+    This is the PYSEC-2026-486 escape. Each link is a separate attribute, so a list
+    that only bans ``__class__``/``__subclasses__`` leaves the whole chain open.
+    """
+    source = (
+        "try:\n"
+        "    pass\n"
+        "except Exception as exc:\n"
+        "    exc.__traceback__.tb_frame.f_back.f_builtins['exec']('1')\n"
+    )
+
+    details = {v.detail for v in audit_source(source, "main.py")}
+
+    assert {"__traceback__", "tb_frame", "f_back", "f_builtins"} <= details
+
+
+def test_the_getattribute_trampoline_is_refused() -> None:
+    """CVE-2026-40158: the forbidden name is a string constant, not an attribute."""
+    violations = audit_source(
+        "type(()).__getattribute__(type(()), '__subclasses__')", "main.py"
+    )
+
+    assert "__getattribute__" in [v.detail for v in violations]
