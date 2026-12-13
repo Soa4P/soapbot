@@ -4296,6 +4296,12 @@
           "name": "依赖索引钉死门禁（--extra-index-url）+ WS 端点级认证复核",
           "status": "done",
           "note": "2026-12-14，按外部材料（MAL-2026-17198/Langflow 依赖混淆、PYSEC-2026-407 Marimo 端点级 WS 认证遗漏）核对。依赖：全仓（requirements*、pyproject、scripts/、deploy/、workflows）无 --extra-index-url、无自定义 --index-url；安装只走默认索引 + 本地 editable，lock 每个 artefact 带 sha256。新增 test_no_extra_index_url_is_configured_anywhere（+1），把该 flag 复制进部署脚本会红。WS：认证挂在整台 server 的 process_request，不是每个端点自己调 validate_auth；同一服务新增消息类型绕不过，#220 的模块门禁保证每个 websockets server 都有该钩子，FastAPI 侧零 WS 路由。"
+        },
+        {
+          "id": "a27-t19",
+          "name": "WAL checkpoint 串行化 + writelines/重定向/文件端点复核",
+          "status": "done",
+          "note": "2026-12-14，按外部材料（CVE-2024-12254 writelines 背压、aiohttp 重定向 SSRF、pyLoad 会话 pickle、FileResponse 路径、Tauri is_local_url、SQLite WAL-reset 竞态）核对。真改动：SQLite 3.51.3 修复的 WAL-reset 竞态需要两个连接同时 checkpoint；本机 3.49.1 + NullPool（每次检出是新连接）+ 删除后 checkpoint，两个并发 /forget 正是该条件。Database.checkpoint() 加 _checkpoint_lock 串行化，PRAGMA 拆到 _run_checkpoint() 供测试红绿验证（去掉锁用例失败，加回通过）。不适用：零 writelines()（帧写入走 write()+drain 带超时）、不用 aiohttp（httpx 全 follow_redirects=False，索引单跳手写重校验）、SPA 不拼路径且 StaticFiles 拒绝 / 与 \\ 开头（#225）、无自定义 scheme/远程 IPC origin。测试 +1。"
         }
       ],
       "goal": "把用户拍板的两项增量落成可验收的交付物，而不是继续挂在待拍板清单里"
@@ -4439,7 +4445,7 @@
     }
   ],
   "verification": {
-    "pytest": "3256 passed, 28 skipped（本机 Windows 口径；CI 各平台因平台专用用例的 skip 数不同，数字不同）",
+    "pytest": "3257 passed, 28 skipped（本机 Windows 口径；CI 各平台因平台专用用例的 skip 数不同，数字不同）",
     "ruff": "All checks passed",
     "contrast": "PASS（14 组色对）",
     "deploy_check": "静态 0 阻断 / 1 告警 / 36 通过（共 37 条 finding，含安装/部署层安全属性门禁）；真机容器部署 2026-10-30 实测通过（deploy-layer.md §8.1）",

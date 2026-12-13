@@ -10,6 +10,27 @@
 
 ## [Unreleased]
 
+### 安全：WAL checkpoint 串行化（堵 WAL-reset 竞态）；writelines/重定向/文件端点复核
+
+- **真改动：checkpoint 串行化**。SQLite 3.51.3 修复的 WAL-reset 竞态需要**两个连接同时
+  执行 checkpoint**：一个重置日志时另一个也在重置，已提交的页可能被跳过，已确认的写入
+  静默丢失。本仓解释器自带 SQLite **3.49.1**（低于修复线），`NullPool` 让每次 checkout
+  都是新连接，删除路径在每次删除后做 `wal_checkpoint(TRUNCATE)`——两个并发 `/forget`
+  正好构成这对连接。`Database.checkpoint()` 现在持有 `_checkpoint_lock`，把并发 checkpoint
+  串成队列；PRAGMA 本体拆到 `_run_checkpoint()`，测试用它做红绿验证（去掉锁时用例失败，
+  加回后通过）。
+- **asyncio `writelines()` 背压（CVE-2024-12254，不适用）**：全仓零 `writelines()`
+  调用；帧写入走 `writer.write()` + `await writer.drain()`（带超时），是正确的那条路径。
+- **重定向 SSRF（不适用）**：不用 aiohttp；所有出站 httpx 客户端都是
+  `follow_redirects=False`，插件索引的单跳重定向是手写并重新校验目标主机。**每一跳都要
+  重新校验**这条原则，在「不跟随」下不需要额外代码。
+- **文件服务端点（不适用）**：SPA 兜底返回固定 `index.html`、不拼 `full_path`；
+  `/assets` 用 `StaticFiles`（realpath + commonpath，且拒绝以 `/` 或 `\` 开头的路径）；
+  没有接受路径参数的 `FileResponse` 端点（#225）。
+- **Tauri `is_local_url()`（不适用）**：没有自定义 scheme 映射，也没有远程 IPC origin。
+- **Windows 旁路文件**：`doctor` 在 Windows 上是 UNKNOWN 并给出 `icacls` 指路，而不是
+  假装已验证——这一条没有变成假 PASS。
+
 ### 安全：禁止 `--extra-index-url`（依赖混淆）作为回归门禁；WS 端点级认证复核
 
 - **依赖混淆（真钉子）**：材料给的 N 号是「私有索引 + `--extra-index-url` 时，
