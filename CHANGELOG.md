@@ -81,9 +81,14 @@ SQLite 把 `-wal` / `-journal` 当作**数据库的一部分**：能写数据库
 - 新增部署姿态检查 `deploy.data_dir_mode`（`soapbot doctor` / `make doctor`）：
   **world-writable 判 FAIL（HIGH）**、group-writable 判 WARN（MEDIUM）、只有属主可写
   判 PASS，缺失/Windows 判 UNKNOWN（不冒充已验证）。
+- 检查是**递归**的：`data/` 下的子目录与文件逐个看（上限 5000 项）。侧车替换要的是
+  数据库所在目录的 rename 权限，而 config、备份与协议端 env 都在子目录里；world-writable
+  的子目录或文件同样判 FAIL，group 判 WARN。这对应外部建议里的
+  `find data -type d -perm /o+w` 审计，而不是只看顶层目录。
 - 本仓不依赖 `filelock`，也没有 SQLite 锁文件可校验；单实例用的是启动时检查的 pid 文件。
   对应建议中的这一条不适用，已写明而不是"看起来做过"。
-- 测试：`tests/test_posture.py` 新增 5 项（world/group/owner-only/缺失/报告接线）。
+- 测试：`tests/test_posture.py` 新增 8 项（top world/group/owner-only、子目录 world、
+  文件 world、子目录 group、缺失、报告接线）。
 
 ### 安全：桌面壳 IPC 面收窄（全局 API 关闭，命令按窗口授权）
 

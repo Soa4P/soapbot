@@ -4211,7 +4211,7 @@
           "id": "a27-t4",
           "name": "数据目录只有服务账户可写（SQLite 侧车文件篡改）",
           "status": "done",
-          "note": "2026-12-14，按外部 CVE 分析（CVE-2026-112940 同类）核实：SQLite 信任库旁的 -wal/-journal，能写目录的本地用户可替换侧车文件并在下次打开时被当作已提交事务重放。处置为目录权限而不是 journal_mode=DELETE——面板读与管线写并发，DELETE 会让读阻塞写，是产品回退。安装器（bootstrap.py，POSIX）把 data/、config/ 设为 0700（此前只靠默认 umask）；新增 doctor 检查 deploy.data_dir_mode：world-writable FAIL/HIGH、group-writable WARN/MEDIUM、属主专用 PASS、缺失或 Windows UNKNOWN（不冒充已验证）。filelock 不是本仓依赖、也没有 SQLite 锁文件可校验，该条建议明确写为不适用。测试 +5。"
+          "note": "2026-12-14，按外部 CVE 分析（CVE-2026-112940 同类）核实：SQLite 信任库旁的 -wal/-journal，能写目录的本地用户可替换侧车文件并在下次打开时被当作已提交事务重放。处置为目录权限而不是 journal_mode=DELETE——面板读与管线写并发，DELETE 会让读阻塞写，是产品回退。安装器（bootstrap.py，POSIX）把 data/、config/ 设为 0700（此前只靠默认 umask）；新增 doctor 检查 deploy.data_dir_mode：world-writable FAIL/HIGH、group-writable WARN/MEDIUM、属主专用 PASS、缺失或 Windows UNKNOWN（不冒充已验证）。filelock 不是本仓依赖、也没有 SQLite 锁文件可校验，该条建议明确写为不适用。检查递归到 data/ 下的子目录与文件（上限 5000 项）：侧车替换要的是数据库所在目录的 rename 权限，config/备份/协议端 env 都在子目录里。测试 +8。"
         },
         {
           "id": "a27-t5",
@@ -4367,7 +4367,7 @@
     }
   ],
   "verification": {
-    "pytest": "3236 passed, 25 skipped（Windows 本机；Ubuntu CI 为 3239/22，差 3 项 POSIX 文件模式用例）",
+    "pytest": "3236 passed, 28 skipped（本机 Windows 口径；CI 各平台因平台专用用例的 skip 数不同，数字不同）",
     "ruff": "All checks passed",
     "contrast": "PASS（14 组色对）",
     "deploy_check": "静态 0 阻断 / 1 告警 / 36 通过（共 37 条 finding，含安装/部署层安全属性门禁）；真机容器部署 2026-10-30 实测通过（deploy-layer.md §8.1）",

@@ -291,6 +291,51 @@ def test_absent_data_dir_is_unknown_not_pass():
     assert check_data_dir_mode(None).status is Status.UNKNOWN
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes; Windows uses ACLs")
+def test_a_world_writable_subdirectory_fails(tmp_path: Path):
+    """A subdirectory is where rename of the sidecars happens for databases below it."""
+    data = tmp_path / "data"
+    nested = data / "backups"
+    nested.mkdir(parents=True)
+    data.chmod(0o700)
+    nested.chmod(0o777)
+
+    finding = check_data_dir_mode(data)
+
+    assert finding.status is Status.FAIL
+    assert "backups" in finding.detail
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes; Windows uses ACLs")
+def test_a_world_writable_file_fails(tmp_path: Path):
+    """A writable file is a direct write, not only a rename vector."""
+    data = tmp_path / "data"
+    data.mkdir()
+    data.chmod(0o700)
+    env = data / "protocol-end.env"
+    env.write_text("TOKEN=x\n", encoding="utf-8")
+    env.chmod(0o666)
+
+    finding = check_data_dir_mode(data)
+
+    assert finding.status is Status.FAIL
+    assert "protocol-end.env" in finding.detail
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes; Windows uses ACLs")
+def test_a_group_writable_subdirectory_warns(tmp_path: Path):
+    data = tmp_path / "data"
+    nested = data / "config"
+    nested.mkdir(parents=True)
+    data.chmod(0o700)
+    nested.chmod(0o770)
+
+    finding = check_data_dir_mode(data)
+
+    assert finding.status is Status.WARN
+    assert "config" in finding.detail
+
+
 def test_report_checks_the_data_directory_it_is_given(tmp_path: Path):
     report = run_posture_checks(
         plugin_manager=None,
