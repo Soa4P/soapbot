@@ -77,6 +77,43 @@ async def test_the_engine_never_uses_a_shared_cache_or_dirty_reads(tmp_path) -> 
     assert offenders == []
 
 
+@pytest.mark.asyncio
+async def test_concurrent_checkpoints_are_serialised(tmp_path, monkeypatch) -> None:
+    """Two deletes must not run ``wal_checkpoint(TRUNCATE)`` from two connections at once.
+
+    SQLite's WAL-reset race (fixed in 3.51.3, backported) needs overlapping checkpoints
+    from different connections: one resets the log while another is resetting it, and a
+    committed page can be skipped. This interpreter bundles an older SQLite, NullPool
+    means every checkout is a new connection, and the delete path checkpoints after each
+    delete — so two concurrent ``/forget`` calls are exactly the pair. Without
+    ``_checkpoint_lock`` the fake below observes an overlap (red); with it, none.
+    """
+    db = Database(f"sqlite+aiosqlite:///{tmp_path / 'checkpoints.db'}")
+    await db.init()
+
+    active = 0
+    overlaps = 0
+
+    async def fake_checkpoint() -> None:
+        nonlocal active, overlaps
+        active += 1
+        if active > 1:
+            overlaps += 1
+        try:
+            await asyncio.sleep(0.03)
+        finally:
+            active -= 1
+
+    monkeypatch.setattr(db, "_run_checkpoint", fake_checkpoint)
+    try:
+        await asyncio.gather(db.checkpoint(), db.checkpoint())
+    finally:
+        monkeypatch.undo()
+        await db.engine.dispose()
+
+    assert overlaps == 0
+
+
 def test_a_database_url_is_redacted_before_it_is_logged() -> None:
     """``str(engine.URL)`` prints the password; the log line and ``migrate`` output must not.
 

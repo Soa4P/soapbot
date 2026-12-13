@@ -512,6 +512,16 @@ class Database:
         self._session_factory = async_sessionmaker(self.engine, expire_on_commit=False)
         self._write_lock = asyncio.Lock()
         """Serialises transactions that write. See :meth:`write`."""
+        self._checkpoint_lock = asyncio.Lock()
+        """Serialises ``wal_checkpoint(TRUNCATE)`` calls.
+
+        Overlapping checkpoints from two connections are the WAL-reset race fixed in
+        SQLite 3.51.3 (backported to 3.44.6 / 3.50.7): a checkpoint that resets the log
+        while another connection is resetting it can skip a committed page, silently
+        losing an acknowledged write. This interpreter bundles an older SQLite, and the
+        delete path checkpoints after every delete, so two concurrent ``/forget`` calls
+        would otherwise be a live pair. One lock turns that into a queue.
+        """
         self._write_owner: asyncio.Task[Any] | None = None
         """The task currently inside :meth:`write`, used to detect reentry."""
 
@@ -673,7 +683,18 @@ class Database:
 
         Best-effort by design: a busy database returns instead of raising, and failing a
         user's delete because a checkpoint could not run immediately would be worse than
-        leaving the log for the next one.
+        leaving the log for the next one. Serialised by ``_checkpoint_lock`` so two
+        concurrent deletes cannot reset the WAL from two connections at once.
+        """
+        async with self._checkpoint_lock:
+            await self._run_checkpoint()
+
+    async def _run_checkpoint(self) -> None:
+        """The PRAGMA itself; split out so the serialisation can be tested.
+
+        ``AsyncEngine.begin`` is a read-only attribute, so a test cannot substitute the
+        connection. This indirection gives the test one seam that records overlap
+        without touching SQLAlchemy internals.
         """
         try:
             async with self.engine.begin() as conn:
