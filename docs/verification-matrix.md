@@ -142,7 +142,8 @@ python -m soapbot.cli start
 ## 四、复现这套结论
 
 ```bash
-# 全量测试（本机基线：3228 passed / 22 skipped；另有 1 条 opt-in 的真实 MCP 测试）
+# 全量测试（本机 Windows 基线：3225 passed / 25 skipped；Ubuntu 跑满 3228/22，
+# 差 3 项 POSIX 文件模式用例；另有 1 条 opt-in 的真实 MCP 测试）
 PYTHONPATH=src SOAPBOT_ENABLE_RUNTIME=false python -m pytest -q
 
 # 静态门禁

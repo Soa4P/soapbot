@@ -4,7 +4,8 @@
 > 它记录的是「内核扎实但仓库为零提交」那一刻的状态，删掉会让之后的人无法判断
 > 哪些问题是曾经存在过的。
 
-**当前状态**：可 clone、可安装、可运行、可升级；本地 `3228 passed, 22 skipped`；CI 六个
+**当前状态**：可 clone、可安装、可运行、可升级；本机（Windows）`3225 passed, 25 skipped`，
+Ubuntu CI 多跑 3 项 POSIX 文件模式用例（合计 3228、跳过 22，口径差异同上）；CI 六个
 必需检查全绿（`backend` 两个平台、`frontend`、`desktop`、`package`、`review`），另有两个
 按需 job：`desktop-bundle`（`workflow_dispatch`）出 Windows 安装包；**发布不在 CI**——更新签名私钥不进 CI，发版在本机签名后手工 `gh release create`（见 `docs/desktop-signing.md` §六）。
 
@@ -258,7 +259,7 @@ DNS 解析走 `loop.getaddrinfo`，不是同步的 `socket.getaddrinfo`：后者
 ## 五、如何自行验证
 
 ```bash
-python -m pytest -q                 # 3228 passed, 22 skipped
+python -m pytest -q                 # 本机 Windows：3225 passed, 25 skipped（Ubuntu：3228/22）
 python -m ruff check src tests
 python scripts/check_deploy.py      # 静态检查，0 阻断
 python scripts/check_contrast.py    # 配色对比度
