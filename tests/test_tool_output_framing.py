@@ -103,7 +103,7 @@ async def test_a_huge_tool_result_is_truncated_before_it_reaches_the_model() -> 
     stage = ModelStage(engine=None, tools=_Tools())
     ctx = SimpleNamespace(extras={}, event=SimpleNamespace(session_key="s", trace_id="t"))
 
-    note = await asyncio.wait_for(
+    note, _ran = await asyncio.wait_for(
         stage._run_tools(
             ctx, [{"function": {"name": "browse", "arguments": "{}"}}], principal=None
         ),
