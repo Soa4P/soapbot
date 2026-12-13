@@ -171,10 +171,11 @@ class ExampleBackend(ProtocolBackend):
 
 
 async def _demo() -> None:
-    """Offline demo: start a service on an ephemeral port, send, publish, stop.
+    """Offline demo: exercise the four contract calls; no account, port or client.
 
-    Not used by the service; it exists so ``python example_backend.py`` shows the flow
-    without needing a token, a port, or an account.
+    ``publish_message`` deliberately stays out of it: the service refuses to queue an
+    event when no client is connected, which is the correct behaviour and not something
+    a demo should paper over. ``on_platform_event`` shows the translation to copy.
     """
     backend = ExampleBackend()
     service = ProtocolEndService(token="demo", backend=backend, port=0)
@@ -183,9 +184,7 @@ async def _demo() -> None:
         scene="group", target="1", segments=[{"type": "text", "text": "hi"}], reply_to=""
     )
     print("send_message ->", sent)
-    await backend.on_platform_event(
-        scene="group", group_id="1", sender_id="2", sender_name="someone", text="hello"
-    )
+    print("login info ->", await backend.get_login_info())
     await backend.stop()
     print("stopped; platform closed =", backend.platform.closed)
 

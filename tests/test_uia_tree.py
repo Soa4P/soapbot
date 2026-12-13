@@ -13,6 +13,7 @@ covered here is everything that would let an operator read something they did no
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 
 import pytest
@@ -196,3 +197,19 @@ def test_the_cli_refuses_before_touching_ui_automation(monkeypatch, capsys) -> N
     assert cli.main(["uia", "list"]) == 1
     output = capsys.readouterr().out
     assert "拒绝读取" in output and "uia_disabled" in output
+
+
+def test_process_image_name_answers_for_the_current_process() -> None:
+    """The allowlist promises executable matching; the real backend must deliver it.
+
+    Without this resolution the executable half of ``UIA_WINDOW_ALLOWLIST`` matched
+    nothing on Windows — the docs said it worked, the backend returned "".
+    """
+    from soapbot.uia.tree import process_image_name
+
+    if os.name != "nt":
+        pytest.skip("process image names are Windows-only")
+
+    name = process_image_name(os.getpid())
+    assert name.lower().endswith(".exe"), name
+    assert process_image_name(0) == ""

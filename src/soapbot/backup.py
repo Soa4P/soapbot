@@ -743,7 +743,7 @@ def restore_backup(
         with_config=with_config,
         dry_run=dry_run,
         keep=keep,
-        passphrase="",
+        passphrase=passphrase,
     )
 
 
