@@ -45,8 +45,9 @@ SECURITY.md 反复声明的风控区：个人号行为可能触发平台风控�
   必须带 `confirm=true`。审计只记动作与文本长度，不记正文、token 与端点 URL。
   两个示例插件已落地：`qzone-diary`（起草→确认→发说说）、`qzone-watch`（读新说说
   并摘要，只申请 `qzone_read`）。
-  **未做**：与真实 NapCat / Lagrange 部署的联调（协议端动作名以各实现为准），
-  以及发布到插件仓库。开启前请自行确认协议端风险自负。
+  **未做**：与真实协议端部署的端到端联调（协议端动作名以各实现为准；NapCat 已弃用，
+  个人号走自备 `soapbot.protocol` 或 OneBot 11 桥），以及发布到插件仓库。
+  开启前请自行确认协议端风险自负。
 
 ## 3. 表情包与照片（自己储存、后续使用）
 
@@ -71,7 +72,9 @@ SECURITY.md 反复声明的风控区：个人号行为可能触发平台风控�
   三者留在 front matter 的 `extra` 里由 `ai/autonomy.py::parse_autonomy` 校验——
   刻意**不**新增 `Persona` 已知字段，否则面板编辑器（只认九字段）每次保存都会把它们
   悄悄重置。顺带修好 `persona_to_payload` 不带 `extra` 的旧缺陷，回滚不再丢手写字段。
-  `voice_self_select` 目前只是配置开关，挑音色的管线环节仍按 §3 的设计未实现。
+  `voice_self_select` 已接线：开启且操作者未手动指定音色时，管线按人格+会话挑一次
+  并缓存，结果写入 trace（`voice/picker.py`、`core/stages.py`；见
+  `autonomous-capabilities-design.md` §2.4）。
 - **情感温度模型（宿主级已实现）**：`WarmthTracker` 只在回复成功归档后计一次交互，
   7 天窗口、纯内存、有界；`compute_warmth` 是对数归一减线性衰减的确定性函数，
   阈值默认 0.6，参数来自人格卡 `warmth`。`SessionView` 与隔离模式的 `session.view`
@@ -105,7 +108,9 @@ SECURITY.md 反复声明的风控区：个人号行为可能触发平台风控�
    只读 `warmth`）。见 §4。
 4. **✅ 已实现**：WBI 签名的字幕读取。`BilibiliClient.subtitle(bvid)` 走 L2 公开签名
    （不注入 SESSDATA），只返回语言与字幕 URL 白名单；宿主固定端点
-   `GET /api/bilibili/subtitle`。**未做**真实 B 站联调与 dsh-bili-humanism 的完整改编。
+   `GET /api/bilibili/subtitle`。已用真实 B 站接口验证（#59：player 端点必须先由
+   view 解析 aid/cid；AI 生成字幕需登录态、拿不到）。**未做** dsh-bili-humanism 的
+   完整改编。
 
 ## 6. 温度模型 v2 设计输入（来自第二批改编，2026-11-12）
 

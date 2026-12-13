@@ -10,6 +10,19 @@
 
 ## [Unreleased]
 
+### 文档：自主能力设计稿与实现对齐（挑音色早已实现、控制面第二阶段已落地）
+
+`docs/autonomous-capabilities-design.md` 的抬头仍写着「挑音色管线未实现、控制面未开工」，
+`docs/qq-autonomy-design.md` 也说 `voice_self_select` 只是配置开关——两处都与代码不符：
+
+- **挑音色**：`voice/picker.py` + `core/stages.py` 的 `ReplyStage` 早已接线（#56）：
+  `voice_self_select` 开启且操作者未手动指定音色时，按人格+会话挑一次并缓存，结果写
+  `voice_pick` 进 trace；候选表宿主固定、模型不能捏造。新增 §2.4 落地记录。
+- **控制面第二阶段**（键鼠注入）2026-11-18 已落地（§1.8，默认关、三重门），抬头同步改正；
+  真正未开工的是**第三增量**（UIA 控件树/窗口绑定/浏览器通道）。
+- `qq-autonomy-design.md` 顺带更新：NapCat 已弃用（个人号走自备协议端/OneBot 11 桥）；
+  B 站字幕已有真实接口验证（#59），未做的只剩 dsh-bili-humanism 完整改编。
+
 ### 新增：工具返回内容的来源降级（`model_tainted`）
 
 参数来源标记此前只区分「宿主构造 / 模型输出 / 日志遥测」：模型输出的资源要过宿主检查，
