@@ -77,6 +77,32 @@ async def test_the_engine_never_uses_a_shared_cache_or_dirty_reads(tmp_path) -> 
     assert offenders == []
 
 
+def test_a_database_url_is_redacted_before_it_is_logged() -> None:
+    """``str(engine.URL)`` prints the password; the log line and ``migrate`` output must not.
+
+    SQLAlchemy's own URL object renders userinfo in clear. A careless ``logger.info(url)``
+    or ``print(f"...{url}")`` therefore writes the database password to the journal — the
+    same class as CVE-2024-... "log leaks the credential", and the reason this helper
+    exists instead of formatting the URL at each call site.
+    """
+    from soapbot.memory.db import redacted_db_url
+
+    redacted = redacted_db_url("postgresql+asyncpg://bot:s3cret@db.internal:5432/soapbot")
+    assert "s3cret" not in redacted
+    assert "bot:***@" in redacted
+
+    # SQLite (this project's default) has no credentials and keeps its path.
+    sqlite = redacted_db_url("sqlite+aiosqlite:////opt/soapbot/data/soapbot.db")
+    assert sqlite.endswith("/opt/soapbot/data/soapbot.db")
+
+
+def test_a_malformed_url_is_still_redacted_not_echoed() -> None:
+    from soapbot.memory.db import redacted_db_url
+
+    redacted = redacted_db_url("a://bot:s3cret@host/x?%zz")
+    assert "s3cret" not in redacted
+
+
 @pytest.mark.asyncio
 async def test_a_burst_of_archives_does_not_raise_locked(tmp_path) -> None:
     """The regression itself, at the scale that produced it.
