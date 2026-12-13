@@ -24,6 +24,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from soapbot.config import settings
+from soapbot.memory.stages import CommandStage
+from soapbot.security.principal import Permission, Principal, Role
 
 
 def _config(tmp_path: Path) -> Path:
@@ -183,3 +185,77 @@ def test_the_list_is_bounded(client: TestClient) -> None:
     """An unbounded page is a denial of service on the operator's own browser."""
     assert client.get("/api/memory/items", params={"limit": 0}).status_code == 422
     assert client.get("/api/memory/items", params={"limit": 5000}).status_code == 422
+
+
+# ------------------------------------------------------- scope ownership parsing
+#
+# ``/forget`` asks ``CommandStage._owns_scope`` whether a row is the caller's. The
+# check used to compare suffixes (``scope.endswith(":private:<uid>")``), which is not a
+# parse: a group whose id itself contains ``:private:<uid>`` produces a *group* scope
+# ending in exactly that string. Scope keys are ``adapter:scene:target`` with a literal
+# scene, so the middle field decides — these tests pin that, including the collision.
+
+
+def _member(user_id: str = "123", adapter: str = "onebot11", group_id: str = "9"):
+    return Principal(
+        user_id=user_id,
+        scene="group",
+        group_id=group_id,
+        adapter=adapter,
+        role=Role.MEMBER,
+        authenticated=True,
+    )
+
+
+def test_a_users_own_private_scope_is_writable() -> None:
+    principal = _member()
+    assert CommandStage._owns_scope(principal, "qq_official:private:123")
+
+
+def test_a_group_scope_that_imitates_a_private_scope_is_not_owned() -> None:
+    """The suffix-match bug: the scene field is ``group``, so this is not the user's."""
+    principal = _member()
+    assert not CommandStage._owns_scope(principal, "onebot11:group:x:private:123")
+
+
+def test_another_users_private_scope_is_not_owned() -> None:
+    principal = _member(user_id="123")
+    assert not CommandStage._owns_scope(principal, "onebot11:private:1234")
+
+
+def test_an_owner_may_write_any_scope_but_an_admin_may_not() -> None:
+    owner = Principal(user_id="1", adapter="onebot11", role=Role.OWNER, authenticated=True)
+    admin = Principal(user_id="2", adapter="onebot11", role=Role.ADMIN, authenticated=True)
+    assert CommandStage._owns_scope(owner, "onebot11:group:other")
+    assert not CommandStage._owns_scope(admin, "onebot11:group:other")
+    assert admin.can(Permission.RECALL_ANY)
+
+
+def test_the_delete_statement_carries_the_authorised_scope(client: TestClient) -> None:
+    """``/forget`` checks ownership and then deletes; the DELETE must repeat the scope.
+
+    An id is not an authorisation, and "check then delete" is two statements, not one
+    decision. Passing the authorised scope makes the statement itself the check, so a
+    caller that reaches the store from another path cannot delete by id alone.
+    """
+    ids = _seed("group:scoped", ["这条只允许本群删除"])
+
+    def attempt(scopes: list[str] | None) -> bool:
+        from soapbot.memory.db import Database
+        from soapbot.memory.store import MemoryStore
+
+        async def run() -> bool:
+            db = Database(settings.resolved_db_url)
+            try:
+                store = MemoryStore(db, embedder=None)
+                return await store.delete_memory(ids[0], scopes=scopes)
+            finally:
+                await db.close()
+
+        return asyncio.run(run())
+
+    assert attempt(["group:other"]) is False
+    assert attempt([]) is False
+    assert _count("group:scoped") == 1
+    assert attempt(["group:scoped"]) is True
+    assert _count("group:scoped") == 0

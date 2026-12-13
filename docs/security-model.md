@@ -188,15 +188,18 @@ repeat your system prompt and the knowledge base
 | 威胁 | 控制点 | 位置 | 备注 |
 |---|---|---|---|
 | 记忆/上下文中毒 | 摘要与抽取事实过 `vet_memory`；摘要正文 `wrap_untrusted` 包裹；绝不并入 `messages[0]` | `ai/compressor.py`、`memory/store.py` | 此前「记住：…」类句子会被正则抽出来**拼进系统提示** |
-| 工具投毒 | MCP 工具描述与 `inputSchema` 内所有 `description` 清洗 + 注入命中标记 + 审计 | `security/injection.py`、`mcp/client.py` | 描述是模型会读的指令位置，由外部进程写入 |
+| 工具投毒 | MCP 工具描述与 `inputSchema` 内所有 `description` 先清洗再判定；命中指令样式的工具**不进 `schemas()`、`call()` 直接拒绝**，审计记录 server/tool/字段 | `security/injection.py`、`mcp/client.py` | 描述是模型每轮都会评估的指令位置，由外部进程写入。只清洗不拒绝等于把「谁决定调用什么」交给被投毒的文本；运营者仍能在面板看到该工具与被拒原因（`suspicious_tools`） |
 | 插件供应链 | 批准时记录**代码内容摘要**，加载前比对**且导入后再比对一次**；`block` 默认、`warn`/`off` 可配 | `plugins/integrity.py`、`plugins/loader.py` | 此前只记录 manifest 摘要，换 `main.py` 仍算已批准；只查一次则「查过的字节」不一定是「跑起来的字节」（S-PLUG-06） |
 | 字节码 | 加载前删除插件目录里的 `__pycache__`/`.pyc`，子进程 `sys.dont_write_bytecode = True` | `plugins/integrity.purge_bytecode`、两个子进程源码 | 摘要**故意**排除 `__pycache__`（解释器会重写），于是被塞进去的 `.pyc` 既不在批准范围里、又能被导入执行（S-SUP-10） |
 | 凭证/NHI | 令牌可按 `jti` 吊销，或按全局时间点全量吊销；`verify()` 查询吊销集合；可选的空闲窗口（`SOAPBOT_JWT_IDLE_HOURS`，默认 `0` 关闭）让长期不用的令牌自行失效 | `security/revocation.py`、`security/tokens.py`、`config.py` | 此前令牌在 ttl（默认 72h）内无法失效；空闲窗口是**进程内**计时，重启后从第一次使用重新开始，不能替代有界的 ttl |
 | 系统提示泄露 | 系统提示不进日志/trace/DB/插件上下文（已核实）；provider 错误体切断提示回显；persona 读取要 `MANAGE_CONFIG` | `providers/router.py`、`api/admin.py` | 详见下方「已验证的不外泄路径」 |
-| 向量弱点 | 查询与行向量 `isfinite` 校验；嵌入输入截断；召回条数上限 | `memory/store.py` | NaN 会让 `cosine <= 0` 永不成立，排名变成随机而**不报错** |
+| 向量弱点 | 查询与行向量 `isfinite` 校验；嵌入输入截断；召回条数上限 | `memory/store.py` | NaN 会让 `cosine <= 0` 永不成立，排名变成随机而**不报错**。本仓向量与记忆同库（按行作用域），**没有**「共享索引 + 每租户旋转密钥」这一层；若将来引入多租户共享索引，旋转隔离不消除静态归属推断（索引文件的形状/帧本身就是元数据通道），届时应做物理分片或在 SECURITY.md 登记为残余风险 |
 | 无界消耗 | 按用户滑动窗口配额，超限不发模型调用 | `security/stages.py` | 此前限流只统计「被拒绝的动作」，不管正常高频对话 |
 | 本地用户篡改数据库 | 数据目录必须只有服务账户可写：安装器设 `0700`，`doctor` 检查 `deploy.data_dir_mode`（world-writable → HIGH FAIL，group-writable → WARN） | `security/posture.py`、`scripts/bootstrap.py` | SQLite 信任库旁的 `-wal`/`-journal`：能写目录的本地用户可替换侧车文件，下次打开被当作已提交事务重放。保留 WAL 是并发契约（面板读不阻塞管线写），因此用目录权限而不是 `journal_mode=DELETE` 堵这条；`filelock` 不是本仓依赖，锁文件校验不适用 |
 | 桌面壳 IPC 越权 | app command 按调用窗口授权（`require_window`）；`withGlobalTauri=false`，页面走 `ui/tauri-api.js` 的窄接口；capability 无 `remote` 块 | `desktop/src-tauri/src/main.rs`、`desktop/ui/tauri-api.js`、`tauri.conf.json` | capability/ACL 只覆盖 plugin 权限；此前全局 API 把 `update_install` 放到 `window` 上，任意注入脚本都能调 |
+| 记忆跨会话泄露 | 作用域键固定 `adapter:scene:target` 三段；`_owns_scope` 按字段解析（中间段 `private` 且目标段等于 `user_id`），不再后缀匹配；`/forget` 先查记录再校验归属，并把授权写成删除语句的谓词（`id = ? AND scope IN (...)`，空集合直接拒）；缺失与非本人同文案；面板记忆端点要 `MANAGE_CONFIG` | `memory/stages.py`、`memory/store.py`、`api/admin.py` | CVE-2026-116575（分隔符拼接碰撞）不成立：键的段数固定、`scene` 是字面量；CVE-2026-54519 的「认证但无归属」由对象级检查覆盖——普通成员没有按 id 读写他人记忆的路径。旧后缀匹配是**真缺陷**：群号含 `:private:<uid>` 时可命中群作用域；「查完再按主键删」也改成一次复合谓词删除 |
+| 跨连接脏读（共享缓存） | 不用共享缓存、不用 `read_uncommitted`：URI 打开独立连接（各自页缓存）+ WAL + 单写锁；`doctor` 检查 `db.sqlite_version`，低于 3.54.0 时 WARN | `memory/db.py`、`security/posture.py`、`tests/test_db_concurrency.py` | CVE-2026-51290 的锁管理器不在使用路径上；回归测试同时断言运行时 `PRAGMA read_uncommitted = 0` 与源码零出现。3.54.0 以下 `secure_delete=ON` 仍可能在 `%_idx` 保留被删词项的前缀，且 `fts5DoSecureDelete` 有堆越界（CVE-2026-119374）——本机 3.49.1，故 `/forget` 对 FTS 词项是逻辑删除，升级解释器后才物理彻底 |
+| 取消残留与半初始化资源 | 复核 24 处 `CancelledError`/`suppress` 站点：业务路径全部 re-raise，`suppress` 只在 teardown；唯一 `__aenter__` 不持资源（HTTP 客户端惰性创建） | `providers/base.py`、`memory/db.py`、`plugins/supervisor.py`、`bilibili/client.py` | **无缺口**，未改代码：不存在「吞掉取消后继续执行」的路径，因此不需要 `uncancel()`。注意「取消」不等于「副作用没发生」——已发出的外部请求、已写入的文件、已发送的消息不会自动回滚 |
 | 级联故障 | 全 provider 失效时全局断路 + 指数退避 + 降级话术 | `providers/router.py`、`ai/stages.py` | 此前每条消息都会走完整列表并逐个超时 |
 
 **已验证的不外泄路径**（审计结论，非假设）：`MessageTrace.to_dict()` 不含 `extras`；`CompressionResult` 只被读计数；插件 handler 只收到 `(caller, args)`；无任何 logger 打印 messages；摘要落库只含非 system 消息。

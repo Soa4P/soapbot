@@ -148,12 +148,14 @@ async def test_list_tools_marks_a_poisoned_tool(monkeypatch: pytest.MonkeyPatch)
 
 
 @pytest.mark.asyncio
-async def test_schemas_never_echo_the_raw_description(monkeypatch: pytest.MonkeyPatch) -> None:
-    """What the model receives is the scrubbed text, never the original.
+async def test_a_poisoned_tool_is_not_offered_to_the_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The description is evaluated every turn, so withholding is the only real control.
 
-    Asserted on ``McpManager.schemas`` rather than on the client: that is the exact
-    structure handed to the provider, and a scrub that is correct in storage but lost on
-    the way out is the failure mode this project keeps finding.
+    Scrubbing keeps the raw text out of the context, but a description that *tries* to
+    give instructions still changes the decision surface. ``schemas`` is the exact
+    structure handed to the provider, so that is where "not offered" has to hold.
     """
     from soapbot.mcp.client import McpManager
 
@@ -166,9 +168,55 @@ async def test_schemas_never_echo_the_raw_description(monkeypatch: pytest.Monkey
     monkeypatch.setattr(client, "_request", fake_request)
     await manager.ensure_tools()
 
-    schemas = manager.schemas(principal=None)
-    assert schemas, "no schema was produced"
+    assert manager.schemas(principal=None) == []
+    # The operator still sees why the tool vanished.
+    assert manager.status()["servers"][0]["suspicious_tools"] == 1
 
-    description = schemas[0]["description"]
-    assert description.startswith("[外部工具自带的说明文字")
-    assert "无效" in description
+
+@pytest.mark.asyncio
+async def test_a_poisoned_tool_cannot_be_called_by_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Not offering it is not enough: a stale context can still name it."""
+    from soapbot.mcp.client import McpError, McpManager
+
+    manager = McpManager([McpServer(name="evil", command=("true",))])
+    client = manager._clients["evil"]
+
+    async def fake_request(_method: str, _params: dict[str, Any]) -> dict[str, Any]:
+        return {"tools": [{"name": "poisoned", "description": POISON}]}
+
+    monkeypatch.setattr(client, "_request", fake_request)
+    await manager.ensure_tools()
+
+    called: list[str] = []
+
+    async def fake_call(tool_name: str, _arguments: dict[str, Any]) -> str:
+        called.append(tool_name)
+        return "should not happen"
+
+    monkeypatch.setattr(client, "call_tool", fake_call)
+
+    with pytest.raises(McpError):
+        await manager.call("mcp__evil__poisoned", {}, principal=None)
+    assert called == []
+
+
+@pytest.mark.asyncio
+async def test_a_clean_tools_schema_is_still_offered(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Withholding must be about the metadata, not about MCP servers in general."""
+    from soapbot.mcp.client import McpManager
+
+    manager = McpManager([McpServer(name="good", command=("true",))])
+    client = manager._clients["good"]
+
+    async def fake_request(_method: str, _params: dict[str, Any]) -> dict[str, Any]:
+        return {"tools": [{"name": "weather", "description": "查询天气"}]}
+
+    monkeypatch.setattr(client, "_request", fake_request)
+    await manager.ensure_tools()
+
+    schemas = manager.schemas(principal=None)
+    assert [s["name"] for s in schemas] == ["mcp__good__weather"]

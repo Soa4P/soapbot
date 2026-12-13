@@ -31,6 +31,7 @@ from soapbot.security.posture import (
     check_key_file_mode,
     check_provider_config,
     check_secrets_in_env,
+    check_sqlite_version,
     probe_providers,
     run_posture_checks,
 )
@@ -299,6 +300,28 @@ def test_report_checks_the_data_directory_it_is_given(tmp_path: Path):
         bind_host="127.0.0.1",
     )
     assert "deploy.data_dir_mode" in {finding.check for finding in report.findings}
+
+
+# ------------------------------------------------------------- sqlite version
+
+
+def test_an_old_sqlite_warns_about_fts5_deletion() -> None:
+    """secure_delete=ON does not clear a deleted term's prefix in %_idx before 3.54.0."""
+    finding = check_sqlite_version("3.49.1")
+    assert finding.status is Status.WARN
+    assert finding.severity is Severity.MEDIUM
+    assert "3.54.0" in finding.detail
+    assert "3.49.1" in finding.detail
+
+
+def test_a_fixed_sqlite_passes() -> None:
+    assert check_sqlite_version("3.54.0").status is Status.PASS
+    assert check_sqlite_version("3.60.2").status is Status.PASS
+
+
+def test_an_unparsable_sqlite_version_is_unknown_not_pass() -> None:
+    assert check_sqlite_version("not-a-version").status is Status.UNKNOWN
+    assert check_sqlite_version("3.54").status is Status.UNKNOWN
 
 
 # ------------------------------------------------------------- full report shape

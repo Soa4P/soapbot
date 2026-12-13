@@ -664,6 +664,11 @@ class McpManager:
                     "name": name,
                     "min_role": server.min_role,
                     "tools": len(self._tools.get(name) or []),
+                    # Offered vs. withheld: a suspicious tool is counted here, kept in
+                    # the panel, and never sent to the model (see ``schemas``).
+                    "suspicious_tools": sum(
+                        1 for tool in (self._tools.get(name) or []) if tool.suspicious
+                    ),
                     "error": self._clients[name].last_error,
                     # Supply-chain view: the policy (pin), the identity the server
                     # claimed, and the wire protocol it negotiated. A version that was
@@ -685,13 +690,22 @@ class McpManager:
 
     # --------------------------------------------------------------- tool source
     def schemas(self, principal) -> list[dict[str, Any]]:
-        """Tool schemas this caller may see, in the registry's own shape."""
+        """Tool schemas this caller may see, in the registry's own shape.
+
+        A tool whose metadata advertised instructions is **not** offered to the model.
+        Scrubbing neuters the text and the audit trail explains it, but the description
+        is still evaluated every turn as system-level context — the one boundary that
+        changes what the model *does*, not just what it reads. The operator still sees
+        the tool (with ``suspicious``) in the panel.
+        """
         out: list[dict[str, Any]] = []
         for server_name, tools in self._tools.items():
             server = self._servers[server_name]
             if not self._allowed(server, principal):
                 continue
             for tool in tools:
+                if tool.suspicious:
+                    continue
                 out.append(
                     {
                         "name": tool.qualified_name,
@@ -713,6 +727,21 @@ class McpManager:
             raise McpError(f"unknown MCP server {server_name}")
         if not self._allowed(server, principal):
             raise McpError(f"not permitted to call {server_name} tools")
+        # A model can still name a tool it was not offered (stale context, a hand-built
+        # call, a renamed server). Refusing here makes "not offered" also "not callable"
+        # instead of a display-only filter.
+        blocked = next(
+            (
+                tool
+                for tool in self._tools.get(server_name, [])
+                if tool.name == tool_name and tool.suspicious
+            ),
+            None,
+        )
+        if blocked is not None:
+            raise McpError(
+                f"tool {tool_name} is unavailable: its metadata contained instruction-like text"
+            )
         return await client.call_tool(tool_name, arguments)
 
     def _allowed(self, server: McpServer, principal) -> bool:

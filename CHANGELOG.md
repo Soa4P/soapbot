@@ -10,6 +10,48 @@
 
 ## [Unreleased]
 
+### 安全：记忆归属结构解析；SQLite 不用共享缓存；取消语义复核；投毒 MCP 工具不暴露
+
+外部 CVE 分析（CVE-2026-116575 分隔符注入、CVE-2026-54519 认证但无归属校验、
+CVE-2026-51290 共享缓存锁管理 UAF、CVE-2026-54140 MCP 描述投毒、
+GHSA-7P8G-6C6G-H9W7 装饰性租户参数）逐条核对后的结果：
+
+- **记忆作用域键**：键固定为 `adapter:scene:target` 三段，`adapter` 来自注册表、
+  `scene` 是字面量，两个不同的 `(adapter, scene, id)` 元组不可能拼出同一个键；
+  技能目录名用可逆百分号编码（`group:1` 与 `group_1` 不共享目录）。
+- **归属检查（真缺陷，已修）**：`_owns_scope` 原来用 `scope.endswith(":private:<uid>")`
+  判断「是不是这个用户的私聊记忆」。群号里若含 `:private:<uid>`，群作用域也会
+  命中该后缀，从而允许群成员删除该用户的私聊记忆。改为按字段解析：中间段必须是
+  `private`、目标段必须等于 `user_id`。做了红绿验证：旧逻辑下新用例失败，新逻辑通过。
+- **删除语句带上授权谓词**：`/forget` 先查记录再校验归属，随后却只按主键删除——
+  两条语句不是一次决定。`MemoryStore.delete_memory` 新增 `scopes=`，把授权写成
+  `DELETE ... WHERE id = ? AND scope IN (...)`；空集合直接拒绝，绝不退化成「任意
+  scope」。面板的运维路径仍按 id 删除（它有自己的 `MANAGE_CONFIG` 门）。
+- **对象级归属**：`/forget` 先查记录再校验归属，「不存在」与「不是你的」返回同一句话
+  （不可当存在性探针）；面板 `/api/memory/*` 是 `MANAGE_CONFIG` 运维面，普通成员没有
+  任何按 id 读写他人记忆的路径。
+- **SQLite**：全仓没有 `PRAGMA read_uncommitted`、没有 `cache=shared`/共享缓存
+  （`Database` 用 URI 打开独立连接 + WAL + 单写锁）。新增回归测试：运行时
+  `PRAGMA read_uncommitted` 必须为 0，且源码扫描不得出现这两个开关——这样以后加
+  「性能优化」时会被测试拦住，而不是靠记得。
+- **投毒 MCP 工具不再暴露（行为收紧）**：描述与 `inputSchema` 的 `description` 原本
+  清洗后仍转发给模型，只记一条 `block` 审计。描述是模型**每轮**都会评估的指令位置，
+  清洗不等于它不再引导调用。现在命中的工具不进 `schemas()`、按名字调用也直接
+  `McpError`（拒绝发生在 `call()`，不依赖模型「没看见」）；运营者仍能在
+  `/status` 的 `suspicious_tools` 与审计里看到它，面板不会静默丢一个工具。
+- **SQLite 版本（检测，不是修复）**：`doctor` 新增 `db.sqlite_version`。低于 3.54.0 时
+  WARN：`secure_delete=ON` 仍会在 `%_idx` 的活行里留下被删词项的前缀（SQLite 2026-11-17
+  的 check-in 才修），同一版本界线还包含 `fts5DoSecureDelete` 的堆越界（CVE-2026-119374）。
+  本机解释器自带 **3.49.1**，所以这条现在是 WARN；升级 SQLite 只能靠换解释器/系统库，
+  在此之前「/forget」对 FTS 词项是逻辑删除，文档已如实写明。
+- **取消语义（复核结论，未改代码）**：24 处 `CancelledError`/`suppress` 站点逐条看过，
+  业务路径全部 re-raise（`providers/base.py` 显式先判类型再抛）；`suppress` 只出现在
+  `stop()`/关闭 socket/等待已取消任务的 teardown 里，不存在「吞掉取消后继续执行」的
+  路径，因此不需要 `uncancel()`。唯一的 `__aenter__`（`BilibiliClient`）不申请资源，
+  HTTP 客户端是惰性创建，取消不会留下半初始化句柄。
+- 测试：记忆归属 4 项、带作用域的删除 1 项、SQLite 隔离 1 项、MCP 工具隐藏/拒调 2 项、
+  SQLite 版本检查 3 项。
+
 ### 安全：WS 认证收敛为一个共享函数，默认不接受 URL 里的 token
 
 外部分析（PYSEC-2026-3642 / CVE-2026-53869 的同类结构）指出：WebSocket 路径若各自内联
