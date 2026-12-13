@@ -134,6 +134,27 @@ def test_the_query_parser_survives_a_garbage_query() -> None:
     assert ws_auth.query_token("") == ""
 
 
+def test_a_duplicate_authorization_header_fails_closed() -> None:
+    """The Codecov class: two transports disagreeing about which duplicate wins.
+
+    websockets' ``Headers.get`` raises ``MultipleValuesError`` when the key appears
+    twice; this helper maps any header-mapping error to "no token", so a request with
+    two ``Authorization`` values is refused instead of silently picking the first (or
+    the last) one. HTTP and WS cannot end up checking different tokens if neither
+    accepts an ambiguous header.
+    """
+    from websockets.datastructures import Headers
+
+    headers = Headers()
+    headers["Authorization"] = "Bearer first"
+    headers["Authorization"] = "Bearer second"
+
+    assert ws_auth.bearer_token(headers) == ""
+    allowed, reason = ws_auth.request_authorized(headers, "/ws", "first")
+    assert allowed is False
+    assert reason == ws_auth.MISSING
+
+
 @pytest.mark.parametrize("path", ["/ws?access_token=", "/ws?other=1"])
 def test_an_empty_or_unrelated_query_token_is_missing(path: str) -> None:
     assert ws_auth.presented_token({}, path) == ("", ws_auth.MISSING)

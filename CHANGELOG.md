@@ -10,6 +10,25 @@
 
 ## [Unreleased]
 
+### 安全：重复 `Authorization` 头一律拒绝；MCP 审批锚定元数据哈希；.pth 门禁复核
+
+- **重复头的读取语义（真改动）**：Codecov 那次事故的根因是两条传输对「哪个重复的
+  Authorization 算数」不一致（一端取最后一个、Starlette 取第一个）。本仓的共享读取函数
+  用 websockets 的 `Headers.get`，它在键重复时抛 `MultipleValuesError`——异常被映射为
+  「没有 token」，于是**重复头直接 401**，而不是挑一个。两端都不接受歧义头，就不存在
+  「HTTP 校验的令牌与 WS 使用的令牌不同」这种分歧。测试 +1（`test_ws_auth.py` 14 项）。
+- **MCP 审批锚定定义哈希（已成立，只补说明）**：`list_tools` 对服务器**原始**元数据做
+  规范化摘要，与批准时记录的 `pinned_tools_digest` 比对；不一致即审计
+  `mcp_tool_metadata_drift` 并拒绝（要求重新批准）。这正是 CVE-2025-54136「批准后改定义
+  绕过重新审批」的关闭方式——批准的是一个哈希，不是一次动作。投毒描述另有 #215 的
+  不暴露/不可调。
+- **`.pth` 门禁（已存在，复核未重复实现）**：CI 的 `check_site_packages.py`、`make check`
+  的 `site-packages-check`、以及安装器 `bootstrap.report_pth()`（装完就查这台机器的 venv）
+  三处都在跑；发现即失败并提示「卸载不等于未执行，要在干净机器上轮换凭据」。
+- **SSE（不适用）**：`/api/chat/stream` 是已归档消息的游标重放，不是模型 delta 流；服务端
+  自己写帧，不解析第三方 `data:` 行，所以「跨 chunk 拆分的敏感 token」与「前导空白 data
+  行原样回发」两类问题都没有管道。服务端不声称对增量流做脱敏。
+
 ### 安全/测试：账户「按 id 操作」的成员侧拒绝用例；Flutter 深链与打包工具复核
 
 - **对象级授权（单租户模型，补钉子）**：账户的状态/绑定/成员授予端点全部是

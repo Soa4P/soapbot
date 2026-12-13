@@ -45,7 +45,13 @@ QUERY_FORBIDDEN = "query_token_forbidden"
 
 
 def bearer_token(headers: Any) -> str:
-    """The ``Authorization: Bearer`` value, or ``""``. Header parsing, not a regex."""
+    """The ``Authorization: Bearer`` value, or ``""``. Header parsing, not a regex.
+
+    A **duplicated** header is refused rather than resolved: websockets' ``Headers.get``
+    raises ``MultipleValuesError`` when the key appears twice, and any mapping error is
+    mapped to "no token". The Codecov bug is precisely two transports disagreeing about
+    which duplicate wins; refusing is the only rule that cannot drift between them.
+    """
     try:
         header = headers.get("Authorization", "") if headers is not None else ""
     except Exception:

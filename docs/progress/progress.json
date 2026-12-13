@@ -4266,6 +4266,12 @@
           "name": "账户按 id 操作的对象级授权钉子 + Flutter 深链/打包工具复核",
           "status": "done",
           "note": "2026-12-14，按外部材料（SQLAlchemy 隐式笛卡尔积 CVE-2026-58108、Flutter Android Intent 路由注入 Issue #190450、tarfile 链接项绕过、pickle 检测工具盲区）核对。对象级授权：账户状态/绑定/成员授予全部 OWNER+凭据且再查 actor.is_owner，成员身份只来自 token subject——补两条用例（成员对任意 account_id 绑 QQ 403、授予成员 403），成员侧无法「按 id 查再检查」。删除语句均为显式 WHERE id（记忆再加 AND scope IN），无隐式笛卡尔积。Flutter 深链不适用：AndroidManifest 只有 MAIN/LAUNCHER，无 VIEW filter、无 flutter_deeplinking_enabled，应用无命名路由（home: _restoring），没有可被 Intent data URI 导航的敏感路由。打包/解压：后端是 hatchling（pip 隔离构建），插件只收 zip 且独立校验成员名/符号链接/containment，不用 tarfile filter。pickle：无加载器，s03 已禁。测试 +2。"
+        },
+        {
+          "id": "a27-t14",
+          "name": "重复 Authorization 头 fail-closed + MCP 审批哈希/SSE/.pth 复核",
+          "status": "done",
+          "note": "2026-12-14，按外部材料（Codecov 重复头读取顺序漂移、MCP CVE-2025-54136 定义修改绕过审批、SSE 分块脱敏、.pth 持久化）核对。真改动：ws_auth 的共享读取用 websockets Headers.get，键重复时抛 MultipleValuesError，异常被映射为「无 token」→ 重复 Authorization 直接 401，不挑第一个/最后一个（两端都不接受歧义头，就不会出现 HTTP 校验一个、WS 用另一个）。测试 +1（test_ws_auth 14 项）。复核：MCP 审批已锚定原始元数据规范化摘要（pinned_tools_digest），漂移即 mcp_tool_metadata_drift + 拒绝；.pth 门禁已在 CI、make check、bootstrap.report_pth 三处（我一度想再加一处，发现重复后撤回）；SSE 是已归档消息的游标重放、服务端自写帧，不解析第三方 data 行，分块脱敏类问题无管道。"
         }
       ],
       "goal": "把用户拍板的两项增量落成可验收的交付物，而不是继续挂在待拍板清单里"
@@ -4409,7 +4415,7 @@
     }
   ],
   "verification": {
-    "pytest": "3249 passed, 28 skipped（本机 Windows 口径；CI 各平台因平台专用用例的 skip 数不同，数字不同）",
+    "pytest": "3250 passed, 28 skipped（本机 Windows 口径；CI 各平台因平台专用用例的 skip 数不同，数字不同）",
     "ruff": "All checks passed",
     "contrast": "PASS（14 组色对）",
     "deploy_check": "静态 0 阻断 / 1 告警 / 36 通过（共 37 条 finding，含安装/部署层安全属性门禁）；真机容器部署 2026-10-30 实测通过（deploy-layer.md §8.1）",
