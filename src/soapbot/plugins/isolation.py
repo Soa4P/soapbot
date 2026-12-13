@@ -61,6 +61,7 @@ from pathlib import Path
 from typing import Any
 
 from soapbot.config import settings
+from soapbot.core.exec_paths import system_tool
 from soapbot.core.jsonguard import JsonTooDeepError, check_depth
 from soapbot.core.proc_env import SAFE_ENV_KEYS, SAFE_ENV_PREFIX, sanitize_env
 
@@ -261,7 +262,7 @@ def _kill_tree(proc: asyncio.subprocess.Process) -> None:
         # child, which taskkill reaps immediately.
         with contextlib.suppress(Exception):
             subprocess.run(
-                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                [system_tool("taskkill"), "/F", "/T", "/PID", str(proc.pid)],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,

@@ -4254,6 +4254,12 @@
           "name": "数据库连接串脱敏 + 归档/移动端/传输层复核",
           "status": "done",
           "note": "2026-12-14，按外部材料核对。真缺陷：soapbot migrate 在非 SQLite URL 时把 SOAPBOT_DB_URL 原样 print 到 stderr，Database.init() 也直接 logger.info(self.url)——SQLAlchemy URL 字符串含明文密码（日志作为凭据泄露通道）。新增 memory.db.redacted_db_url()（render_as_string(hide_password=True)，解析失败正则兜底），两处改走它；SQLite 默认路径无凭据不变。测试 +2。其余复核：①归档解压已成立——插件安装逐成员拒绝绝对路径/..、拒绝符号链接条目、剥前缀后 resolve containment、总量上限，不用 extractall；备份恢复逐成员校验前缀与遍历、先写临时目录再安装，不沿用链接元数据。②移动端无文件选择/上传，Uri.parse 只拼 baseUrl 与固定路径，不做基于 URL 的安全决策。③MCP 客户端只有 stdio 传输，无 HTTP+SSE，逐消息认证问题不成立。④锁文件 pydantic==2.14.3，早于 2.4 的 EmailStr ReDoS 不在依赖里。"
+        },
+        {
+          "id": "a27-t12",
+          "name": "宿主启动的系统程序改用绝对路径（taskkill/docker）",
+          "status": "done",
+          "note": "2026-12-14，按外部材料（Dart PATH 当前目录优先于 2.9/2.14 修复、Dart Pub Zip Slip CVE-2026-27704）核对出的真缺陷：裸程序名由加载器解析，Windows 搜索顺序在 System32/PATH 之前包含当前目录。修四处：isolation.py 的 taskkill、code_exec.py 的 docker/podman（先 which 再裸名执行）、napcat.py 的 docker、桌面壳 main.rs 的 taskkill。新增 core/exec_paths.py：system_tool() 固定 %SYSTEMROOT%\\System32，resolved() 返回 which 结果；Rust 用 %SystemRoot%\\System32\\taskkill.exe，缺失才回退裸名。MCP 命令本来就 which 后执行绝对路径。测试 +6（test_exec_paths.py，含三个旧调用点不得回归的静态断言与 code.run argv[0] 断言）；cargo check/test 19 项通过。Zip Slip 不复现：插件只收 zip 且逐成员校验（本仓不用 tarfile），Dart Pub 不在本仓。"
         }
       ],
       "goal": "把用户拍板的两项增量落成可验收的交付物，而不是继续挂在待拍板清单里"
@@ -4397,7 +4403,7 @@
     }
   ],
   "verification": {
-    "pytest": "3241 passed, 28 skipped（本机 Windows 口径；CI 各平台因平台专用用例的 skip 数不同，数字不同）",
+    "pytest": "3247 passed, 28 skipped（本机 Windows 口径；CI 各平台因平台专用用例的 skip 数不同，数字不同）",
     "ruff": "All checks passed",
     "contrast": "PASS（14 组色对）",
     "deploy_check": "静态 0 阻断 / 1 告警 / 36 通过（共 37 条 finding，含安装/部署层安全属性门禁）；真机容器部署 2026-10-30 实测通过（deploy-layer.md §8.1）",
