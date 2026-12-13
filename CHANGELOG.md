@@ -10,6 +10,23 @@
 
 ## [Unreleased]
 
+### 安全/文档：Ollama 自身姿态、记忆「先判后写」确认、描述投毒与 fail-open 复核
+
+- **Ollama（CVE-2026-103663，`/api/pull` 路径遍历 → 重启 root RCE）**：本仓只做客户端，
+  所有预设地址都是 `127.0.0.1`。`docs/model-providers.md` 新增「Ollama 自身的安全姿态」：
+  版本 ≥ 0.35.0、不要监听 `0.0.0.0`（API 无认证）、服务账户不得对 `/usr/lib/ollama`
+  可写、不要以 root 运行。明确写「这是部署者的责任，本仓不启动/不打包/不升级 Ollama，
+  `doctor` 也不探测远端版本」。
+- **记忆写入顺序（LateGate 模式）**：核实为**先判后写**——抽取的记忆与折叠摘要都在
+  `add_memory`/`save_summary` 之前过 `vet_memory`，被拒候选 `continue`，不产生行、不推进
+  水印、不写向量；`test_poisoned_memory_is_not_persisted` 断言零行，fold 用例断言旧摘要
+  保留。不是「先落盘再回滚」，因此不存在「回滚前对下一轮可见」的窗口。组合式/休眠投毒
+  仍不在单记录门禁射程内，残余风险已列。
+- **MCP 描述投毒**：与用户消息走同一套不可信输入处理（`scrub_tool_text` → 命中即标记 →
+  #215 起不进 `schemas()`、`call()` 直接拒），不是只筛查用户消息。
+- **pickle fail-open**：仍是 #218 的结论——本仓无 torch/joblib，s03 五条禁止
+  `pickle`/`allow_pickle`/`torch.load`/`joblib.load`，没有「安全加载失败后回退」的对象。
+
 ### 安全/文档：MCP 工具「组合」策略仍是缺口；反序列化 fail-open 与外部 SQLite 导入面复核
 
 外部材料（Stanza CVE-2026-54499 的 `weights_only=True` fail-open 回退、CrewAI/Kimi Code 的
