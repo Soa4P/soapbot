@@ -1,7 +1,8 @@
 # 自主能力设计：看屏幕（自助玩游戏的前置）与自主挑音色
 
-> 状态：**§1 第一阶段（看屏幕）已实现**（2026-11-14，见 §1.5 落地附记）；§2 挑音色的
-> 管线环节未实现；**控制面（键鼠注入）未开工**，三前置不变。
+> 状态：**§1 第一、第二阶段都已实现**（看屏幕 2026-11-14，见 §1.5；键鼠注入 2026-11-18，
+> 见 §1.8，默认关、三重门）；**§2 挑音色已实现**（#56，见 §2.4）。
+> **控制面第三增量（UIA 控件树 / 窗口绑定 / 浏览器通道）未开工**，三前置不变。
 > 放进来是因为两件事都需要「宿主先有受审能力面，插件才能申请」——与 `bilibili`
 > 能力（#41）同一模式。
 >
@@ -9,9 +10,9 @@
 > `browse` 能力面读的是**公开网页**，遵守 robots.txt、无登录态、只交文本快照。
 > 两者数据源、信任级别与验收门槛都不同，不是同一件事的两种实现。
 >
-> 人格卡里已可写 `voice_self_select` 这个开关（由 `ai/autonomy.py` 校验、随面板保存
-> 与版本回滚保留），但**本文 §2 的挑音色管线环节仍未实现**：开关存在不等于能力存在，
-> 在 voice-pick 落地前它不会改变任何行为。
+> 人格卡里的 `voice_self_select` 开关（由 `ai/autonomy.py` 校验、随面板保存与版本
+> 回滚保留）**已接线到管线**：开启后由 `voice/picker.py` 按人格+会话挑一次并缓存，
+> 手动指定音色优先；实现与边界见 §2.4。
 
 ## 1. 看屏幕：自助玩游戏的前置能力（改编自 dsh-see-now）
 
@@ -76,6 +77,22 @@
 - 挑选结果与理由进 trace（第 09 页可看）；
 - 操作者手动指定音色后，自主挑选不再生效；
 - 一次挑选的 token 成本 ≤ 一次轻量对话（候选表是列表不是全量文档）。
+
+### 2.4 落地记录（#56）
+
+均已实现并有测试钉住（`tests/test_voice_pick.py`、`tests/test_voice_reply_stage.py`）：
+
+- `voice/picker.py`：`VoicePicker.pick(persona_id, persona_prompt, session_key,
+  recent_context)` 走宿主模型槽从 10 项 zh-CN 候选表里选一个，结果与理由按
+  `(persona, session)` 缓存；`build_voice_picker(chat)` 只在有 chat 传输时接线。
+- `core/stages.py` 的 `ReplyStage`：仅当人格卡 `voice_self_select=true` **且**
+  操作者没有改过 `voice_tts_voice`（仍是 `DEFAULT_VOICE`）时才挑；选中后调用
+  `TtsEngine.synthesize(text, voice=...)`（`EdgeTts` 支持该覆盖），并把
+  `voice_pick=<voice>:<self|default>:<reason>` 写进 trace extras。
+- 失败降级：挑选抛错记 info、回落默认音色；`VoiceUnavailableError`（未安装 /
+  太长 / 合成失败）回落文字，长回复不产生语音是正常路径。
+- **边界**：候选表是宿主固定列表，模型不能捏造音色名；挑选发生在管线内，插件
+  无法参与（TTS 属于宿主语音面）。
 
 ## 3. 与扩展政策的接口
 
