@@ -4206,6 +4206,12 @@
           "name": "WS 认证收敛：三个 WS 服务共用一个共享函数，握手阶段拒绝，默认不接受 URL token",
           "status": "done",
           "note": "2026-12-13，按外部 CVE 分析（PYSEC-2026-3642 / CVE-2026-53869 同类结构）核实后落地。新增 core/ws_auth.py：头解析、查询串策略、常量时间比较、process_request 握手拒绝只存在一份；OneBot 网关、反向监听、协议端三处接入，handler 检查保留为纵深。默认只认 Authorization 头，query token 需显式开启（SOAPBOT_ONEBOT_ALLOW_QUERY_TOKEN / adapters.yaml allow_query_token）；未鉴权在升级阶段回 401 而不是 101+1008。服务令牌无 exp/角色，文档写明与用户令牌路径（api/auth.py）不混用。测试新增 test_ws_auth.py 12 项，相关 WS 测试同步更新。"
+        },
+        {
+          "id": "a27-t4",
+          "name": "数据目录只有服务账户可写（SQLite 侧车文件篡改）",
+          "status": "done",
+          "note": "2026-12-14，按外部 CVE 分析（CVE-2026-112940 同类）核实：SQLite 信任库旁的 -wal/-journal，能写目录的本地用户可替换侧车文件并在下次打开时被当作已提交事务重放。处置为目录权限而不是 journal_mode=DELETE——面板读与管线写并发，DELETE 会让读阻塞写，是产品回退。安装器（bootstrap.py，POSIX）把 data/、config/ 设为 0700（此前只靠默认 umask）；新增 doctor 检查 deploy.data_dir_mode：world-writable FAIL/HIGH、group-writable WARN/MEDIUM、属主专用 PASS、缺失或 Windows UNKNOWN（不冒充已验证）。filelock 不是本仓依赖、也没有 SQLite 锁文件可校验，该条建议明确写为不适用。测试 +5。"
         }
       ],
       "goal": "把用户拍板的两项增量落成可验收的交付物，而不是继续挂在待拍板清单里"
@@ -4349,7 +4355,7 @@
     }
   ],
   "verification": {
-    "pytest": "3218 passed, 22 skipped",
+    "pytest": "3223 passed, 22 skipped",
     "ruff": "All checks passed",
     "contrast": "PASS（14 组色对）",
     "deploy_check": "静态 0 阻断 / 1 告警 / 36 通过（共 37 条 finding，含安装/部署层安全属性门禁）；真机容器部署 2026-10-30 实测通过（deploy-layer.md §8.1）",

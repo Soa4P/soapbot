@@ -78,7 +78,7 @@ SUBSET_CLAIMS: dict[tuple[str, int], str] = {
     ),
     ("test_posture.py", 7): (
         "列举的是上游连通性规则的七种输入（空配置、缺文件、坏 YAML、本机端点、明文 http、"
-        "远端、进报告），文件本身 51 项"
+        "远端、进报告），文件本身 56 项"
     ),
 }
 

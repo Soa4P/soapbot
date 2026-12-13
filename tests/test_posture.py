@@ -27,6 +27,7 @@ from soapbot.security.posture import (
     Status,
     check_bind_address,
     check_config_dir_writable,
+    check_data_dir_mode,
     check_key_file_mode,
     check_provider_config,
     check_secrets_in_env,
@@ -247,6 +248,57 @@ def test_private_key_file_passes(tmp_path: Path):
 def test_missing_key_file_is_unknown_not_pass():
     """The key may legitimately come from elsewhere; claiming PASS would overstate."""
     assert check_key_file_mode(Path("/nonexistent/secret.key")).status is Status.UNKNOWN
+
+
+# ------------------------------------------------------- data directory mode
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes; Windows uses ACLs")
+def test_world_writable_data_dir_fails(tmp_path: Path):
+    """A local user who can write this directory can swap in a ``-wal`` that SQLite
+    replays as committed transactions; that is why world-write is a FAIL, not a hint."""
+    data = tmp_path / "data"
+    data.mkdir()
+    data.chmod(0o777)
+    finding = check_data_dir_mode(data)
+    assert finding.status is Status.FAIL
+    assert finding.severity is Severity.HIGH
+    assert "chmod 700" in finding.remediation
+    assert "sidecar" in finding.detail or "-wal" in finding.detail
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes; Windows uses ACLs")
+def test_group_writable_data_dir_is_a_warning(tmp_path: Path):
+    data = tmp_path / "data"
+    data.mkdir()
+    data.chmod(0o770)
+    finding = check_data_dir_mode(data)
+    assert finding.status is Status.WARN
+    assert finding.severity is Severity.MEDIUM
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes; Windows uses ACLs")
+def test_owner_only_data_dir_passes(tmp_path: Path):
+    data = tmp_path / "data"
+    data.mkdir()
+    data.chmod(0o700)
+    assert check_data_dir_mode(data).status is Status.PASS
+
+
+def test_absent_data_dir_is_unknown_not_pass():
+    assert check_data_dir_mode(Path("/nonexistent/data")).status is Status.UNKNOWN
+    assert check_data_dir_mode(None).status is Status.UNKNOWN
+
+
+def test_report_checks_the_data_directory_it_is_given(tmp_path: Path):
+    report = run_posture_checks(
+        plugin_manager=None,
+        plugin_dir=tmp_path,
+        key_path=None,
+        data_dir=tmp_path,
+        bind_host="127.0.0.1",
+    )
+    assert "deploy.data_dir_mode" in {finding.check for finding in report.findings}
 
 
 # ------------------------------------------------------------- full report shape

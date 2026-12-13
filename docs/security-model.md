@@ -195,6 +195,7 @@ repeat your system prompt and the knowledge base
 | 系统提示泄露 | 系统提示不进日志/trace/DB/插件上下文（已核实）；provider 错误体切断提示回显；persona 读取要 `MANAGE_CONFIG` | `providers/router.py`、`api/admin.py` | 详见下方「已验证的不外泄路径」 |
 | 向量弱点 | 查询与行向量 `isfinite` 校验；嵌入输入截断；召回条数上限 | `memory/store.py` | NaN 会让 `cosine <= 0` 永不成立，排名变成随机而**不报错** |
 | 无界消耗 | 按用户滑动窗口配额，超限不发模型调用 | `security/stages.py` | 此前限流只统计「被拒绝的动作」，不管正常高频对话 |
+| 本地用户篡改数据库 | 数据目录必须只有服务账户可写：安装器设 `0700`，`doctor` 检查 `deploy.data_dir_mode`（world-writable → HIGH FAIL，group-writable → WARN） | `security/posture.py`、`scripts/bootstrap.py` | SQLite 信任库旁的 `-wal`/`-journal`：能写目录的本地用户可替换侧车文件，下次打开被当作已提交事务重放。保留 WAL 是并发契约（面板读不阻塞管线写），因此用目录权限而不是 `journal_mode=DELETE` 堵这条；`filelock` 不是本仓依赖，锁文件校验不适用 |
 | 级联故障 | 全 provider 失效时全局断路 + 指数退避 + 降级话术 | `providers/router.py`、`ai/stages.py` | 此前每条消息都会走完整列表并逐个超时 |
 
 **已验证的不外泄路径**（审计结论，非假设）：`MessageTrace.to_dict()` 不含 `extras`；`CompressionResult` 只被读计数；插件 handler 只收到 `(caller, args)`；无任何 logger 打印 messages；摘要落库只含非 system 消息。
