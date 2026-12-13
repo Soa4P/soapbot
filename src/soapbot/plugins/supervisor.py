@@ -199,6 +199,7 @@ ALLOWED_SURFACES = frozenset(
         "bilibili.request",
         "bilibili.subtitle",
         "bilibili.view",
+        "bilibili.write",
         "storage.get",
         "storage.set",
         "storage.delete",
@@ -705,6 +706,26 @@ class _RemoteCtx:
         """视频信息卡（batch14）：目标解析、限流与白名单字段都在宿主侧。
         与进程内的 ``PluginContext.bili_view`` 同名同形，插件同一份代码。"""
         return await _call("bilibili.view", {"kind": "view", "target": str(target)})
+
+    async def bili_write(self, action, *, target="", text="", count=1, on=True,
+                         confirm=False, dry_run=False):
+        """B 站写面（评论/动态/点赞/投币）：与进程内同一签名，同一份插件代码。
+
+        ``confirm`` 与 ``dry_run`` 是关键字参数而不是位置参数，理由同 ``send``：
+        一次误传的位置值不该被读成「我确认了」。限流、每日上限与风控处理全在宿主。
+        """
+        return _call(
+            "bilibili.write",
+            {
+                "action": str(action),
+                "target": str(target or ""),
+                "text": str(text or ""),
+                "count": count,
+                "on": bool(on),
+                "confirm": bool(confirm),
+                "dry_run": bool(dry_run),
+            },
+        )
 
     async def qzone_write(self, text, *, confirm=False):
         return _call(

@@ -10,6 +10,24 @@
 
 ## [Unreleased]
 
+### 新增：B 站写面（`bilibili_write`）——评论 / 动态 / 点赞 / 投币
+
+用户拍板做完整写面，按 `docs/reference-batch9-evaluation.md` 的 bili-cli 护栏清单落地。
+
+- **新能力位 `bilibili_write`**，与只读的 `bilibili` 分开审批；宿主开关
+  `SOAPBOT_BILI_WRITE_ENABLED`（默认 false）再加一道；Cookie 必须同时含 `SESSDATA`
+  与 `bili_jct`（CSRF），缺后者会直接说「Cookie 里没有 bili_jct」而不是平台的 `-111`。
+- **surface `bilibili.write`**：四个动词。每次真正写要 `confirm=true`；`dry_run=true`
+  只回预览（动作、目标、字数、今日余量），不发请求也不计预算。
+- **护栏是结构性的**：每动词最小间隔与每小时上限（评论 10s/30、动态 60s/5、点赞 2s/30、
+  投币 5s/10）；每日硬上限持久化在 `data/bilibili-write.json`（评论 30、动态 5、点赞 40、
+  投币 5 个），重启不重置；单次投币 ≤2。`-412`/`-352`/HTTP 412 风控立即停，不重试。
+- **审计只记动作、目标与字数**，正文与 Cookie 不进审计、日志或报错。
+- 主机白名单：`api.bilibili.com`，动态唯一的 `api.vc.bilibili.com`；不跟随重定向，
+  固定 UA，`trust_env=False`。bvid/av 号/链接先经 view 端点解析成 `aid`。
+- `ctx.bili_write(...)` 在进程内与隔离 worker 同名同形（`test_bilibili_write.py` 25 项）。
+  **真实账号联调未做**：需要操作者本机配置自己的 Cookie；本批只到「wire 与护栏可测」。
+
 ## [0.1.2] - 2026-12-13
 
 **替代 v0.1.1 的桌面包。** v0.1.1 的壳点「检查更新」没有反馈、自托管安装上更新卡在

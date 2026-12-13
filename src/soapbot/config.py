@@ -269,6 +269,17 @@ class Settings(BaseSettings):
     control_hold_max_minutes: int = 60
     """授权持有时长上限（分钟），/act-grant 传更大值会被钳制。"""
 
+    bili_write_enabled: bool = False
+    """Allow the ``bilibili_write`` surface (comment / dynamic / like / coin).
+
+    Off by default and separate from the read capability: the write verbs speak in
+    the operator's name. Turning it on is one of three gates — the plugin still has
+    to be approved for ``bilibili_write``, and ``SOAPBOT_BILI_COOKIE`` must carry
+    ``SESSDATA`` **and** ``bili_jct`` (the CSRF token). Per-verb intervals and
+    persisted daily caps live in ``bilibili/write.py``; risk control stops the
+    flow rather than retrying.
+    """
+
     bili_cookie: SecretStr = SecretStr("")
     """Bilibili login cookie (the ``SESSDATA=...`` pair) for the plugins' ``bilibili``
     capability.

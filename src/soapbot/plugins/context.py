@@ -553,6 +553,39 @@ class PluginContext:
         )
         return result
 
+    async def bili_write(
+        self,
+        action: str,
+        *,
+        target: str = "",
+        text: str = "",
+        count: int = 1,
+        on: bool = True,
+        confirm: bool = False,
+        dry_run: bool = False,
+    ) -> dict:
+        """B 站写面：评论 / 动态 / 点赞 / 投币，以操作者自己的登录态执行。
+
+        与 ``bili_view`` 同理走宿主 surface：能力门、宿主开关、``confirm``、每动词
+        限流与每日硬上限都在宿主侧，插件同一份代码在进程内与隔离 worker 里都能用。
+        ``dry_run=True`` 只回一份预览（动作、目标、字数、今日余量），不发请求也不
+        计预算——插件应先预览、由操作者确认后再真正写。
+        """
+        result: dict = await self._surface_router().dispatch(
+            "bilibili.write",
+            {
+                "action": str(action),
+                "target": str(target or ""),
+                "text": str(text or ""),
+                "count": count,
+                "on": bool(on),
+                "confirm": bool(confirm),
+                "dry_run": bool(dry_run),
+            },
+            self._require_caller("bili_write"),
+        )
+        return result
+
     async def send(self, text: str, *, session_key: str) -> None:
         """Send an unsolicited message to a session.
 
@@ -646,7 +679,37 @@ class PluginContext:
             # view do not, but a router built here should be usable for any approved
             # surface) get a client with this plugin's guard instead of None.
             http_client=self._http_factory(self._guard),
+            # The bilibili faces need the *host's* login state and L2 client; without
+            # them a plugin holding the capability could never use it in-process.
+            bilibili_cookie_provider=getattr(self, "_bilibili_cookie_provider", None),
+            bilibili_host_client=getattr(self, "_bilibili_host_client", None),
+            bilibili_writer=self._bilibili_write_face(),
         )
+
+    def _bilibili_write_face(self):
+        """One writer per plugin context, so its interval and hourly windows stick.
+
+        The router is rebuilt per call (it is cheap and stateless); the writer is
+        not, because its in-memory rate state is the guardrail itself. The daily
+        ledger is on disk, so a restart does not refill it either.
+        """
+        writer = getattr(self, "_bilibili_writer_instance", None)
+        if writer is None:
+            from soapbot.bilibili.write import BilibiliWriter, WriteLedger
+            from soapbot.config import settings
+
+            data_dir = getattr(settings, "data_dir", None)
+            writer = BilibiliWriter(
+                cookie_provider=(
+                    getattr(self, "_bilibili_cookie_provider", None)
+                    or _default_bilibili_cookie
+                ),
+                ledger=WriteLedger(
+                    (data_dir / "bilibili-write.json") if data_dir else None
+                ),
+            )
+            self._bilibili_writer_instance = writer
+        return writer
 
     async def qzone_read(self, action: str, params: dict | None = None) -> dict:
         """Read 空间/说说 through the host's vetted protocol gateway."""
