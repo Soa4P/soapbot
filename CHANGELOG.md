@@ -63,6 +63,14 @@ IPC API 挂到 `window.__TAURI__` 上——注入进页面的脚本不需要找�
 - 验证：`cargo check --locked`、`cargo test`（19 项，新增窗口白名单 1 项）、
   `check_desktop.py` 32/32、`tests/test_desktop_config.py` 46 项（新增 5 项反向用例）。
 
+### 文档：全量基线回到「本机 Windows」口径（3225 / 25）
+
+数据目录权限那批新增了 3 项 POSIX 文件模式用例（`chmod` 语义），它们在 Windows 上
+按 `skipif` 跳过。此前把看板与三份文档写成 Ubuntu 的 3228/22，而「本机基线」四个字
+在这台机器上跑出来是 **3225 passed / 25 skipped**。现在看板与 live 文档统一写本机
+数字，并在同一句里注明 Ubuntu CI 跑满 3228/22、差的就是那 3 项——不再让文档暗示一个
+本机跑不出来的数。历史轮次记录不动。
+
 ### 依赖：面板开发依赖的 CVE 修复（12 → 5，critical 清零）
 
 全量依赖审计结果（`npm audit` / `pip-audit` / `cargo audit`，2026-12-13）：
