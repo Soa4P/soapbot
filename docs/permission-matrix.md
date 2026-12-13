@@ -83,6 +83,7 @@ cookie 写请求还要 CSRF 双提交（`X-CSRF-Token`）。
 | `media_observe` | `media.observe` | 一次性引用；不进日志/审计/DB |
 | `tasks` | `tasks.update` | 仅自己的行；配额 |
 | `bilibili` | `bilibili.request/subtitle/view` | Cookie 宿主注入；主机白名单 api.bilibili.com |
+| `bilibili_write` | `bilibili.write` | 写需 `confirm=true`；开关 + Cookie（含 bili_jct）+ 每日硬上限；风控即停 |
 | `qzone_read` / `qzone_write` | `qzone.read` / `qzone.write` | 写需 `confirm=true` + 操作者启用协议端 |
 | `browse` | `browse.read`、`browse.propose` | 域名白名单 + robots + 无 Cookie/重定向 |
 | `screen` | `screen.capture` | flag + 专用机；像素留宿主 |

@@ -3606,9 +3606,9 @@
         },
         {
           "id": "a15-t8",
-          "name": "待拍板项：bilibili 写面 / qzone 启用",
-          "status": "todo",
-          "note": "screen 控制面第二阶段已于 2026-11-18 落地（A23，PR #85，三前置齐，见阶段 a23）；控制面第三增量（UIA 控件树/窗口绑定/浏览器通道）登记为后续增量、不属拍板项；剩余 bilibili 写面（发动态/评论，qzone 模式）与 qzone 能力启用两项，等操作者逐项拍板后才动工；设计前置见 qq-autonomy-design.md §6 与 autonomous-capabilities-design.md"
+          "name": "待拍板项：bilibili 写面（已拍板并落地）/ qzone 启用",
+          "status": "doing",
+          "note": "2026-12-13 操作者拍板「B 站完整写面（评论/动态/点赞）」，已按 bili-cli 护栏清单落地：新能力位 bilibili_write（与只读的 bilibili 分开审批）+ 宿主开关 SOAPBOT_BILI_WRITE_ENABLED + Cookie 须含 SESSDATA 与 bili_jct；surface bilibili.write 四个动词，confirm=true 才真正写、dry_run 只预览；每动词最小间隔与每小时上限、每日硬上限持久化（data/bilibili-write.json，重启不重置）、单次投币 ≤2；风控立即停不重试；审计只记动作/目标/字数。test_bilibili_write.py 25 项。**真实账号联调未做**（需要操作者本机配置自己的 Cookie，本机没有）。qzone 启用仍待单独拍板。"
         }
       ],
       "goal": "把散在各批次的未完成目标收进一张清单：已收口的写明证据，未动工的标 todo，需要操作者决策的单独列出"
@@ -4304,7 +4304,7 @@
     }
   ],
   "verification": {
-    "pytest": "3136 passed, 22 skipped",
+    "pytest": "3162 passed, 22 skipped",
     "ruff": "All checks passed",
     "contrast": "PASS（14 组色对）",
     "deploy_check": "静态 0 阻断 / 1 告警 / 36 通过（共 37 条 finding，含安装/部署层安全属性门禁）；真机容器部署 2026-10-30 实测通过（deploy-layer.md §8.1）",

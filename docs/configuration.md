@@ -155,7 +155,8 @@ OneBot 11 网关（阶段二）用四个变量：
 | `CONTROL_ENABLED` | `false` | **碰屏幕**（键鼠注入，控制面第二阶段）：机器人可以在专用工作机上执行点击/键入/按键/滚轮。复用与抓屏相同的双门（`SCREEN_ENABLED` + `SCREEN_DEDICATED_MACHINE`），另需本开关单独打开 |
 | `CONTROL_HOLD_MINUTES` | `15` | 授权窗默认时长（分钟）：owner 签发后注入动作只在该窗口内可用，窗口外一律拒绝 |
 | `CONTROL_HOLD_MAX_MINUTES` | `60` | 授权窗上限（分钟）：签发时超出的请求被钳制；窗口只存内存，进程重启即失效 |
-| `BILI_COOKIE` | 空 | B 站登录 Cookie（`SESSDATA=...`），供插件的 `bilibili` 能力使用；宿主持有并在请求时注入，不进日志/审计。**这是凭据**，泄露等于交出 B 站账号，只在本机或容器挂载文件里配置 |
+| `BILI_COOKIE` | 空 | B 站登录 Cookie（`SESSDATA=...`），供插件的 `bilibili` 能力使用；宿主持有并在请求时注入，不进日志/审计。**这是凭据**，泄露等于交出 B 站账号，只在本机或容器挂载文件里配置。写面另需其中的 `bili_jct`（CSRF） |
+| `BILI_WRITE_ENABLED` | `false` | **以你的账号说话**：放开 `bilibili.write`（评论/动态/点赞/投币）。三重门——本开关、插件获批 `bilibili_write`、Cookie 含 `SESSDATA` 与 `bili_jct`；每次真正写还要 `confirm=true`。每动词有最小间隔、每小时与每日硬上限（持久化在 `data/bilibili-write.json`），风控立即停 |
 
 三个端开关全关时 `/api/chat/*` 返回 **404 而不是 403**：这个部署里就像没有这些路由。
 `CHAT_TALK_ENABLED` 单独控制发送端点，关掉时它同样 404。开启后也不是「能登录就能聊」：

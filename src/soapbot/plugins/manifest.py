@@ -214,6 +214,17 @@ class Capability(StrEnum):
     plugin composes itself.
     """
 
+    BILIBILI_WRITE = "bilibili_write"
+    """Comment, post a dynamic, like or coin **as the operator**.
+
+    A separate approval from :attr:`BILIBILI` for the same reason read and write are
+    separate everywhere else in this file: reading is an observation, writing is
+    speech in the operator's name that the operator cannot unsay. Every real call
+    needs ``confirm=true``; per-verb intervals and persisted daily caps bound the
+    channel; ``-412`` risk control stops the flow instead of retrying. The audit
+    records the verb, the target and the text length — never the text.
+    """
+
 
     MEDIA_OBSERVE = "media_observe"
     """Read the image references of the message that just arrived.
@@ -289,6 +300,7 @@ SENSITIVE_CAPABILITIES: frozenset[Capability] = frozenset(
         Capability.QZONE_WRITE,
         Capability.STORAGE,
         Capability.BILIBILI,
+        Capability.BILIBILI_WRITE,
     }
 )
 
@@ -307,7 +319,15 @@ a trust-gate fix.
 
 #: Capabilities that can cost money or annoy users; always rate limited.
 RATE_LIMITED_CAPABILITIES: frozenset[Capability] = frozenset(
-    {Capability.HTTP, Capability.SEND, Capability.SEND_MEDIA, Capability.CRON, Capability.TOOL, Capability.BILIBILI}
+    {
+        Capability.HTTP,
+        Capability.SEND,
+        Capability.SEND_MEDIA,
+        Capability.CRON,
+        Capability.TOOL,
+        Capability.BILIBILI,
+        Capability.BILIBILI_WRITE,
+    }
 )
 
 

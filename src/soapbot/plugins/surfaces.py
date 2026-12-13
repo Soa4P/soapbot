@@ -108,6 +108,7 @@ class SurfaceRouter:
         bilibili_cookie_provider=None,
         bilibili_client_factory=None,
         bilibili_host_client=None,
+        bilibili_writer=None,
         sender_media=None,
         qzone=None,
     ) -> None:
@@ -123,6 +124,10 @@ class SurfaceRouter:
         self._bilibili_cookie_provider = bilibili_cookie_provider
         self._bilibili_client_factory = bilibili_client_factory
         self._bilibili_host_client = bilibili_host_client
+        #: The write verbs (comment / dynamic / like / coin). Built lazily so a host
+        #: with the write surface switched off never opens a client for it — and so a
+        #: test can inject a writer whose ledger and transport it owns.
+        self._bilibili_writer = bilibili_writer
         self._sender_media = sender_media
         from soapbot.qzone import QzoneGateway
 
@@ -714,6 +719,78 @@ class SurfaceRouter:
             raise RuntimeError("host has no bilibili client installed")
         return await host_client.subtitle_text(bvid)
 
+    def _bilibili_write_audit(
+        self, verb: str, *, target: str = "", chars: int = 0, outcome: str = "allow"
+    ) -> None:
+        if self._audit is None:
+            return
+        # Never the text, never the cookie: the operator approved a channel, not a
+        # transcript. Length is enough to see what sort of thing was said.
+        self._audit.record(
+            kind="plugin",
+            action="surface:bilibili.write",
+            outcome=outcome,
+            detail=(
+                f"plugin={self._plugin} verb={verb} "
+                f"target={str(target)[:24]} chars={chars}"
+            ),
+            plugin=self._plugin,
+        )
+
+    def _bilibili_writer_for(self):
+        """The write verbs. Built once, on first use.
+
+        Lazy on purpose: a host with ``SOAPBOT_BILI_WRITE_ENABLED`` unset never
+        constructs an HTTP client for a surface no plugin can reach, and an injected
+        writer (tests) is used as-is.
+        """
+        if self._bilibili_writer is None:
+            from soapbot.bilibili.write import BilibiliWriter, WriteLedger
+            from soapbot.config import settings
+
+            data_dir = getattr(settings, "data_dir", None)
+            self._bilibili_writer = BilibiliWriter(
+                cookie_provider=self._bilibili_cookie_provider or _default_bilibili_cookie,
+                ledger=WriteLedger(
+                    (data_dir / "bilibili-write.json") if data_dir else None
+                ),
+            )
+        return self._bilibili_writer
+
+    async def _bilibili_write(self, args: dict[str, Any], caller) -> Any:
+        """评论 / 动态 / 点赞 / 投币——本仓唯一替操作者账号说话的面。
+
+        四道门在写手（:mod:`soapbot.bilibili.write`）里，这里只负责入口：
+        ``bilibili_write`` 能力、宿主开关、``confirm=True``、以及每动词的本地
+        限流与每日硬上限。``dry_run`` 不写、也不计预算，让插件先给操作者看预览。
+        审计只记动作、目标与字数，正文与 Cookie 永不进入审计或日志。
+        """
+        self._guard.check(Capability.BILIBILI_WRITE, detail="bilibili write")
+        action = str(args.get("action") or "")
+        target = str(args.get("target") or "")
+        text = str(args.get("text") or "")
+        dry_run = args.get("dry_run") is True
+        try:
+            result = await self._bilibili_writer_for().write(
+                action,
+                target=target,
+                text=text,
+                count=args.get("count") or 1,
+                on=bool(args.get("on", True)),
+                confirm=args.get("confirm") is True,
+                dry_run=dry_run,
+            )
+        except Exception:
+            # A refused write is visible in the trail too — a plugin probing the
+            # limits, or one that keeps forgetting confirm, should show up as such.
+            self._bilibili_write_audit(action, target=target, chars=len(text), outcome="deny")
+            raise
+        if not dry_run:
+            self._bilibili_write_audit(
+                action, target=str(result.get("target") or target), chars=len(text)
+            )
+        return result
+
     async def _bilibili_view(self, args: dict[str, Any], caller) -> Any:
         """视频信息卡：目标解析、限流与字段白名单都在宿主侧（batch14，参照
         ``analysis_bilibili`` 机制的 soapbot 形态）。
@@ -851,6 +928,7 @@ _SURFACE_TABLE = {
     "bilibili.request": SurfaceRouter._bilibili,
     "bilibili.subtitle": SurfaceRouter._bilibili_subtitle,
     "bilibili.view": SurfaceRouter._bilibili_view,
+    "bilibili.write": SurfaceRouter._bilibili_write,
     "send_media.request": SurfaceRouter._send_media,
     "media.observe": SurfaceRouter._media_observe,
     "tasks.update": SurfaceRouter._task_update,
