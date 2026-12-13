@@ -10,6 +10,23 @@
 
 ## [Unreleased]
 
+### 安全/测试：账户「按 id 操作」的成员侧拒绝用例；Flutter 深链与打包工具复核
+
+- **对象级授权（单租户模型，补钉子）**：账户的状态/绑定/成员授予端点全部是
+  `OWNER + 凭据`，并在处理函数里再查 `actor.is_owner`；成员的自身身份只来自 token
+  subject，从不读路径或正文里的 id。原有用例只覆盖「成员不能停用账户」，本次补两条：
+  成员不能给任意账户绑 QQ、不能给任意账户授予会话成员（都断言 403）。GHSA 的
+  「按 id 查出来再在应用层检查」在成员侧没有入口——成员能到达的只有 `/me` 与自己的会话。
+- **Flutter Android 深链（不适用）**：`AndroidManifest.xml` 只有 `MAIN`/`LAUNCHER`，
+  没有 `VIEW` 深链 filter，也没有 `flutter_deeplinking_enabled`；应用没有命名路由
+  （`home:` 直接给 `_restoring`），所以「显式 Intent 携带 data URI 强制导航到敏感路由」
+  没有目标。零权限应用即使发显式 Intent，也没有可导航的路由表。
+- **打包/解压工具**：本仓不解压 wheel/sdist（构建后端 `hatchling==1.33.0`，由 pip 在
+  隔离环境执行）；插件只收 zip 且成员名/符号链接/containment 独立校验，不依赖
+  tarfile 的 filter，因此 CVE-2026-7774/11940 那类「链接条目绕过过滤器」没有作用面。
+- **SQLAlchemy 隐式笛卡尔积**：本仓的删除都是显式 `WHERE id = ?`（记忆删除再加
+  `AND scope IN (...)`），没有「多表 delete 缺连接条件」的写法。
+
 ### 安全：宿主启动的系统程序改用绝对路径（`taskkill` / `docker`）
 
 外部材料里的「Dart 的 PATH 把当前目录排在前面」是一条持续模式：**裸程序名由加载器解析，

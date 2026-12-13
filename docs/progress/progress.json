@@ -4260,6 +4260,12 @@
           "name": "宿主启动的系统程序改用绝对路径（taskkill/docker）",
           "status": "done",
           "note": "2026-12-14，按外部材料（Dart PATH 当前目录优先于 2.9/2.14 修复、Dart Pub Zip Slip CVE-2026-27704）核对出的真缺陷：裸程序名由加载器解析，Windows 搜索顺序在 System32/PATH 之前包含当前目录。修四处：isolation.py 的 taskkill、code_exec.py 的 docker/podman（先 which 再裸名执行）、napcat.py 的 docker、桌面壳 main.rs 的 taskkill。新增 core/exec_paths.py：system_tool() 固定 %SYSTEMROOT%\\System32，resolved() 返回 which 结果；Rust 用 %SystemRoot%\\System32\\taskkill.exe，缺失才回退裸名。MCP 命令本来就 which 后执行绝对路径。测试 +6（test_exec_paths.py，含三个旧调用点不得回归的静态断言与 code.run argv[0] 断言）；cargo check/test 19 项通过。Zip Slip 不复现：插件只收 zip 且逐成员校验（本仓不用 tarfile），Dart Pub 不在本仓。"
+        },
+        {
+          "id": "a27-t13",
+          "name": "账户按 id 操作的对象级授权钉子 + Flutter 深链/打包工具复核",
+          "status": "done",
+          "note": "2026-12-14，按外部材料（SQLAlchemy 隐式笛卡尔积 CVE-2026-58108、Flutter Android Intent 路由注入 Issue #190450、tarfile 链接项绕过、pickle 检测工具盲区）核对。对象级授权：账户状态/绑定/成员授予全部 OWNER+凭据且再查 actor.is_owner，成员身份只来自 token subject——补两条用例（成员对任意 account_id 绑 QQ 403、授予成员 403），成员侧无法「按 id 查再检查」。删除语句均为显式 WHERE id（记忆再加 AND scope IN），无隐式笛卡尔积。Flutter 深链不适用：AndroidManifest 只有 MAIN/LAUNCHER，无 VIEW filter、无 flutter_deeplinking_enabled，应用无命名路由（home: _restoring），没有可被 Intent data URI 导航的敏感路由。打包/解压：后端是 hatchling（pip 隔离构建），插件只收 zip 且独立校验成员名/符号链接/containment，不用 tarfile filter。pickle：无加载器，s03 已禁。测试 +2。"
         }
       ],
       "goal": "把用户拍板的两项增量落成可验收的交付物，而不是继续挂在待拍板清单里"
@@ -4403,7 +4409,7 @@
     }
   ],
   "verification": {
-    "pytest": "3247 passed, 28 skipped（本机 Windows 口径；CI 各平台因平台专用用例的 skip 数不同，数字不同）",
+    "pytest": "3249 passed, 28 skipped（本机 Windows 口径；CI 各平台因平台专用用例的 skip 数不同，数字不同）",
     "ruff": "All checks passed",
     "contrast": "PASS（14 组色对）",
     "deploy_check": "静态 0 阻断 / 1 告警 / 36 通过（共 37 条 finding，含安装/部署层安全属性门禁）；真机容器部署 2026-10-30 实测通过（deploy-layer.md §8.1）",
