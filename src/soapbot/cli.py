@@ -144,6 +144,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="accept a backup whose HMAC does not match (rotated master key, or a hand-copied archive)",
     )
 
+    p_uia = sub.add_parser(
+        "uia",
+        help="read-only UI Automation tree of an allowlisted window (dedicated machine only)",
+    )
+    uia_sub = p_uia.add_subparsers(dest="uia_cmd", required=True)
+    uia_sub.add_parser("list", help="list allowlisted windows")
+    u_tree = uia_sub.add_parser("tree", help="print the bounded control tree of one window")
+    u_tree.add_argument("index", type=int, help="window index from `soapbot uia list`")
+    u_tree.add_argument("--depth", type=int, default=4, help="max depth (1-4)")
+    u_tree.add_argument("--max-nodes", type=int, default=200, help="max nodes (1-200)")
+
     return parser
 
 
@@ -174,6 +185,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "backup":
         return _run_backup(args)
 
+    if args.cmd == "uia":
+        return _run_uia(args)
+
     if args.cmd == "start":
         import uvicorn
 
@@ -196,6 +210,68 @@ def main(argv: list[str] | None = None) -> int:
 
     parser.print_help()
     return 1
+
+
+def _run_uia(args: argparse.Namespace) -> int:
+    """`soapbot uia list|tree`: read-only observation, gated like the screen face."""
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
+
+    from soapbot.config import settings
+    from soapbot.uia.tree import (
+        ComtypesBackend,
+        UiaPolicy,
+        UiaRefusedError,
+        UiaUnavailableError,
+        list_windows,
+        read_tree,
+    )
+
+    policy = UiaPolicy.from_settings(settings)
+    try:
+        backend = ComtypesBackend()
+    except UiaUnavailableError as exc:
+        print(f"UI Automation 不可用：{exc}")
+        return 1
+
+    try:
+        if args.uia_cmd == "list":
+            windows = list_windows(policy, backend)
+            if not windows:
+                print("没有允许列出的窗口（检查 SOAPBOT_UIA_WINDOW_ALLOWLIST）。")
+                return 0
+            for window in windows:
+                marker = "(无标题)" if window["title_hidden"] else window["title"]
+                suffix = f"  [{window['process_name']}]" if window["process_name"] else ""
+                print(f"{window['index']}  {marker}{suffix}")
+            return 0
+
+        result = read_tree(
+            policy,
+            backend,
+            index=args.index,
+            depth=args.depth,
+            max_nodes=args.max_nodes,
+        )
+        print(f"窗口：{result['window']['title']}")
+        for node in result["nodes"]:
+            indent = "  " * node["depth"]
+            name = node["name"] or "(无名称)"
+            ident = f" #{node['automation_id']}" if node["automation_id"] else ""
+            print(
+                f"{indent}{node['role']}  {name}{ident}"
+                f"  [{node['x']},{node['y']} {node['w']}x{node['h']}]"
+            )
+        if result["truncated"]:
+            print(f"（已截断：depth≤{result['depth']}，nodes≤{result['max_nodes']}）")
+        return 0
+    except UiaRefusedError as exc:
+        print(
+            f"拒绝读取（{exc.code}）：需要 SOAPBOT_UIA_ENABLED=true、"
+            "SOAPBOT_SCREEN_DEDICATED_MACHINE=本机名、以及非空的 "
+            "SOAPBOT_UIA_WINDOW_ALLOWLIST；只读，不做注入。"
+        )
+        return 1
 
 
 def _run_backup(args: argparse.Namespace) -> int:

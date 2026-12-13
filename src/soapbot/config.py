@@ -213,6 +213,26 @@ class Settings(BaseSettings):
     screen_frames_max: int = 6
     """Frames per capture request (1–6). Each frame costs one grid cell of tokens."""
 
+    uia_enabled: bool = False
+    """Allow the read-only UI Automation tree (``soapbot uia list|tree``).
+
+    Separate from ``screen_enabled``: seeing pixels and enumerating a window's controls
+    are different observations, and an operator who turned one on did not thereby turn
+    the other on. Refused unless this host's name equals ``screen_dedicated_machine``
+    (the same physical-isolation declaration screen capture uses) and the window appears
+    in ``uia_window_allowlist``. Read-only: nothing here injects input; the control
+    plane's own gates are unchanged.
+    """
+
+    uia_window_allowlist: str = ""
+    """Comma-separated substrings of window titles or executable names this may read.
+
+    Empty (the default) refuses every window. Matching is case-insensitive and covers
+    title *or* process name, so a document editor whose title changes per file can be
+    admitted by its executable. Depth 4, 200 nodes and 120 characters per name are
+    fixed bounds, not configuration.
+    """
+
     screen_capture_interval_ms: int = 500
     """Gap between frames in one capture, so the model sees change over time."""
 

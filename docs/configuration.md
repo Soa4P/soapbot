@@ -120,6 +120,8 @@
 | `MODEL_SESSION_TOKEN_BUDGET` | `0` | 单个会话允许累计的模型 token 上限；`0` = 不限。超限后不再调用模型、回一句降级话术并写审计。计数是近似值（prompt 用压缩器估算、completion 用 provider 报的用量，流式无用量时按长度估算），**换一个会话就重新开始一份预算**——它约束一次对话，不是整个部署 |
 | `MODEL_DAILY_TOKEN_BUDGET` | `0` | 整个部署每天允许累计的模型 token 硬上限；`0` = 不限。计数落盘在 `data/llm-usage.json`，**换会话、重启、崩溃都不会重置**；用完即停止调用模型并回一句固定话术，面板「额度」页显示今日已用/剩余。同样按 token 计（不换算货币） |
 | `TRACE_PERSISTENCE` | `true` | 把紧凑的轨迹元数据（trace_id、总耗时、最慢阶段、halt 原因）批量写入 SQLite，重启后仍可查。**只存摘要**：无正文、无回复分片、无逐阶段列表。关掉退回纯内存环，`/api/pipeline/traces/history` 返回 503 而不是空历史 |
+| `UIA_ENABLED` | `false` | 允许**只读** UI Automation 控件树（`soapbot uia list` / `soapbot uia tree <序号>`）。与 `SCREEN_ENABLED` 分开：能看像素不等于能枚举控件。仍需 `SCREEN_DEDICATED_MACHINE` 等于本机名，且窗口在 `UIA_WINDOW_ALLOWLIST` 里；固定上限 depth 4 / 200 节点 / 名称 120 字符；不做任何注入 |
+| `UIA_WINDOW_ALLOWLIST` | 空 | 允许读取的窗口：标题或可执行文件名的子串，逗号分隔，大小写不敏感；空 = 一个都不允许。`soapbot uia tree` 只能读过滤后列表里的窗口 |
 | `BACKUP_PASSPHRASE` | 空 | 可选：给备份归档做静态加密的口令（≥12 字符）。设置后 `backup create` 写 `.zip.enc`（scrypt + AES-256-GCM），`restore`/`verify` 需要同一口令。只从环境变量读，不落盘、不入归档、不上传；默认空 = 明文 zip。保护的是离开主机的副本，不是已攻陷的运行中主机 |
 | `TRACE_RETENTION_DAYS` | `180` | 这些行的保留天数；`0` = 不过期（只适合由外部对数据库文件做保留）。删除按写入时间而不是事件时间，时钟漂移不会让某一行永久留存 |
 | `VOICE_ENABLED` | `false` | 入站语音转写。需要 Provider 声明 `transcribe` 槽位 |
