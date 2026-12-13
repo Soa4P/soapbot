@@ -4218,6 +4218,12 @@
           "name": "桌面壳 IPC 面收窄：withGlobalTauri=false、命令按窗口授权、门禁三项",
           "status": "done",
           "note": "按外部 CVE 分析（CVE-2026-96454 同类：capability/ACL 只覆盖 plugin 权限，app command 对壳内任意 webview 可调用）核实后落地。withGlobalTauri 关掉，新增 ui/tauri-api.js 只暴露 invoke/listen；8 个命令加 require_window：probe_panel/panel_url/restart_hint/open_updater 只认 main，update_check/install/cancel 只认 updater，update_status 两窗都可；capability 仍只给 core:event。门禁新增 ipc.windows / ipc.global_api / ipc.remote_origins 三项（32/32），反例覆盖命令去守卫、全局 API 打开、页面抢在 shim 前、capability 加 remote、v1 dangerousRemoteDomainIpcAccess。cargo test 19 项、check --locked 通过；未真机跑更新流程。"
+        },
+        {
+          "id": "a27-t6",
+          "name": "记忆归属结构解析 + SQLite 隔离/取消语义复核 + 投毒 MCP 工具不暴露",
+          "status": "done",
+          "note": "2026-12-14，按外部 CVE 分析（CVE-2026-116575 分隔符碰撞、CVE-2026-54519 认证无归属、CVE-2026-51290 共享缓存 UAF）逐条核对。真缺陷一处：_owns_scope 原用 scope.endswith(\":private:<uid>\")，群号含该子串时群作用域命中，群成员可删他人私聊记忆；改为按字段解析（中间段 private 且目标段等于 user_id），红绿验证旧逻辑下用例失败。作用域键本身固定三段（adapter:scene:target），撞键不成立；技能目录用可逆百分号编码。面板记忆端点要 MANAGE_CONFIG，/forget 缺失与非本人同文案。SQLite 全仓无 read_uncommitted/cache=shared（WAL + 单写锁），新增回归测试同时断言 PRAGMA=0 与源码零出现。24 处 CancelledError/suppress 站点复核：业务路径全部 re-raise，suppress 只在 teardown，唯一 __aenter__ 不持资源 → 不需要 uncancel，未改代码。另收紧 MCP 投毒面：描述/inputSchema 命中指令样式的工具不进 schemas() 且 call() 直接拒（CVE-2026-54140），status 增 suspicious_tools；doctor 新增 db.sqlite_version（<3.54.0 WARN：FTS5 前缀残留 + CVE-2026-119374，本机 3.49.1，属检测）。测试 +11（归属 4、带作用域删除 1、SQLite 隔离 1、MCP 2、SQLite 版本 3）。"
         }
       ],
       "goal": "把用户拍板的两项增量落成可验收的交付物，而不是继续挂在待拍板清单里"
@@ -4361,7 +4367,7 @@
     }
   ],
   "verification": {
-    "pytest": "3225 passed, 25 skipped（Windows 本机；Ubuntu CI 为 3228/22，差 3 项 POSIX 文件模式用例）",
+    "pytest": "3236 passed, 25 skipped（Windows 本机；Ubuntu CI 为 3239/22，差 3 项 POSIX 文件模式用例）",
     "ruff": "All checks passed",
     "contrast": "PASS（14 组色对）",
     "deploy_check": "静态 0 阻断 / 1 告警 / 36 通过（共 37 条 finding，含安装/部署层安全属性门禁）；真机容器部署 2026-10-30 实测通过（deploy-layer.md §8.1）",

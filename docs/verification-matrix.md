@@ -94,6 +94,7 @@
 | WS 认证收敛（共享函数 / 握手拒绝 / 默认不接受 URL token） | `core/ws_auth.py`、`gateway/onebot11.py`、`adapters/onebot11.py`、`protocol/end_service.py`、`protocol/onebot_backend.py` | `tests/test_ws_auth.py`（12 项：头是默认通道、查询串默认拒绝且可显式开启、缺失与无效区分、空期望值不授权、handler 侧原因、握手钩子拒绝/放行、opt-in 放行、异常头映射、坏查询、空/无关查询参数）；`test_onebot_gateway.py` / `test_protocol_onebot_backend.py` / `test_protocol_adapter.py` 同步改为头认证与 401 握手 | 三个 WS 服务共用一份头/查询/比较/握手逻辑；服务令牌无 exp/角色，用户令牌路径不混用 | **仅自动** |
 | 控制面第三增量（只读 UIA 控件树） | `uia/tree.py`（策略/白名单/有界遍历/`ComtypesBackend`）、`cli.py`、`config.py` | `tests/test_uia_tree.py`（13 项：三道门各自拒绝、空白名单全拒、标题/exe 子串匹配、过滤后序号、越界序号拒绝、depth 上限、节点上限与截断、上限钳制、名称单行化与 120 截断、伪造多行被折叠、句柄消失拒绝、CLI 在门未开时不碰 UIA、进程名解析可用） | 只读；开关与抓屏分开；共享专用机声明；固定上限；不做注入/窗口绑定/浏览器通道 | **仅自动** |
 | 数据目录对本地其他用户不可写 | `security/posture.py`（`deploy.data_dir_mode`）、`scripts/bootstrap.py`（安装时 `0700`） | `test_posture.py` 新增 5 项（world-writable 判 FAIL/HIGH、group-writable 判 WARN/MEDIUM、只有属主可写判 PASS、目录缺失判 UNKNOWN、报告里确实包含这条检查） | 堵 SQLite `-wal`/`-journal` 侧车文件替换（CVE-2026-112940 同类：能写目录的本地用户可让被替换的日志在下次打开时重放）；保留 WAL 的并发契约，不改 `journal_mode=DELETE`；`filelock` 不是本仓依赖，锁文件校验不适用 | **仅自动** |
+| 记忆归属、SQLite 隔离、取消语义与投毒工具 | `memory/stages.py`（`_owns_scope`）、`memory/store.py`（带作用域的删除）、`memory/db.py`、`mcp/client.py`（`schemas`/`call`） | `test_memory_delete_api.py` 新增 5 项（本人私聊可写、群作用域模仿 `:private:<uid>` 被拒、他人私聊被拒、owner 可/admin 只读不可写、删除语句的作用域不匹配/空集合均拒且匹配才删）；`test_db_concurrency.py` 新增 1 项（运行时 `PRAGMA read_uncommitted = 0` 且源码零出现）；`test_mcp_tool_poisoning.py` 改/增 2 项（投毒工具不进 `schemas` 且 `suspicious_tools` 计数、按名字调用被拒且未触达 `call_tool`；干净工具仍提供）；`test_posture.py` +3（SQLite 3.49.1 → WARN、3.54.0 及更高 → PASS、不可解析 → UNKNOWN） | 作用域键固定 `adapter:scene:target` 三段，归属按字段解析（旧 `endswith` 已红绿验证会误放行）；删除把授权写进 `WHERE id AND scope IN (...)`，不再「查完按主键删」；不使用共享缓存/脏读（CVE-2026-51290 不在路径上）；24 处取消站点复核无「吞取消后继续」；MCP 描述命中指令样式时该工具不暴露、不可调用（CVE-2026-54140）；SQLite <3.54.0 由 doctor 报 WARN（FTS5 前缀残留 + CVE-2026-119374，本机 3.49.1，属检测非修复） | **仅自动**（取消为只读复核，未改代码） |
 | 协议端示例骨架 | `examples/protocol_backend/example_backend.py`、`docs/protocol-end.md` | `tests/test_protocol_example_backend.py`（5 项：服务按 `module:Class` 加载示例、四个方法返回文档形状、未 start 时拒绝发布、能力不承诺发不出的段类型、文档里的 demo 无客户端也能跑） | 示例不含登录实现、不捆绑第三方协议端；发布经 `end.publish_message`；位置在主仓库（同进程 `import soapbot.protocol`） | **仅自动** |
 | 备份归档可选静态加密 | `backup_crypto.py`（scrypt + AES-256-GCM 流式）、`backup.py`（create/verify/restore/list/rotate）、`config.py`、`cli.py` | `tests/test_backup_encryption.py`（10 项：跨块往返、错误口令、翻位、截断、尾随数据、短口令、create 只留密文且不含口令、verify/restore 缺口令明确拒绝、正误口令对比、轮换同时认两种后缀） | 默认关；口令只从环境变量读；侧车校验密文、manifest 校验明文；不改变「不内置上传」 | **仅自动** |
 | 缺口收口：工具返回内容的来源降级 | `security/provenance.py`（`MODEL_TAINTED`）、`ai/stages.py`、`plugins/dispatch.py`（`_tool_is_egress` / `EGRESS_CAPABILITIES`） | `tests/test_tainted_tool_rounds.py`（7 项：污染轮拒绝出站工具、只读工具仍可用、污染参数仍过原有检查、来源被承认、工具返回后的下一轮标 `model_tainted`、出站按归属插件能力判定含 MCP 默认出站、无工具轮不受污染）、`tests/test_parameter_provenance.py`（既有 13 项仍过） | 关闭「工具返回内容推动下一次发送/发布/操作」的路径；只读检索链保持可用；新用户消息重新开始 | **仅自动** |
@@ -142,7 +143,7 @@ python -m soapbot.cli start
 ## 四、复现这套结论
 
 ```bash
-# 全量测试（本机 Windows 基线：3225 passed / 25 skipped；Ubuntu 跑满 3228/22，
+# 全量测试（本机 Windows 基线：3236 passed / 25 skipped；Ubuntu 跑满 3239/22，
 # 差 3 项 POSIX 文件模式用例；另有 1 条 opt-in 的真实 MCP 测试）
 PYTHONPATH=src SOAPBOT_ENABLE_RUNTIME=false python -m pytest -q
 

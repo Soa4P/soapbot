@@ -30,7 +30,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
 
-from sqlalchemy import func, select, text, update
+from sqlalchemy import delete, func, select, text, update
 
 from soapbot.config import settings
 from soapbot.memory.db import (
@@ -970,16 +970,36 @@ class MemoryStore:
                 created_at=row.created_at,
             )
 
-    async def delete_memory(self, memory_id: int) -> bool:
-        deleted = False
+    async def delete_memory(
+        self, memory_id: int, *, scopes: Iterable[str] | None = None
+    ) -> bool:
+        """Delete one row; ``scopes`` makes the authorisation part of the statement.
+
+        The chat command checks ownership *before* deleting, and the delete then named
+        only the primary key. Two statements are not one decision: an id is not an
+        authorisation, and a caller that reached this method from another path would
+        have skipped the check entirely. When ``scopes`` is given the ``DELETE`` itself
+        carries ``id = ? AND scope IN (...)``, the same shape as a compound-tenant
+        predicate. ``None`` is the operator path (the panel deletes by id after its own
+        ``MANAGE_CONFIG`` gate).
+        """
+        allowed: list[str] | None = None if scopes is None else list(scopes)
+        if allowed is not None and not allowed:
+            # An empty authorisation set must never widen to "any scope".
+            return False
         async with self.db.write() as session:
-            row = await session.get(MemoryRow, memory_id)
-            if row is not None:
+            statement = delete(MemoryRow).where(MemoryRow.id == memory_id)
+            if allowed is not None:
+                statement = statement.where(MemoryRow.scope.in_(allowed))
+            result = await session.execute(statement)
+            # ``rowcount`` exists on the CursorResult SQLAlchemy returns for DML, but the
+            # declared return type is the generic ``Result``; ``getattr`` keeps this off
+            # the mypy baseline instead of adding a third copy of a known stub gap.
+            deleted = bool(getattr(result, "rowcount", 0))
+            if deleted:
                 await session.execute(
                     text("DELETE FROM memories_fts WHERE row_id = :r"), {"r": memory_id}
                 )
-                await session.delete(row)
-                deleted = True
         # After the commit, not inside the transaction: a checkpoint cannot run while
         # the write lock is held. Without it the deleted row's bytes stay in ``-wal``
         # (and in zeroed-but-present free pages) long after the row is gone.

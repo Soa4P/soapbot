@@ -37,6 +37,7 @@ no checklist.
 from __future__ import annotations
 
 import os
+import sqlite3
 import stat
 import sys
 import time
@@ -312,6 +313,61 @@ def check_data_dir_mode(data_dir: Path | None) -> Finding:
         status=Status.PASS,
         severity=Severity.HIGH,
         detail=f"{data_dir} mode {oct(mode & 0o777)} (only the owner can write)",
+    )
+
+
+def check_sqlite_version(version: str | None = None) -> Finding:
+    """The interpreter's SQLite must be new enough for FTS5 deletion to be complete.
+
+    Two facts from SQLite's own tracker, both fixed in 3.54.0 (2026-11-17 check-in):
+    ``secure_delete=ON`` still left a *prefix* of a deleted term as a key in the
+    ``%_idx`` b-tree (a visible row, so secure_delete cannot zero it), and
+    ``fts5DoSecureDelete`` had a heap out-of-bounds write on a corrupted footer offset
+    (CVE-2026-119374). Memory rows are conversation text, so "forget" promising physical
+    removal needs the first fix to be true.
+
+    This is detection, not mitigation: the version comes from the interpreter's bundled
+    or system SQLite, and the operator has to upgrade it. WARN, not FAIL — the app works
+    on the old library, and a FAIL here would block a deployment that cannot change its
+    interpreter.
+    """
+    check = "db.sqlite_version"
+    raw = sqlite3.sqlite_version if version is None else str(version)
+    try:
+        parts = tuple(int(piece) for piece in raw.split(".")[:3])
+    except ValueError:
+        return Finding(
+            check=check,
+            status=Status.UNKNOWN,
+            severity=Severity.MEDIUM,
+            detail=f"cannot parse SQLite version {raw!r}",
+        )
+    if len(parts) < 3:
+        return Finding(
+            check=check,
+            status=Status.UNKNOWN,
+            severity=Severity.MEDIUM,
+            detail=f"incomplete SQLite version {raw!r}",
+        )
+    if parts < (3, 54, 0):
+        return Finding(
+            check=check,
+            status=Status.WARN,
+            severity=Severity.MEDIUM,
+            detail=(
+                f"SQLite {raw} predates 3.54.0: a deleted FTS5 term can leave a prefix "
+                "in %_idx despite secure_delete=ON (CVE-2026-119374 is also unfixed)"
+            ),
+            remediation=(
+                "Upgrade the interpreter's SQLite (Python build or system libsqlite3); "
+                "until then treat 'forget' as logical deletion for FTS terms"
+            ),
+        )
+    return Finding(
+        check=check,
+        status=Status.PASS,
+        severity=Severity.MEDIUM,
+        detail=f"SQLite {raw}",
     )
 
 
@@ -939,6 +995,7 @@ def run_posture_checks(
         lambda: check_bind_address(bind_host, in_container=_in_container()),
         lambda: check_key_file_mode(key_path),
         lambda: check_data_dir_mode(data_dir),
+        check_sqlite_version,
         lambda: check_plugin_dir_writable(plugin_dir),
         check_container,
         check_rootfs_readonly,

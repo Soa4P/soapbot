@@ -4,8 +4,8 @@
 > 它记录的是「内核扎实但仓库为零提交」那一刻的状态，删掉会让之后的人无法判断
 > 哪些问题是曾经存在过的。
 
-**当前状态**：可 clone、可安装、可运行、可升级；本机（Windows）`3225 passed, 25 skipped`，
-Ubuntu CI 多跑 3 项 POSIX 文件模式用例（合计 3228、跳过 22，口径差异同上）；CI 六个
+**当前状态**：可 clone、可安装、可运行、可升级；本机（Windows）`3236 passed, 25 skipped`，
+Ubuntu CI 多跑 3 项 POSIX 文件模式用例（合计 3239、跳过 22，口径差异同上）；CI 六个
 必需检查全绿（`backend` 两个平台、`frontend`、`desktop`、`package`、`review`），另有两个
 按需 job：`desktop-bundle`（`workflow_dispatch`）出 Windows 安装包；**发布不在 CI**——更新签名私钥不进 CI，发版在本机签名后手工 `gh release create`（见 `docs/desktop-signing.md` §六）。
 
@@ -218,7 +218,7 @@ DNS 解析走 `loop.getaddrinfo`，不是同步的 `socket.getaddrinfo`：后者
 | **额度审批：面板决策 + 事件总线** | **本轮新增** | `tests/test_budget_events.py`（9 项）、`tests/test_budget_approval_api.py`（11 项）；`npm run verify` 全绿并重建 `dist`。默认开启、单 owner 需显式降级且事件标 `degraded`；QQ / Webhook / 手机三条通知通道**本阶段尚未接线**，见下一段 |
 | **消息图片段按需能力面** | **本轮新增（宿主）** | `tests/test_plugin_media_observe.py`（16 项，含消息钩子→inbox→插件接线）；`npm run verify` 全绿并重建 `dist`。进程内与隔离形态各有路径，但**未做真实插件包（sticker-album）联调**，插件仓库不在本仓库内 |
 | **面板流式观察（09 页）** | **已完成** | 三段耗时阶梯（首 token / 首句送达 / 整条回复）、分句序列、中断与截断角标；中英双语浏览器实测 |
-| **上游连通性自检（doctor）** | **已完成** | `tests/test_posture.py`（56 项）；`doctor` 实跑输出 `[warn] provider.upstream`；`--probe` 为可选网络探测 |
+| **上游连通性自检（doctor）** | **已完成** | `tests/test_posture.py`（59 项）；`doctor` 实跑输出 `[warn] provider.upstream`；`--probe` 为可选网络探测 |
 
 ---
 
@@ -259,7 +259,7 @@ DNS 解析走 `loop.getaddrinfo`，不是同步的 `socket.getaddrinfo`：后者
 ## 五、如何自行验证
 
 ```bash
-python -m pytest -q                 # 本机 Windows：3225 passed, 25 skipped（Ubuntu：3228/22）
+python -m pytest -q                 # 本机 Windows：3236 passed, 25 skipped（Ubuntu：3239/22）
 python -m ruff check src tests
 python scripts/check_deploy.py      # 静态检查，0 阻断
 python scripts/check_contrast.py    # 配色对比度

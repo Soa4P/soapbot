@@ -243,7 +243,7 @@ soapbot/
 ├── deploy/             # install.sh（一键部署）、Dockerfile 与 docker-compose
 ├── docs/               # 设计记录、安全模型、交付评估
 ├── scripts/            # check_deps.py 等仓库工具
-└── tests/              # pytest（3225 项通过 / 25 项跳过；Windows 本机，Ubuntu 跑满 3228/22）
+└── tests/              # pytest（3236 项通过 / 25 项跳过；Windows 本机，Ubuntu 跑满 3239/22）
 ```
 
 ### 各模块的功能定位与实现要点

@@ -722,7 +722,9 @@ class CommandStage(Stage):
             )
             return not_found
 
-        ok = await self.store.delete_memory(memory_id)
+        # The scope is repeated in the DELETE (not just checked above), so the row taken
+        # is the row that was authorised even if the table changed in between.
+        ok = await self.store.delete_memory(memory_id, scopes=[item.scope])
         if ok:
             # The row is gone, so any edge pointing at it is now dangling and the card
             # still counts it. Both are cheap to fix here and expensive to notice later.
@@ -775,8 +777,19 @@ class CommandStage(Stage):
             return True
         if scope == principal.session_key:
             return True
-        # A memory written under the user's own private session is theirs.
-        return scope.endswith(f":private:{principal.user_id}")
+        # A memory written under the user's own *private* session is theirs. Parse the
+        # scope instead of suffix-matching it: a group id that itself contains
+        # ``:private:<uid>`` produces a group scope ending in exactly that string, and
+        # the suffix test would let that group delete the user's private memories.
+        # Scope keys are ``adapter:scene:target`` with a literal scene, so the middle
+        # field is the authority here.
+        parts = scope.split(":", 2)
+        return (
+            len(parts) == 3
+            and parts[1] == "private"
+            and parts[2] == principal.user_id
+            and bool(principal.user_id)
+        )
 
     async def _cmd_kb(self, ctx: PipelineContext, args: list[str]) -> str:
         """Query the operator's knowledge base.

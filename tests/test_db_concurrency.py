@@ -17,6 +17,7 @@ keeps starting more of them. The fix is one asyncio lock in front of the write p
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 
 import pytest
 from sqlalchemy import text
@@ -44,6 +45,36 @@ async def test_every_new_connection_has_the_busy_timeout(tmp_path) -> None:
     assert await read_timeout() > 0
     assert await read_timeout() > 0
     await db.engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_the_engine_never_uses_a_shared_cache_or_dirty_reads(tmp_path) -> None:
+    """Each connection gets its own page cache; ``read_uncommitted`` stays off.
+
+    Shared-cache mode changes the isolation model: a reader can block on a writer's
+    transaction, and ``PRAGMA read_uncommitted = true`` then makes uncommitted — even
+    rolled-back — rows visible to another connection. The CVE-2026-51290 class lives in
+    that lock manager too. This project gets its concurrency from WAL plus one write
+    lock, so it does not need either: assert the runtime reports the safe values and
+    that no source file opts in.
+    """
+    db = Database(f"sqlite+aiosqlite:///{tmp_path / 'isolation.db'}")
+    await db.init()
+    try:
+        async with db.engine.connect() as conn:
+            dirty = (await conn.execute(text("PRAGMA read_uncommitted"))).scalar_one()
+        assert int(dirty) == 0
+        assert "cache=shared" not in str(db.engine.url)
+    finally:
+        await db.engine.dispose()
+
+    offenders: list[str] = []
+    root = Path(__file__).resolve().parents[1] / "src" / "soapbot"
+    for path in root.rglob("*.py"):
+        body = path.read_text(encoding="utf-8", errors="replace")
+        if "read_uncommitted" in body or "cache=shared" in body or "shared_cache" in body:
+            offenders.append(str(path.relative_to(root)))
+    assert offenders == []
 
 
 @pytest.mark.asyncio
