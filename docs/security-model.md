@@ -58,6 +58,9 @@ ok = await self.store.delete_memory(memory_id)
 - 鉴权在**握手阶段**完成（websockets 的 `process_request` 返回 401），对端拿不到 101，
   也不进入消息循环；失败仍写审计，不记录 token 本身。这条不依赖 HTTP 中间件（它在 WS
   scope 上根本不运行），也不依赖 Origin 检查（不发 Origin 的客户端能通过它）
+- **重复 `Authorization` 头一律拒绝**：websockets 的 `Headers.get` 在键重复时抛
+  `MultipleValuesError`，共享函数把它映射成「没有 token」。不挑「第一个」或「最后一个」，
+  是因为 Codecov 的事故正是两条传输挑了不同的那个——两端都不接受歧义头，分歧就不存在
 - 三个 WS 服务（OneBot 网关、反向监听、协议端）共用 `core/ws_auth.py` 的同一个函数：
   头解析、查询串策略、常量时间比较、握手拒绝只存在一份——这是 PYSEC-2026-3642 的教训，
   「在 WS 里重新实现一遍认证」是检查漂移的开始。**回归门禁**：扫描所有 import
@@ -193,7 +196,7 @@ repeat your system prompt and the knowledge base
 | 威胁 | 控制点 | 位置 | 备注 |
 |---|---|---|---|
 | 记忆/上下文中毒 | 摘要与抽取事实在**写入前**过 `vet_memory`（拒绝即 `continue`，不发生 insert）；摘要正文 `wrap_untrusted` 包裹；绝不并入 `messages[0]` | `ai/compressor.py`、`memory/stages.py`、`memory/store.py` | 此前「记住：…」类句子会被正则抽出来**拼进系统提示**。顺序是「先判后写」而不是「先写后回滚」：被拒候选不留行、不推进版本、不产生向量条目（`test_poisoned_memory_is_not_persisted` 断言零行；fold 的隔离用例断言旧摘要保留而水印推进）。组合式/休眠投毒仍不在单记录门禁的射程内，见残余风险 |
-| 工具投毒 | MCP 工具描述与 `inputSchema` 内所有 `description` 先清洗再判定；命中指令样式的工具**不进 `schemas()`、`call()` 直接拒绝**，审计记录 server/tool/字段 | `security/injection.py`、`mcp/client.py` | 描述是模型每轮都会评估的指令位置，由外部进程写入。只清洗不拒绝等于把「谁决定调用什么」交给被投毒的文本；运营者仍能在面板看到该工具与被拒原因（`suspicious_tools`） |
+| 工具投毒 | MCP 工具描述与 `inputSchema` 内所有 `description` 先清洗再判定；命中指令样式的工具**不进 `schemas()`、`call()` 直接拒绝**，审计记录 server/tool/字段；审批锚定**原始元数据的规范化摘要**（`pinned_tools_digest`），漂移即 `mcp_tool_metadata_drift` + 拒绝 | `security/injection.py`、`mcp/client.py` | 描述是模型每轮都会评估的指令位置，由外部进程写入。只清洗不拒绝等于把「谁决定调用什么」交给被投毒的文本；批准后修改定义也会被摘要比对抓住（CVE-2025-54136），运营者仍能在面板看到该工具与被拒原因（`suspicious_tools`） |
 | 插件供应链 | 批准时记录**代码内容摘要**，加载前比对**且导入后再比对一次**；`block` 默认、`warn`/`off` 可配 | `plugins/integrity.py`、`plugins/loader.py` | 此前只记录 manifest 摘要，换 `main.py` 仍算已批准；只查一次则「查过的字节」不一定是「跑起来的字节」（S-PLUG-06） |
 | 插件逃逸原语 | 源码审计只有**一份**禁用属性表：含 `__traceback__`/`tb_frame`/`tb_next`/`f_back`/`f_builtins`/`f_code`/`__self__`/`__getattribute__` 与类/模块遍历名；`code.run` 不依赖 Python 级 blocklist，边界是容器 | `plugins/audit.py`、`ai/code_exec.py` | PYSEC-2026-486 的「主路径 30+、子进程 11」双表漂移在本仓没有对象；CVE-2026-40158 的 `type.__getattribute__` 跳板已随 `__getattribute__` 一并禁用。静态审计只挡源码里写出的名字，计算出的名字靠导入钩子与进程边界——不声称能枚举所有绕过 |
 | 宿主启动的程序名 | 系统程序用绝对路径：`system_tool("taskkill")` → `%SYSTEMROOT%\System32`；`docker`/`podman` 用 `shutil.which` 的结果执行；桌面壳 `taskkill` 同理 | `core/exec_paths.py`、`plugins/isolation.py`、`ai/code_exec.py`、`protocol/napcat.py`、`desktop/src-tauri/src/main.rs` | 裸名由加载器解析；Windows 搜索顺序在 System32/PATH 之前包含**当前目录**（Dart 的 PATH-current-dir 类）。「在 PATH 上」不说明会跑哪份字节；检查过的路径就是执行的路径 |
