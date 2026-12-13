@@ -136,6 +136,15 @@ class Settings(BaseSettings):
     """Path the client connects to. Informational for the panel; the server accepts
     the socket first and then authenticates, so a wrong path is a client-side mistake."""
 
+    onebot_allow_query_token: bool = False
+    """Allow OneBot peers to present the token as ``?access_token=`` instead of a header.
+
+    Off by default: a token in the URL is recorded by proxy logs, CDN caches, shell
+    history and browser history. It exists only because some OneBot implementations
+    cannot set an ``Authorization`` header in reverse mode; turn it on for those, never
+    as a convenience.
+    """
+
     onebot_gateway_token: SecretStr = SecretStr("")
     """Bearer token shared with the OneBot client.
 

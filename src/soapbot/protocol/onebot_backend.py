@@ -29,7 +29,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import hmac
 import json
 import logging
 import os
@@ -40,6 +39,7 @@ from urllib.parse import urlsplit
 from websockets.asyncio.client import connect as ws_connect
 from websockets.asyncio.server import serve as ws_serve
 
+from soapbot.core import ws_auth
 from soapbot.core.jsonguard import depth_of
 from soapbot.protocol import contract
 from soapbot.protocol.end_service import ProtocolBackend, ProtocolEndService
@@ -53,6 +53,9 @@ ALLOW_REMOTE_ENV = "SOAPBOT_ONEBOT_ALLOW_REMOTE"
 #: OneBot implementations only implement this direction, and refusing to support it
 #: made "use OneBot" mean "find a runtime that dials out". 0/empty = forward mode.
 REVERSE_PORT_ENV = "SOAPBOT_ONEBOT_REVERSE_PORT"
+#: Opt-in: admit ``?access_token=`` on the reverse listener for runtimes that cannot set
+#: a header. Off by default because URLs are logged and cached.
+ALLOW_QUERY_TOKEN_ENV = "SOAPBOT_ONEBOT_ALLOW_QUERY_TOKEN"
 DEFAULT_URL = "ws://127.0.0.1:3001"
 ACTION_TIMEOUT = 20.0
 RECONNECT_INITIAL = 1.0
@@ -247,10 +250,20 @@ class OneBot11Backend(ProtocolBackend):
         *,
         token: str = "",
         allow_remote: bool | None = None,
+        allow_query_token: bool | None = None,
         action_timeout: float = ACTION_TIMEOUT,
     ) -> None:
         self.url = (url or os.environ.get(URL_ENV, "") or DEFAULT_URL).strip()
         self.token = (token or os.environ.get(TOKEN_ENV, "")).strip()
+        #: Off by default: query strings survive in proxy logs and history. OneBot
+        #: implementations that can only send ``?access_token=`` must opt in.
+        if allow_query_token is None:
+            allow_query_token = os.environ.get(ALLOW_QUERY_TOKEN_ENV, "").strip() in (
+                "1",
+                "true",
+                "yes",
+            )
+        self.allow_query_token = allow_query_token
         if allow_remote is None:
             allow_remote = os.environ.get(ALLOW_REMOTE_ENV, "").strip() in ("1", "true", "yes")
         self.allow_remote = allow_remote
@@ -385,35 +398,27 @@ class OneBot11Backend(ProtocolBackend):
             max_size=contract.MAX_FRAME_BYTES,
             ping_interval=30,
             ping_timeout=30,
+            # Refused during the upgrade; the handler re-checks.
+            process_request=lambda connection, request: ws_auth.reject_handshake(
+                connection, request, self.token, allow_query=self.allow_query_token
+            ),
         )
         self._listening.set()
         logger.info("onebot reverse listener on 127.0.0.1:%d", self.reverse_port)
 
     def _reverse_authorized(self, ws: Any) -> bool:
-        """Constant-time token check over the header or the query string.
+        """Shared header/query check.
 
-        The query string is accepted here because that is how OneBot clients send it in
-        reverse mode; the header is preferred and checked first.
+        The query string is only read when ``allow_query_token`` was set: OneBot clients
+        that cannot set a header are the reason the opt-in exists, not the default.
         """
-        expected = f"Bearer {self.token}"
         request = getattr(ws, "request", None)
-        header = ""
-        path = ""
-        if request is not None:
-            header = request.headers.get("Authorization", "")
-            path = request.path or ""
-        if header:
-            return hmac.compare_digest(header.encode(), expected.encode())
-        supplied = ""
-        if "?" in path:
-            for part in path.split("?", 1)[1].split("&"):
-                key, _, value = part.partition("=")
-                if key == "access_token":
-                    supplied = value
-                    break
-        if not supplied:
-            return False
-        return hmac.compare_digest(supplied.encode(), self.token.encode())
+        headers = getattr(request, "headers", None) if request is not None else None
+        path = str(getattr(request, "path", "") or "") if request is not None else ""
+        allowed, _reason = ws_auth.request_authorized(
+            headers, path, self.token, allow_query=self.allow_query_token
+        )
+        return allowed
 
     async def _connect(self) -> None:
         await self._close_ws()

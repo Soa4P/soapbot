@@ -4200,6 +4200,12 @@
           "name": "控制面第三增量（只读）：UIA 控件树枚举 + 窗口白名单",
           "status": "done",
           "note": "用户拍板只做只读控件树。已落地：soapbot uia list / tree；三道门（UIA_ENABLED、SCREEN_DEDICATED_MACHINE 同名、UIA_WINDOW_ALLOWLIST 非空且命中标题或 exe）；固定上限 depth 4 / 200 节点 / 名称 120 字符；控制字符折叠；句柄消失拒绝不顶替；ComtypesBackend 依赖可选 soapbot[uia]，测试用假树覆盖门/白名单/上限/净化，不启动真实 UIA。不做注入/窗口绑定/浏览器通道。测试 +12。"
+        },
+        {
+          "id": "a27-t3",
+          "name": "WS 认证收敛：三个 WS 服务共用一个共享函数，握手阶段拒绝，默认不接受 URL token",
+          "status": "done",
+          "note": "2026-12-13，按外部 CVE 分析（PYSEC-2026-3642 / CVE-2026-53869 同类结构）核实后落地。新增 core/ws_auth.py：头解析、查询串策略、常量时间比较、process_request 握手拒绝只存在一份；OneBot 网关、反向监听、协议端三处接入，handler 检查保留为纵深。默认只认 Authorization 头，query token 需显式开启（SOAPBOT_ONEBOT_ALLOW_QUERY_TOKEN / adapters.yaml allow_query_token）；未鉴权在升级阶段回 401 而不是 101+1008。服务令牌无 exp/角色，文档写明与用户令牌路径（api/auth.py）不混用。测试新增 test_ws_auth.py 12 项，相关 WS 测试同步更新。"
         }
       ],
       "goal": "把用户拍板的两项增量落成可验收的交付物，而不是继续挂在待拍板清单里"
@@ -4343,7 +4349,7 @@
     }
   ],
   "verification": {
-    "pytest": "3206 passed, 22 skipped",
+    "pytest": "3218 passed, 22 skipped",
     "ruff": "All checks passed",
     "contrast": "PASS（14 组色对）",
     "deploy_check": "静态 0 阻断 / 1 告警 / 36 通过（共 37 条 finding，含安装/部署层安全属性门禁）；真机容器部署 2026-10-30 实测通过（deploy-layer.md §8.1）",

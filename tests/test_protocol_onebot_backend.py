@@ -325,32 +325,40 @@ async def _wait_for_ws(backend: OneBot11Backend, timeout: float = 2.0) -> None:
 
 
 async def test_reverse_mode_rejects_a_missing_or_wrong_token() -> None:
-    from websockets.exceptions import ConnectionClosed
+    from websockets.exceptions import InvalidStatus
 
     backend = OneBot11Backend("ws://127.0.0.1:1", token=ONEBOT_TOKEN)
     backend.reverse_port = _free_port()
     await backend._start_reverse()
     await _wait_listening(backend)
     try:
-        for target in (
-            f"ws://127.0.0.1:{backend.reverse_port}/",
-            f"ws://127.0.0.1:{backend.reverse_port}/?access_token=nope",
+        for url, headers in (
+            (f"ws://127.0.0.1:{backend.reverse_port}/", None),
+            (
+                f"ws://127.0.0.1:{backend.reverse_port}/?access_token=nope",
+                None,
+            ),
+            (
+                f"ws://127.0.0.1:{backend.reverse_port}/",
+                {"Authorization": "Bearer nope"},
+            ),
         ):
-            ws = await connect(target)
-            with pytest.raises(ConnectionClosed) as closed:
-                await ws.recv()
-            assert closed.value.rcvd is not None and closed.value.rcvd.code == 1008
+            # Refused during the upgrade: the peer gets 401 and never a WebSocket.
+            with pytest.raises(InvalidStatus) as rejected:
+                await connect(url, additional_headers=headers)
+            assert rejected.value.response.status_code == 401
     finally:
         await backend.stop()
 
 
-async def test_reverse_mode_accepts_a_query_token_and_serves_actions() -> None:
+async def test_reverse_mode_accepts_a_bearer_header_and_serves_actions() -> None:
     backend = OneBot11Backend("ws://127.0.0.1:1", token=ONEBOT_TOKEN)
     backend.reverse_port = _free_port()
     await backend._start_reverse()
     await _wait_listening(backend)
     ws = await connect(
-        f"ws://127.0.0.1:{backend.reverse_port}/?access_token={ONEBOT_TOKEN}"
+        f"ws://127.0.0.1:{backend.reverse_port}/",
+        additional_headers={"Authorization": f"Bearer {ONEBOT_TOKEN}"},
     )
     try:
         await _wait_for_ws(backend)
@@ -387,12 +395,14 @@ async def test_a_second_reverse_connection_is_refused() -> None:
     await backend._start_reverse()
     await _wait_listening(backend)
     first = await connect(
-        f"ws://127.0.0.1:{backend.reverse_port}/?access_token={ONEBOT_TOKEN}"
+        f"ws://127.0.0.1:{backend.reverse_port}/",
+        additional_headers={"Authorization": f"Bearer {ONEBOT_TOKEN}"},
     )
     try:
         await _wait_for_ws(backend)
         second = await connect(
-            f"ws://127.0.0.1:{backend.reverse_port}/?access_token={ONEBOT_TOKEN}"
+            f"ws://127.0.0.1:{backend.reverse_port}/",
+            additional_headers={"Authorization": f"Bearer {ONEBOT_TOKEN}"},
         )
         with pytest.raises(ConnectionClosed) as closed:
             await second.recv()
@@ -421,7 +431,8 @@ async def test_reverse_mode_does_not_start_the_outbound_reconnect_loop() -> None
     start = asyncio.create_task(backend.start(_End()))
     await _wait_listening(backend)
     ws = await connect(
-        f"ws://127.0.0.1:{backend.reverse_port}/?access_token={ONEBOT_TOKEN}"
+        f"ws://127.0.0.1:{backend.reverse_port}/",
+        additional_headers={"Authorization": f"Bearer {ONEBOT_TOKEN}"},
     )
     try:
         await _wait_for_ws(backend)
@@ -463,7 +474,8 @@ async def test_a_disconnected_runtime_is_no_longer_reported_as_connected() -> No
     await backend._start_reverse()
     await _wait_listening(backend)
     ws = await connect(
-        f"ws://127.0.0.1:{backend.reverse_port}/?access_token={ONEBOT_TOKEN}"
+        f"ws://127.0.0.1:{backend.reverse_port}/",
+        additional_headers={"Authorization": f"Bearer {ONEBOT_TOKEN}"},
     )
     try:
         await _wait_for_ws(backend)

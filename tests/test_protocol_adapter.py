@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-from websockets.exceptions import ConnectionClosed
+from websockets.exceptions import InvalidStatus
 
 import soapbot.adapters.protocol_v1 as protocol_v1
 from soapbot.adapters import create
@@ -117,8 +117,11 @@ async def test_a_wrong_token_fails_the_handshake() -> None:
     await end.start()
     adapter = ProtocolV1Adapter(access_token="wrong", ws_url=end.url, reconnect=False)
     try:
-        with pytest.raises(ConnectionClosed):
+        # Refused during the upgrade: 401 (InvalidStatus), not a 101 whose connection
+        # closes immediately. The peer never reached the message loop.
+        with pytest.raises(InvalidStatus) as rejected:
             await adapter.start()
+        assert rejected.value.response.status_code == 401
         assert adapter.health.online is False
     finally:
         await adapter.stop()

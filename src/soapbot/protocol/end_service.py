@@ -44,6 +44,7 @@ from typing import Any
 from websockets.asyncio.server import Server, ServerConnection, serve
 from websockets.exceptions import ConnectionClosed
 
+from soapbot.core import ws_auth
 from soapbot.protocol import contract
 
 logger = logging.getLogger(__name__)
@@ -145,6 +146,10 @@ class ProtocolEndService:
                 self.port,
                 max_size=contract.MAX_FRAME_BYTES,
                 ping_interval=None,
+                # Header-only bearer, refused during the upgrade. The handler re-checks.
+                process_request=lambda connection, request: ws_auth.reject_handshake(
+                    connection, request, self.token, allow_query=False
+                ),
             )
         except BaseException:
             # The backend already started (it may be holding a websocket, a task or a

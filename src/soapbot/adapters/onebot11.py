@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import hmac
 import json
 import logging
 import random
@@ -29,6 +28,7 @@ from typing import Any
 from websockets.asyncio.client import connect as ws_connect
 from websockets.asyncio.server import serve as ws_serve
 
+from soapbot.core import ws_auth
 from soapbot.core.adapter import Adapter, AdapterMeta, Capability
 from soapbot.core.message import (
     EventType,
@@ -151,6 +151,7 @@ class OneBot11Adapter(Adapter):
         access_token: str = "",
         reconnect: bool = True,
         allow_unauthenticated_reverse: bool = False,
+        allow_query_token: bool = False,
     ) -> None:
         super().__init__()
         self.account_id = account_id
@@ -161,6 +162,9 @@ class OneBot11Adapter(Adapter):
         self.access_token = access_token
         self.reconnect = reconnect
         self.allow_unauthenticated_reverse = allow_unauthenticated_reverse
+        #: Off by default: query strings end up in proxy logs and history. Reverse-mode
+        #: OneBot implementations that cannot set a header can be admitted by opting in.
+        self.allow_query_token = allow_query_token
 
         self._ws: Any = None
         self._reader_task: asyncio.Task[Any] | None = None
@@ -447,36 +451,36 @@ class OneBot11Adapter(Adapter):
                     self._ws = None
                 self.health.online = False
 
-        self._server = await ws_serve(handler, self.host, self.port, max_size=16 * 1024 * 1024)
+        self._server = await ws_serve(
+            handler,
+            self.host,
+            self.port,
+            max_size=16 * 1024 * 1024,
+            # Refuse the upgrade itself when a token is configured; the handler check
+            # below stays as defence in depth. No token means the explicit
+            # unauthenticated opt-in path, which must not be rejected here.
+            process_request=(
+                lambda connection, request: ws_auth.reject_handshake(
+                    connection, request, self.access_token,
+                    allow_query=self.allow_query_token,
+                )
+                if self.access_token
+                else None
+            ),
+        )
         logger.info("onebot11 reverse listening on %s:%s", self.host, self.port)
 
     def _client_authorized(self, ws: Any) -> bool:
-        """Constant-time token comparison over header or query string."""
+        """Shared header/query check; the handler re-runs it after the upgrade."""
         if not self.access_token:
-            return False
-        header = ""
+            return self.allow_unauthenticated_reverse
         request = getattr(ws, "request", None)
-        if request is not None:
-            try:
-                header = request.headers.get("Authorization", "") or ""
-            except Exception:  # pragma: no cover - defensive
-                header = ""
-
-        token = ""
-        if header.lower().startswith("bearer "):
-            token = header[7:].strip()
-        if not token and request is not None:
-            try:
-                from urllib.parse import parse_qs
-
-                qs = parse_qs(request.path.split("?", 1)[1] if "?" in request.path else "")
-                token = (qs.get("access_token") or [""])[0]
-            except Exception:  # pragma: no cover - defensive
-                token = ""
-
-        if not token:
-            return False
-        return hmac.compare_digest(token, self.access_token)
+        headers = getattr(request, "headers", None) if request is not None else None
+        path = str(getattr(request, "path", "") or "") if request is not None else ""
+        allowed, _reason = ws_auth.request_authorized(
+            headers, path, self.access_token, allow_query=self.allow_query_token
+        )
+        return allowed
 
     async def stop(self) -> None:
         self._closed = True
