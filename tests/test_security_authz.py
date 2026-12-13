@@ -250,9 +250,21 @@ async def test_reverse_ws_token_checks() -> None:
             _WS(_Req({"Authorization": "Bearer tok123"}))
         ) is True
         assert adapter._client_authorized(_WS(_Req({"Authorization": "Bearer wrong"}))) is False
-        # OneBot implementations commonly pass the token in the query string.
-        assert adapter._client_authorized(_WS(_Req({}, "/?access_token=tok123"))) is True
+        # OneBot implementations sometimes pass the token in the query string, but a URL
+        # is recorded by proxy logs and caches, so the default refuses it; a deployment
+        # with such a client opts in explicitly.
+        assert adapter._client_authorized(_WS(_Req({}, "/?access_token=tok123"))) is False
         assert adapter._client_authorized(_WS(_Req({}, "/?access_token=nope"))) is False
+        opted_in = OneBot11Adapter(
+            account_id="10000",
+            mode="reverse",
+            host="127.0.0.1",
+            port=0,
+            access_token="tok123",
+            allow_query_token=True,
+        )
+        assert opted_in._client_authorized(_WS(_Req({}, "/?access_token=tok123"))) is True
+        assert opted_in._client_authorized(_WS(_Req({}, "/?access_token=nope"))) is False
         assert adapter._client_authorized(object()) is False
     finally:
         await adapter.stop()

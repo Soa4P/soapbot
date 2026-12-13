@@ -185,13 +185,18 @@ async def test_gateway_refuses_to_bridge_an_onebot_adapter() -> None:
     assert "onebot11" in str(raised.value)
 
 
-def test_authorization_accepts_bearer_and_query_but_not_a_wrong_token() -> None:
+def test_authorization_accepts_a_bearer_token_and_rejects_query_tokens_by_default() -> None:
     gateway = OneBot11Gateway(_FakeAdapter(), access_token="secret")
 
     assert gateway._authorized(_FakeWs(headers={"Authorization": "Bearer secret"})) is True
-    assert gateway._authorized(_FakeWs(path="/onebot/v11/ws?access_token=secret")) is True
+    # A token in the URL survives in proxy logs, CDN caches and history: refused unless
+    # the operator opts in for a client that cannot set a header.
+    assert gateway._authorized(_FakeWs(path="/onebot/v11/ws?access_token=secret")) is False
     assert gateway._authorized(_FakeWs(headers={"Authorization": "Bearer nope"})) is False
     assert gateway._authorized(_FakeWs()) is False
+
+    opted_in = OneBot11Gateway(_FakeAdapter(), access_token="secret", allow_query_token=True)
+    assert opted_in._authorized(_FakeWs(path="/onebot/v11/ws?access_token=secret")) is True
 
 
 def test_a_connection_on_another_path_is_refused() -> None:

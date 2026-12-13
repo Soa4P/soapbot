@@ -401,6 +401,7 @@ async def _start_onebot_gateway(runtime: Any) -> None:
         host=settings.onebot_gateway_host,
         port=settings.onebot_gateway_port,
         path=settings.onebot_gateway_path,
+        allow_query_token=settings.onebot_allow_query_token,
     )
     try:
         await gateway.start()

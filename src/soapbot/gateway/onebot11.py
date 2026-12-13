@@ -20,16 +20,15 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import hmac
 import json
 import logging
 from collections.abc import Callable
 from typing import Any
-from urllib.parse import parse_qs
 
 from websockets.asyncio.server import serve as ws_serve
 from websockets.exceptions import ConnectionClosed
 
+from soapbot.core import ws_auth
 from soapbot.core.adapter import Adapter
 from soapbot.core.message import IncomingMessage
 from soapbot.gateway.actions import ActionError, dispatch
@@ -62,6 +61,7 @@ class OneBot11Gateway:
         max_clients: int = DEFAULT_MAX_CLIENTS,
         max_size: int = DEFAULT_MAX_SIZE,
         actions_per_minute: int = DEFAULT_ACTIONS_PER_MINUTE,
+        allow_query_token: bool = False,
     ) -> None:
         self.adapter = adapter
         self.access_token = access_token
@@ -71,6 +71,10 @@ class OneBot11Gateway:
         self.max_clients = max_clients
         self.max_size = max_size
         self.actions_per_minute = actions_per_minute
+        #: Off by default: a token in the query string survives in proxy logs, CDN
+        #: caches and browser history. A OneBot client that cannot set a header can be
+        #: admitted by opting in for this gateway.
+        self.allow_query_token = allow_query_token
         self._audit_log = audit or get_audit_log()
         self._clients: set[Any] = set()
         self._server: Any = None
@@ -93,6 +97,12 @@ class OneBot11Gateway:
             self.host,
             self.port,
             max_size=self.max_size,
+            # Refused during the HTTP upgrade, not after a 101 + close: the peer never
+            # reaches the message loop. The handler checks again (defence in depth).
+            process_request=lambda connection, request: ws_auth.reject_handshake(
+                connection, request, self.access_token,
+                allow_query=self.allow_query_token,
+            ),
         )
         self._unsubscribe = self.adapter.on_event(self._on_event)
         logger.info(
@@ -133,24 +143,13 @@ class OneBot11Gateway:
         return path.split("?", 1)[0] == self.path
 
     def _authorized(self, ws: Any) -> bool:
-        if not self.access_token:
-            return False
         request = getattr(ws, "request", None)
-        token = ""
-        if request is not None:
-            headers = getattr(request, "headers", None)
-            header = ""
-            if headers is not None:
-                with contextlib.suppress(Exception):
-                    header = headers.get("Authorization", "") or ""
-            if header.lower().startswith("bearer "):
-                token = header[7:].strip()
-            if not token:
-                path = getattr(request, "path", "") or ""
-                if "?" in path:
-                    query = parse_qs(path.split("?", 1)[1])
-                    token = (query.get("access_token") or [""])[0]
-        return bool(token) and hmac.compare_digest(token, self.access_token)
+        headers = getattr(request, "headers", None) if request is not None else None
+        path = str(getattr(request, "path", "") or "") if request is not None else ""
+        allowed, _reason = ws_auth.request_authorized(
+            headers, path, self.access_token, allow_query=self.allow_query_token
+        )
+        return allowed
 
     async def _handler(self, ws: Any) -> None:
         if not self._path_ok(ws):

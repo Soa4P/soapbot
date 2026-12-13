@@ -10,6 +10,23 @@
 
 ## [Unreleased]
 
+### 安全：WS 认证收敛为一个共享函数，默认不接受 URL 里的 token
+
+外部分析（PYSEC-2026-3642 / CVE-2026-53869 的同类结构）指出：WebSocket 路径若各自内联
+实现认证，检查会漂移；HTTP 中间件也不覆盖 WS 升级。本仓核实后：
+
+- 三个 WS 服务（OneBot 网关、反向监听、`soapbot.protocol` 协议端）原本各自解析头/查询串
+  并比较 token。现在统一走 `src/soapbot/core/ws_auth.py`：头解析、查询串策略、常量时间
+  比较、握手拒绝只存在一份；新增 `tests/test_ws_auth.py` 12 项钉住规则。
+- **鉴权提前到握手阶段**：`process_request` 返回 `401`，对端拿不到 101、不进消息循环；
+  handler 里的检查保留为纵深。
+- **默认不接受 `?access_token=`**：完整 URL 会进代理日志、CDN 缓存与历史记录。确实无法
+  设置请求头的 OneBot 实现由操作者显式开启——网关/桥共用
+  `SOAPBOT_ONEBOT_ALLOW_QUERY_TOKEN`，`adapters.yaml` 可用 `allow_query_token: true`。
+- 这些是**服务令牌**（无 `exp`、无角色行），连接期间没有可复查的过期/角色状态；用户令牌
+  的 HTTP/SSE 路径仍在 `api/auth.py`，两者不混用——文档已写明。
+- 本仓没有 MCP OAuth 流程、没有 PyTorch 依赖，对应两条 CVE 不适用；`filelock` 不在依赖里。
+
 ### 依赖：面板开发依赖的 CVE 修复（12 → 5，critical 清零）
 
 全量依赖审计结果（`npm audit` / `pip-audit` / `cargo audit`，2026-12-13）：

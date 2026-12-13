@@ -36,19 +36,19 @@ token 为空时**拒绝启动**，没有「无鉴权但网络隔离」的例外�
 
 ## 连接与鉴权
 
-客户端连接 `ws://127.0.0.1:6700/onebot/v11/ws`，二选一携带 token：
+客户端连接 `ws://127.0.0.1:6700/onebot/v11/ws`，默认只认请求头：
 
 ```http
 Authorization: Bearer <token>
 ```
 
-```
-ws://127.0.0.1:6700/onebot/v11/ws?access_token=<token>
-```
+只有确实无法设置请求头的 OneBot 实现才用 `?access_token=<token>`，并且必须显式开启
+`SOAPBOT_ONEBOT_ALLOW_QUERY_TOKEN=true` —— 完整 URL 会进代理日志、CDN 缓存与历史记录。
 
-token 用常量时间比较；失败会以 `1008 unauthorized` 关闭，并写一条审计（`kind=gateway`,
-`action=connect`, `outcome=deny`），不记录 token 本身。只有配置的 path 会被接受：
-其他路径在鉴权之前就以 `1008 wrong path` 关闭，同样记审计 `deny`（S-MSG-13）。
+token 用常量时间比较；失败在**握手阶段**返回 `401`（对端拿不到 101，也不进入消息循环），
+并写一条审计（`kind=gateway`, `action=connect`, `outcome=deny`），不记录 token 本身。
+只有配置的 path 会被接受：其他路径在鉴权之前就以 `1008 wrong path` 关闭，同样记审计
+`deny`（S-MSG-13）。
 
 ## 信任模型：这是一条内部总线
 

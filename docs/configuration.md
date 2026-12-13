@@ -133,7 +133,7 @@
 | `DEFAULT_LOCALE` | `zh-CN` | 机器人**对群里说话**的语言（拒绝文案、语音标签）。不影响面板，面板按浏览器语言走；人格卡可用 `locale` 逐群覆盖 |
 | `LOG_LEVEL` / `LOG_JSON` | `INFO` / `true` | `LOG_JSON=false` 便于人读终端 |
 
-OneBot 11 网关（阶段二）用四个变量：
+OneBot 11 网关（阶段二）用五个变量：
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
@@ -142,6 +142,7 @@ OneBot 11 网关（阶段二）用四个变量：
 | `ONEBOT_GATEWAY_PORT` | `6700` | 监听端口 |
 | `ONEBOT_GATEWAY_PATH` | `/onebot/v11/ws` | 文档与客户端约定的路径（鉴权在握手后按 token 判断，不按路径） |
 | `ONEBOT_GATEWAY_TOKEN` | 空 | 客户端必须携带的 Bearer token；**为空时网关拒绝启动** |
+| `ONEBOT_ALLOW_QUERY_TOKEN` | `false` | 是否接受 `?access_token=` 形式的 token（网关与 OneBot 桥的反向监听共用）。默认只认 `Authorization` 头：完整 URL 会进代理日志、CDN 缓存与历史记录；只有无法设置头的实现才打开 |
 
 聊天存档有三个端开关，决定 `/api/chat/*` 是否存在；第四个决定这些端能不能**对话**：
 

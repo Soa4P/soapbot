@@ -52,7 +52,16 @@ ok = await self.store.delete_memory(memory_id)
 反向 WebSocket 监听器原本接受任何连上来的客户端。这意味着任意网络对端可以直接讲 OneBot 协议，伪造 `role="owner"`、伪造运营者 QQ 号、伪造白名单群号。**下游所有控制——白名单、角色、作用域——全都建立在"传输层说的是真话"之上。**
 
 修复：
-- 必须携带 `Authorization: Bearer <token>` 或 `?access_token=<token>`，常量时间比较
+- 必须携带 `Authorization: Bearer <token>`，常量时间比较；**默认不接受 `?access_token=`**
+  ——URL 会进代理日志、CDN 缓存与历史记录，只有确实无法设置头的 OneBot 实现才由操作者
+  显式开启（网关 `SOAPBOT_ONEBOT_ALLOW_QUERY_TOKEN` / 适配器 `allow_query_token`）
+- 鉴权在**握手阶段**完成（websockets 的 `process_request` 返回 401），对端拿不到 101，
+  也不进入消息循环；失败仍写审计，不记录 token 本身
+- 三个 WS 服务（OneBot 网关、反向监听、协议端）共用 `core/ws_auth.py` 的同一个函数：
+  头解析、查询串策略、常量时间比较、握手拒绝只存在一份——这是 PYSEC-2026-3642 的教训，
+  「在 WS 里重新实现一遍认证」是检查漂移的开始
+- 这些是**服务令牌**（bot ↔ 协议端 / OneBot 对端），不是用户会话：没有 `exp` 可供连接期间
+  复查，也没有角色行可重载，换 token 需要重启。用户令牌的 HTTP/SSE 路径在 `api/auth.py`
 - 未配置 token 且未显式 `allow_unauthenticated_reverse=True` 时**拒绝启动**
 - 未鉴权时事件标记 `transport_authenticated=False`，`GuardStage` 拒绝授予任何权限
 - 拒绝第二个并发客户端（否则 API 响应会在两个连接间串台）
