@@ -8,8 +8,8 @@
 
 const UPDATE_EVENT = 'soapbot://update'
 
-/** `window.__TAURI__` exists because `withGlobalTauri` is on in tauri.conf.json. */
-const tauri = window.__TAURI__
+/** `tauri-api.js` exposes the two calls this page needs; `withGlobalTauri` is off. */
+const tauri = window.soapbotTauri
 
 const currentEl = document.getElementById('current')
 const statusEl = document.getElementById('status')
@@ -104,7 +104,7 @@ function draw(status) {
 /** Ask the shell to change the state. A refusal is shown, not swallowed. */
 async function request(command) {
   try {
-    await tauri.core.invoke(command)
+    await tauri.invoke(command)
   } catch (error) {
     console.error(`${command} failed`, error)
     statusEl.textContent = '这一下没有生效，请再试一次。'
@@ -112,7 +112,7 @@ async function request(command) {
 }
 
 async function init() {
-  if (!tauri?.core?.invoke) {
+  if (!tauri?.invoke) {
     statusEl.textContent = '这个页面只在 soapbot 桌面壳里可用。'
     return
   }
@@ -121,7 +121,7 @@ async function init() {
   // slower to update, but the outcome is still shown.
   let live = false
   try {
-    const unlisten = await tauri.event?.listen?.(UPDATE_EVENT, (event) => draw(event.payload))
+    const unlisten = await tauri.listen?.(UPDATE_EVENT, (event) => draw(event.payload))
     // A missing event API does not throw here — the optional chain yields undefined — so
     // only a subscription that was really handed back counts, and the rest keep polling.
     live = typeof unlisten === 'function'
@@ -132,7 +132,7 @@ async function init() {
   // After the listener is registered, never before: anything that changed in between is
   // in this answer, and `seq` settles the order.
   try {
-    draw(await tauri.core.invoke('update_status'))
+    draw(await tauri.invoke('update_status'))
   } catch (error) {
     console.error('update status unavailable', error)
     statusEl.textContent = '读不到更新状态。'
@@ -141,7 +141,7 @@ async function init() {
   if (!live) {
     setInterval(async () => {
       try {
-        draw(await tauri.core.invoke('update_status'))
+        draw(await tauri.invoke('update_status'))
       } catch (error) {
         console.error('update status poll failed', error)
       }
