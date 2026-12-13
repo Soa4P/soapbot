@@ -10,6 +10,20 @@
 
 ## [Unreleased]
 
+### 新增：协议端示例骨架（`examples/protocol_backend/`）
+
+用户拍板「我出示例骨架」。给个人号协议端一份**可运行、不含登录实现**的
+`ProtocolBackend`：内存假平台 + 四个契约方法 + 事件翻译，`--backend
+examples.protocol_backend.example_backend:ExampleBackend` 直接启动，随后可用
+`check_protocol_conformance.py` 跑一致性套件。
+
+- 只声明真能发的段类型（`send.text` + 三个读动作），不承诺 `image/at/reply/record/file`；
+- 事件必须经 `end.publish_message`（由服务做校验与 `seq`），后端不碰 socket；
+- 放在主仓库而非插件仓：它 `import soapbot.protocol`、运行在协议端进程里，与插件宿主
+  不是同一个信任边界；
+- `tests/test_protocol_example_backend.py` 用服务自己的 `module:Class` 加载方式钉住示例，
+  文档 `docs/protocol-end.md` 给出启动与验收命令。
+
 ### 新增：备份归档的可选静态加密（`SOAPBOT_BACKUP_PASSPHRASE`）
 
 备份归档里有 `secret.key`、`jwt.key` 与 `.env`——它是主密钥，不是普通数据。以前只有

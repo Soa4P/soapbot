@@ -85,6 +85,23 @@ python -m soapbot.protocol.end_service \
 `--backend` 会 import 你指定的模块——这是执行操作者代码，属于自研后端的预期行为；
 单元文件因此带了沙箱。
 
+### 完整可运行示例
+
+[`examples/protocol_backend/`](../examples/protocol_backend/README.md) 是一份能直接启动、
+能跑一致性套件的骨架：内存假平台 + 四个契约方法 + 事件翻译，**不含任何 QQ 登录实现**，
+也不捆绑第三方协议端。它演示了「要替换哪三处」与「哪些事不该在这里做」：
+
+```bash
+SOAPBOT_PROTOCOL_TOKEN=... \
+  python -m soapbot.protocol.end_service --port 6701 \
+  --backend examples.protocol_backend.example_backend:ExampleBackend
+python scripts/check_protocol_conformance.py \
+  --url ws://127.0.0.1:6701/v1 --token "$SOAPBOT_PROTOCOL_TOKEN"
+```
+
+`tests/test_protocol_example_backend.py` 用服务自己的 `module:Class` 加载方式钉住它：
+示例能加载、四个方法返回文档形状、只声明真能发的段类型、发布必须经由 `end`。
+
 ## systemd 安装
 
 ```bash
