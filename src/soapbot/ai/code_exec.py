@@ -137,11 +137,16 @@ class CodeRunTool:
             return "错误：code 不能为空。"
         if len(code.encode("utf-8")) > 32 * 1024:
             return "错误：code 超过 32 KiB。"
-        if shutil.which(self.runtime) is None:
+        runtime = shutil.which(self.runtime)
+        if runtime is None:
             return "错误：容器运行时不可用。"
 
         name = f"soapbot-code-{uuid.uuid4().hex[:12]}"
         argv = self._command(language, name, code)
+        # The path that was *checked* is the one executed. A bare name is resolved
+        # again by the loader, and on Windows that search includes the current
+        # directory — the Dart PATH-current-dir class.
+        argv[0] = runtime
         started = time.monotonic()
         proc = None
         try:
@@ -166,7 +171,7 @@ class CodeRunTool:
             # --rm removes it if it did exit.
             with contextlib.suppress(Exception):
                 kill = await asyncio.create_subprocess_exec(
-                    self.runtime, "rm", "-f", name,
+                    runtime, "rm", "-f", name,
                     stdout=asyncio.subprocess.DEVNULL,
                     stderr=asyncio.subprocess.DEVNULL,
                 )

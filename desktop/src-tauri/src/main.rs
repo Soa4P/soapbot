@@ -290,7 +290,19 @@ fn stop_backend(child: &mut Child) {
     #[cfg(windows)]
     {
         // `/T` is the whole point: the onefile bootloader's interpreter is a child.
-        let _ = Command::new("taskkill")
+        //
+        // Absolute path on purpose: a bare "taskkill" is resolved by the loader, and
+        // the Windows search order includes the current directory — a file dropped in
+        // whatever folder the shell was started from would run instead. (`SystemRoot`
+        // is one of the variables the service manager always sets.)
+        let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
+        let taskkill = PathBuf::from(system_root).join("System32").join("taskkill.exe");
+        let program = if taskkill.is_file() {
+            taskkill.as_os_str().to_os_string()
+        } else {
+            std::ffi::OsString::from("taskkill")
+        };
+        let _ = Command::new(program)
             .args(["/PID", &pid, "/T", "/F"])
             .stdout(Stdio::null())
             .stderr(Stdio::null())

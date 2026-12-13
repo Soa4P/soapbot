@@ -38,6 +38,7 @@ from typing import Any
 import httpx
 
 from soapbot.config import settings
+from soapbot.core.exec_paths import resolved
 from soapbot.net import build_timeout, outbound_client
 
 logger = logging.getLogger(__name__)
@@ -83,7 +84,7 @@ def docker_available() -> bool:
     if not shutil.which("docker"):
         return False
     probe = subprocess.run(
-        ["docker", "version", "--format", "{{.Server.Version}}"],
+        [resolved("docker"), "version", "--format", "{{.Server.Version}}"],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -95,7 +96,7 @@ def docker_available() -> bool:
 
 def _docker(*args: str, timeout: float = STATUS_TIMEOUT) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        ["docker", *args],
+        [resolved("docker"), *args],
         capture_output=True,
         text=True,
         encoding="utf-8",

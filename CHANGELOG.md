@@ -10,6 +10,28 @@
 
 ## [Unreleased]
 
+### 安全：宿主启动的系统程序改用绝对路径（`taskkill` / `docker`）
+
+外部材料里的「Dart 的 PATH 把当前目录排在前面」是一条持续模式：**裸程序名由加载器解析，
+不由我们解析**。Windows 的搜索顺序在 `System32`/`PATH` 之前包含**当前目录**，所以进程
+启动时所在目录里放一个同名 exe，就会执行它——「这个程序在 PATH 上」并不说明会跑哪一份字节。
+
+本仓有三处这样的裸名调用，已修：
+
+- `plugins/isolation.py` 结束卡住的插件 worker 时的 `taskkill`；
+- `ai/code_exec.py` 的 `docker`/`podman`（先 `which` 存在性检查，却把裸名交给
+  `create_subprocess_exec` 再解析一次）；
+- `protocol/napcat.py` 的 `docker`（同样先查后裸名执行）；
+- 桌面壳 `main.rs` 的 `taskkill`（Rust `Command::new("taskkill")`，Windows 同样先查当前目录）。
+
+新增 `core/exec_paths.py`：`system_tool("taskkill")` 固定到 `%SYSTEMROOT%\System32`，
+`resolved("docker")` 返回 `shutil.which` 的结果——**检查过的字符串就是执行的字符串**。
+Rust 侧用 `%SystemRoot%\System32\taskkill.exe`，文件不存在才回退到裸名。MCP 命令本来就
+先 `shutil.which` 再用绝对路径执行，未改。
+
+测试：`tests/test_exec_paths.py` 6 项（System32 固定、`resolved` 返回绝对路径、三个旧
+调用点的裸名不得回归、`code.run` 的 `argv[0]` 必须是 `which` 返回的路径）。
+
 ### 安全：数据库连接串在日志与 CLI 输出中脱敏；归档/移动端/传输层复核
 
 - **真缺陷（已修）**：`soapbot migrate` 在非 SQLite URL 时把 `SOAPBOT_DB_URL` 原样

@@ -97,6 +97,7 @@
 | 数据目录对本地其他用户不可写 | `security/posture.py`（`deploy.data_dir_mode`，递归到子目录与文件）、`scripts/bootstrap.py`（安装时 `0700`） | `test_posture.py` 新增 8 项（顶层 world/group/owner-only、子目录 world-writable → FAIL、文件 world-writable → FAIL、子目录 group-writable → WARN、目录缺失判 UNKNOWN、报告里确实包含这条检查） | 堵 SQLite `-wal`/`-journal` 侧车文件替换（CVE-2026-112940 同类：能写目录的本地用户可让被替换的日志在下次打开时重放）；`0700` 下非属主无法 rename/unlink，因此不需要粘滞位；侧车替换要的是**数据库所在目录**的 rename 权限，所以检查递归到子目录；保留 WAL 的并发契约，不改 `journal_mode=DELETE`，也从不做运行时 journal 模式切换（只在 `init()` 设一次，没有降级路径）；`filelock` 不是本仓依赖 | **仅自动** |
 | 记忆归属、SQLite 隔离、取消语义与投毒工具 | `memory/stages.py`（`_owns_scope`）、`memory/store.py`（带作用域的删除）、`memory/db.py`、`mcp/client.py`（`schemas`/`call`） | `test_memory_delete_api.py` 新增 5 项（本人私聊可写、群作用域模仿 `:private:<uid>` 被拒、他人私聊被拒、owner 可/admin 只读不可写、删除语句的作用域不匹配/空集合均拒且匹配才删）；`test_db_concurrency.py` 新增 1 项（运行时 `PRAGMA read_uncommitted = 0` 且源码零出现）；`test_mcp_tool_poisoning.py` 改/增 2 项（投毒工具不进 `schemas` 且 `suspicious_tools` 计数、按名字调用被拒且未触达 `call_tool`；干净工具仍提供）；`test_posture.py` +3（SQLite 3.49.1 → WARN、3.54.0 及更高 → PASS、不可解析 → UNKNOWN） | 作用域键固定 `adapter:scene:target` 三段，归属按字段解析（旧 `endswith` 已红绿验证会误放行）；删除把授权写进 `WHERE id AND scope IN (...)`，不再「查完按主键删」；不使用共享缓存/脏读（CVE-2026-51290 不在路径上）；24 处取消站点复核无「吞取消后继续」；MCP 描述命中指令样式时该工具不暴露、不可调用（CVE-2026-54140）；SQLite <3.54.0 由 doctor 报 WARN（FTS5 前缀残留 + CVE-2026-119374，本机 3.49.1，属检测非修复） | **仅自动**（取消为只读复核，未改代码） |
 | 数据库连接串脱敏（日志/CLI） | `memory/db.py`（`redacted_db_url`）、`cli_migrate.py` | `test_db_concurrency.py` 新增 2 项（正常 URL 的密码替换为 `***`、畸形 URL 兜底也不回显密码） | SQLAlchemy 的 URL 字符串带明文密码，`logger.info(url)` 与 `print(f"{url}")` 是独立泄露通道（CVE-2024 系列 `str(engine.URL())` 模式）；`Database.init()` 与 `migrate` 错误提示改走脱敏函数，SQLite 默认路径无凭据不变 | **仅自动** |
+| 宿主启动的系统程序用绝对路径 | `core/exec_paths.py`、`plugins/isolation.py`、`ai/code_exec.py`、`protocol/napcat.py`、`desktop/src-tauri/src/main.rs` | `test_exec_paths.py` 6 项（`taskkill` 固定到 System32 且存在、`resolved` 返回绝对路径或原名、三个旧调用点的裸名不得回归、`code.run` 的 `argv[0]` 必须是 `which` 返回的路径）；Rust 侧 `cargo test` 19 项 | 裸名由加载器解析，Windows 搜索顺序在 System32/PATH 之前包含当前目录（Dart PATH-cwd 类）；`docker`/`podman` 先 `which` 却再交裸名执行的口子一并关掉；MCP 本来就是 `which` 后执行绝对路径 | **仅自动**（Rust 未真机跑更新流程） |
 | 记忆写入「先判后写」（无回滚窗口） | `memory/stages.py`（写入前 `vet_memory`）、`memory/store.py`（`save_summary` 再判一次） | `tests/test_security_e2e.py` 的 `test_poisoned_memory_is_not_persisted`（毒记忆零行）、`tests/test_incremental_fold.py` 的隔离摘要用例（旧摘要保留、水印推进） | 拒绝发生在 insert 之前，不存在 ICML LateGate 描述的「回滚前已对下一轮可见」；组合式/休眠投毒不在单记录门禁射程内（残余风险） | **仅自动** |
 | Ollama 自身部署姿态（文档） | `docs/model-providers.md` | 无自动化用例（部署者侧） | CVE-2026-103663：`/api/pull` 路径遍历 → 重启 root RCE；文档要求 ≥0.35.0、只绑回环、服务账户不得写 `/usr/lib/ollama`、不以 root 运行；本仓不启动/不打包 Ollama，`doctor` 不探测远端版本 | **仅文档** |
 | 协议端示例骨架 | `examples/protocol_backend/example_backend.py`、`docs/protocol-end.md` | `tests/test_protocol_example_backend.py`（5 项：服务按 `module:Class` 加载示例、四个方法返回文档形状、未 start 时拒绝发布、能力不承诺发不出的段类型、文档里的 demo 无客户端也能跑） | 示例不含登录实现、不捆绑第三方协议端；发布经 `end.publish_message`；位置在主仓库（同进程 `import soapbot.protocol`） | **仅自动** |
@@ -147,7 +148,7 @@ python -m soapbot.cli start
 ## 四、复现这套结论
 
 ```bash
-# 全量测试（本机 Windows 基线：3241 passed / 28 skipped；CI 各平台因平台专用
+# 全量测试（本机 Windows 基线：3247 passed / 28 skipped；CI 各平台因平台专用
 # 用例的 skip 数不同，数字不同，以本机为准；另有 1 条 opt-in 的真实 MCP 测试）
 PYTHONPATH=src SOAPBOT_ENABLE_RUNTIME=false python -m pytest -q
 
