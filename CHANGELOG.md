@@ -10,6 +10,23 @@
 
 ## [Unreleased]
 
+### 安全：密钥文件写入拒绝符号链接（`O_NOFOLLOW`）；临时文件与 HTTPEndpoint 复核
+
+- **真改动：secret 写入加 `O_NOFOLLOW`**。`security/files.write_private_file` 与
+  `security/crypto._write_key_file` 都是「以 0600 打开已知最终路径再写」。目录 0700 是
+  主控制（`doctor` 递归检查），但如果权限回退成组/其他可写，一个放在该路径上的符号链接
+  会把密钥写进攻击者选定的文件。现在两者都用
+  `O_WRONLY|O_CREAT|O_TRUNC|O_NOFOLLOW`（平台没有该 flag 时退化），POSIX 上遇到符号链接
+  直接 `ELOOP` 失败。测试 3 项（`tests/test_private_files.py`，POSIX-only）：符号链接被拒、
+  普通文件 0600、Fernet 密钥写入器同样拒绝。
+- **临时文件（不适用/已成立）**：全仓临时写入都用 `tempfile.mkstemp(dir=parent)` 或
+  `NamedTemporaryFile(delete=False)`，没有「先拿可预测路径再 open」的写法；备份、加密、
+  配置写入、QQ 菜单、token 预算与 B 站写面都如此。
+- **Starlette `HTTPEndpoint`（不适用）**：本仓没有 `HTTPEndpoint` 子类，路由全是
+  `@router.get/post/...` 装饰器；没有「非标准方法落到内部辅助方法」的派发面。
+- **Host 头 / 重定向 / pickle / tarfile / WS / Tauri / Jinja2 / MCP OAuth / Ollama**：
+  与 #211–#229 同一结论，本轮无新落点。
+
 ### 安全：WAL checkpoint 串行化（堵 WAL-reset 竞态）；writelines/重定向/文件端点复核
 
 - **真改动：checkpoint 串行化**。SQLite 3.51.3 修复的 WAL-reset 竞态需要**两个连接同时

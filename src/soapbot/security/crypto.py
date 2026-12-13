@@ -102,8 +102,11 @@ class SecretBox:
     def _write_key_file(path: Path, key: bytes) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         # Create with restrictive mode *before* writing, so the key is never
-        # briefly world-readable on a permissive umask.
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        # briefly world-readable on a permissive umask. ``O_NOFOLLOW`` closes the
+        # sibling hazard: a symlink at this known path, in a directory whose
+        # permissions regressed, would otherwise redirect the key write.
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(path, flags, 0o600)
         try:
             os.write(fd, key)
         finally:
