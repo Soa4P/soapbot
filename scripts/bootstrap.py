@@ -310,6 +310,17 @@ def ensure_env(root: Path, python: Path, host: str, port: int) -> Path:
     config_dir = root / "config"
     data_dir.mkdir(exist_ok=True)
     config_dir.mkdir(exist_ok=True)
+    if os.name != "nt":
+        # SQLite trusts the -wal/-journal files next to the database: a local user who
+        # can write this directory can substitute one and have it replayed as committed
+        # transactions. The default umask (022) leaves the directory group/other
+        # readable but not writable, so this is narrow hardening — and it is the leg
+        # that survives a permissive umask or a shared parent group.
+        for directory in (data_dir, config_dir):
+            try:
+                directory.chmod(0o700)
+            except OSError as exc:  # pragma: no cover - filesystem-specific
+                print(f"      could not restrict {directory} to 0700: {exc}")
 
     wanted = {
         "SOAPBOT_HOST": host,

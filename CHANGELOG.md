@@ -27,6 +27,22 @@
   的 HTTP/SSE 路径仍在 `api/auth.py`，两者不混用——文档已写明。
 - 本仓没有 MCP OAuth 流程、没有 PyTorch 依赖，对应两条 CVE 不适用；`filelock` 不在依赖里。
 
+### 安全：数据目录必须只有服务账户可写（SQLite 侧车文件篡改）
+
+SQLite 把 `-wal` / `-journal` 当作**数据库的一部分**：能写数据库所在目录的本地用户
+可以换掉侧车文件，下次打开时那些页会被当作已提交事务重放（CVE-2026-112940 的同类结构）。
+本仓的处置是限制目录写权限，而不是改 `journal_mode=DELETE`——面板读与管线写是并发的，
+`DELETE` 会让读阻塞写，是产品回退。
+
+- 安装器（`scripts/bootstrap.py`，Windows 共用）在 POSIX 上把 `data/` 与 `config/`
+  设为 `0700`；此前只依赖默认 umask，遇到 `0002` 或共享父组时目录是组可写的。
+- 新增部署姿态检查 `deploy.data_dir_mode`（`soapbot doctor` / `make doctor`）：
+  **world-writable 判 FAIL（HIGH）**、group-writable 判 WARN（MEDIUM）、只有属主可写
+  判 PASS，缺失/Windows 判 UNKNOWN（不冒充已验证）。
+- 本仓不依赖 `filelock`，也没有 SQLite 锁文件可校验；单实例用的是启动时检查的 pid 文件。
+  对应建议中的这一条不适用，已写明而不是"看起来做过"。
+- 测试：`tests/test_posture.py` 新增 5 项（world/group/owner-only/缺失/报告接线）。
+
 ### 依赖：面板开发依赖的 CVE 修复（12 → 5，critical 清零）
 
 全量依赖审计结果（`npm audit` / `pip-audit` / `cargo audit`，2026-12-13）：

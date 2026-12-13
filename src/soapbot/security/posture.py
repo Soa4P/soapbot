@@ -249,6 +249,72 @@ def check_key_file_mode(key_path: Path | None) -> Finding:
     )
 
 
+def check_data_dir_mode(data_dir: Path | None) -> Finding:
+    """Who else on this machine can write the directory the database lives in?
+
+    SQLite's WAL and rollback journals are separate files *next to* the database that
+    the library trusts: a substitute ``-wal`` or ``-journal`` is replayed as if it were
+    committed transactions (CVE-2026-112940 and the older "SQLite journal swapping"
+    class). File mode is the control that keeps this out of reach. It is checked here
+    rather than switched to ``journal_mode=DELETE`` because the panel and the pipeline
+    read while the bot writes; serialising them is a product regression, not a fix.
+
+    ``filelock`` is not a dependency of this project, so the "verify the lock file" leg
+    of that advice does not apply. The lock this project uses for single-instance
+    prevention is a pid file checked at startup, not a SQLite lock.
+    """
+    check = "deploy.data_dir_mode"
+    if data_dir is None or not data_dir.exists():
+        return Finding(
+            check=check,
+            status=Status.UNKNOWN,
+            severity=Severity.MEDIUM,
+            detail="data directory not present",
+        )
+    if sys.platform == "win32":  # pragma: no cover - Windows ACLs need a different API
+        return Finding(
+            check=check,
+            status=Status.UNKNOWN,
+            severity=Severity.MEDIUM,
+            detail="Windows: verify the data directory ACL manually",
+            remediation=(
+                f"icacls \"{data_dir}\" /inheritance:r /grant:r \"%USERNAME%:(OI)(CI)F\""
+            ),
+        )
+    mode = data_dir.stat().st_mode
+    if mode & stat.S_IWOTH:
+        return Finding(
+            check=check,
+            status=Status.FAIL,
+            severity=Severity.HIGH,
+            detail=(
+                f"{data_dir} is world-writable (mode {oct(mode & 0o777)}); any local user "
+                "can replace the SQLite -wal/-journal sidecars"
+            ),
+            remediation=f"chmod 700 {data_dir} && chown <service-user> {data_dir}",
+        )
+    if mode & stat.S_IWGRP:
+        return Finding(
+            check=check,
+            status=Status.WARN,
+            severity=Severity.MEDIUM,
+            detail=(
+                f"{data_dir} is group-writable (mode {oct(mode & 0o777)}); every member of "
+                "the owning group can replace the SQLite sidecars"
+            ),
+            remediation=(
+                f"chmod 700 {data_dir}, or make its group exactly the service account's "
+                "with no other members"
+            ),
+        )
+    return Finding(
+        check=check,
+        status=Status.PASS,
+        severity=Severity.HIGH,
+        detail=f"{data_dir} mode {oct(mode & 0o777)} (only the owner can write)",
+    )
+
+
 def check_secrets_in_env() -> Finding:
     """Secrets in the environment leak three ways: ``/proc/<pid>/environ``, crash
     dumps, and ``docker inspect``. They are also what the child-process allowlist is
@@ -872,6 +938,7 @@ def run_posture_checks(
         lambda: check_provider_config(providers_file),
         lambda: check_bind_address(bind_host, in_container=_in_container()),
         lambda: check_key_file_mode(key_path),
+        lambda: check_data_dir_mode(data_dir),
         lambda: check_plugin_dir_writable(plugin_dir),
         check_container,
         check_rootfs_readonly,
