@@ -32,7 +32,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from soapbot.accounts import Account, has_access, list_memberships
 from soapbot.accounts.service import active_account_from_claims
-from soapbot.api.auth import authenticate, require_api_auth
+from soapbot.api.auth import authenticate, enforce_trusted_origin, require_api_auth
 from soapbot.config import settings
 
 logger = logging.getLogger(__name__)
@@ -295,6 +295,7 @@ async def _recheck_stream_access(request: Request, session_key: str) -> bool:
     membership. Each poll tick re-runs the same checks and ends the stream on failure.
     """
     try:
+        enforce_trusted_origin(request)
         fresh = authenticate(request)
         account = await _account(request, fresh)
         await _require_session(request, account, session_key)
@@ -343,6 +344,7 @@ async def stream(
     after_id: int = Query(0, ge=0),
     auth: dict[str, Any] = Depends(require_api_auth),
 ) -> StreamingResponse:
+    enforce_trusted_origin(request)
     memory = _memory(request)
     account = await _account(request, auth)
     await _require_session(request, account, session_key)

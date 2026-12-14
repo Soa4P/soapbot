@@ -10,6 +10,23 @@
 
 ## [Unreleased]
 
+### 安全：SSE 路径独立校验 Origin（CVE-2026-57112 类）
+
+- **真改动：`/api/chat/stream` 独立校验 Origin**。SSE 是 GET，不能走 CSRF 双提交；
+  新增 `auth.enforce_trusted_origin(request)`（封闭信任集：回环源 + 显式
+  `SOAPBOT_PUBLIC_ORIGIN`，无 Origin 的非浏览器客户端放行，跨站/`Origin: null` 拒绝），
+  `stream` 建连时和 `event_stream` 每个 1.5s 重验周期各调用一次，跨站请求返回 403。
+  认证/吊销/账户/成员关系重验是上一轮 #236 加的 `_recheck_stream_access`；Host 侧仍由
+  `require_api_auth` 在无凭据回环路径上校验（有凭据请求以凭据为信任锚，不依赖 Host）。
+  测试 +1（`tests/test_chat_api.py` 20 项）。基线 3280 passed / 31 skipped。
+- **其余材料（核对为已有控制/不适用，无代码）**：CVE-2026-59219/111917 类 realtime 吊销已由
+  #236 的 `_recheck_stream_access` 覆盖（每 1.5s 重跑 authenticate/账户/成员关系）；
+  CVE-2026-122250 备份 manifest 路径：`backup.py` 不读取 manifest 中的源路径，成员只允许
+  `data/`/`config/` 前缀（`_safe_member` fail-closed），恢复经文件字节 + `sqlite3` API，
+  不拼接 `.restore` 点命令；CVE-2026-95627 dialog 递归 scope：无 `tauri-plugin-dialog`；
+  tarfile 多个 CVE：`src/` 零 tarfile；FTS5 多个 CVE：仅建 FTS5 表、无不可信 DB 入口、
+  `doctor` 版本 WARN；Ollama 升级不添加认证：文档已写明只绑回环/禁 `0.0.0.0`/轮换要求。
+
 ### 安全：启动钩子覆盖 sitecustomize/usercustomize；SSE 流内重验令牌吊销
 
 - **真改动：启动钩子检测补 `sitecustomize.py` / `usercustomize.py`**。`scripts/check_site_packages.py`

@@ -357,6 +357,23 @@ def _origin_allowed(request: Request) -> bool:
     return f"{parts.scheme}://{parts.netloc}".lower() == configured
 
 
+def enforce_trusted_origin(request: Request) -> None:
+    """Reject a cross-site Origin on read/stream paths (e.g. SSE EventSource).
+
+    Mutating requests already check Origin through CSRF; GET streams cannot use a
+    CSRF token, so the SSE path calls this independently instead of assuming the
+    HTTP layer covered it. No Origin header means a non-browser client and is allowed;
+    an explicit cross-site Origin is refused with the same closed trust set.
+    """
+    if not _origin_allowed(request):
+        logger.warning(
+            "blocked cross-origin request origin=%s path=%s",
+            request.headers.get("Origin"),
+            request.url.path,
+        )
+        raise HTTPException(status_code=403, detail="cross-site request refused")
+
+
 def _verify_csrf(request: Request) -> None:
     """Double-submit check for cookie-authenticated state changes."""
     if request.method not in _MUTATING:

@@ -202,9 +202,21 @@ async def test_recheck_stream_access_fails_closed_when_auth_is_revoked(monkeypat
 
     monkeypatch.setattr(chat_module, "authenticate", denied)
     assert (
-        await chat_module._recheck_stream_access(SimpleNamespace(), "qq:group:1")
+        await chat_module._recheck_stream_access(
+            SimpleNamespace(headers={}), "qq:group:1"
+        )
         is False
     )
+
+
+async def test_stream_rejects_a_cross_site_origin(env) -> None:
+    """SSE GET cannot use a CSRF token, so the Origin check lives on the stream path."""
+    response = await env.client.get(
+        "/api/chat/stream",
+        params={"session_key": "qq:group:1"},
+        headers={"origin": "https://evil.example"},
+    )
+    assert response.status_code == 403
 
 
 async def test_every_surface_off_means_the_endpoint_disappears(env, monkeypatch) -> None:
