@@ -10,6 +10,44 @@
 
 ## [Unreleased]
 
+### 安全：SQLite FTS/WAL、会话与模板、归档、Ollama 与 Tauri 外部 CVE 复核
+
+外部材料（CVE-2026-119372 FTS3/FTS4 UAF、CVE-2026-119375 WAL 页大小不匹配、
+CVE-2026-35464 Flask 文件会话 pickle、CVE-2025-63389/CVE-2026-7482 Ollama 未认证与
+模型加载器越界读、CVE-2025-27516 Jinja `|attr`、CVE-2026-7774/CVE-2026-11940
+tarfile 链接条目、CVE-2023-31134/CVE-2024-35222/CVE-2026-42184/CVE-2026-96454
+Tauri IPC）逐条核对后的结论：
+
+- **SQLite FTS（不适用）**：本仓只创建 FTS5 镜像表（`messages_fts`/`memories_fts`/
+  `knowledge_fts`），源码零 `fts3`/`fts4` 建表、零 `snippet()`/`fts3BestSnippet` 调用；
+  CVE-2026-119372 的 FTS3/FTS4 UAF 没有运行对象。FTS5 查询走 `_terms()` 分词并逐项
+  双引号包裹（`OR` 连接），`memory/store.py` 的 `_FTS_TABLES` 白名单把表名钉死。
+- **SQLite WAL 页大小不匹配（目录前提 + 版本检测）**：CVE-2026-119375（<3.54.0）
+  需要攻击者能在数据库同目录放置 `-wal`。`data/` 仅服务账户可写：安装器设 `0700`、
+  `doctor` 递归检查 `deploy.data_dir_mode`；服务器实测 `/opt/soapbot/data=700`
+  （数据库 600，`soapbot:soapbot`）。本机 SQLite 3.49.1、服务器 3.45.1 仍低于修复线，
+  `doctor` 的 `db.sqlite_version` WARN 已把 CVE-2026-119372/119375/119374 三条写进
+  提示与 remediation；升级解释器前不关闭 WAL（并发契约要求），也不在运行时降级
+  `journal_mode`。
+- **服务端会话与模板（不适用）**：无 Flask/cachelib/Jinja2 运行时依赖；会话是无状态
+  JWT，没有服务端会话文件/反序列化面；`check_security_boundaries.py` 的 s09 门禁禁止
+  `from jinja2` 与 `from_string(`。CVE-2026-35464（文件会话 pickle RCE）与
+  CVE-2025-27516（Jinja `|attr` 绕过，修复线 3.1.6）无作用对象。
+- **归档解析（不适用）**：源码零 `tarfile`；插件安装只收 zip，逐成员拒绝绝对路径、
+  `..`、符号链接条目，剥前缀后做 containment 与总量/条目数上限（不依赖任何 tarfile
+  filter）；CVE-2026-7774/CVE-2026-11940 的链接条目绕过没有作用面。
+- **Ollama（已复核并补文档）**：本仓只做客户端，预设地址均为回环；`docs/model-providers.md`
+  新增说明：本地 API 从设计上没有认证，升级不会添加认证，CVE-2025-63389（≤0.12.3）与
+  CVE-2026-7482「Bleeding Llama」（GGUF 加载器越界读，修复 0.17.1+ 但不加认证）；
+  版本下限仍为 ≥0.35.0，禁止 `OLLAMA_HOST=0.0.0.0`（跨机必须前置认证代理），历史暴露
+  需轮换进程内存中的密钥。
+- **Tauri IPC**：8 个 app command 都在实现内 `require_window`；`withGlobalTauri=false`，
+  capability 只有 `core:event` 且无 `remote`，主窗口导航到 `127.0.0.1` 面板后是远端
+  origin（无 IPC）、无 iframe、无自定义 URI scheme 深链。CVE-2026-96454 的 app command
+  ACL 盲区正是 #213 的 `require_window` 补齐的那层；CVE-2023-31134/CVE-2024-35222/
+  CVE-2026-42184 对应路径在本壳不成立。
+- 本轮只改说明与 doctor 提示（`security/posture.py`），不新增代码路径，测试基线不变。
+
 ## [0.1.3] - 2026-12-14
 
 **安全硬化与按轮跨类工具审批版本。** 自 v0.1.2 以来合入 #200–#232：桌面壳收窄 IPC、停止后端改用绝对路径；WebSocket 共享认证与重复头拒绝；数据目录 0700、记忆归属、SQLite 隔离与 checkpoint 串行化、密钥写入 `O_NOFOLLOW`、MCP 投毒工具不暴露、插件源码审计补齐、依赖索引与静态投递门禁修复；新增按轮跨类工具组合审批（读取类 + 出站类在同一轮出现时，第二类首次调用前由 owner 在面板或移动端确认，超时默认拒绝）。同时带上 UIA 只读控件树、协议端示例骨架、备份归档可选加密、工具返回内容的来源降级、模型每日 token 硬熔断与 B 站写面（默认关闭）。

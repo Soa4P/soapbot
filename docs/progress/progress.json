@@ -1,7 +1,7 @@
 {
   "title": "soapbot 完整化路线",
   "subtitle": "从「单链路可跑」到「可交付 + 对标 AstrBot」",
-  "updated_at": "2026-12-14T20:00:00+08:00",
+  "updated_at": "2026-12-15T01:20:00+08:00",
   "current": null,
   "phases": [
     {
@@ -4314,6 +4314,12 @@
           "name": "发版 0.1.3：版本号、CHANGELOG、签名安装包与 latest.json",
           "status": "done",
           "note": "2026-12-14 用户拍板出 v0.1.3。版本号 0.1.2→0.1.3（6 个声明点 + Cargo.lock + 两个 package-lock 根），CHANGELOG 将 [Unreleased] 段落收进 [0.1.3] 并补底部对比链接，docs/desktop-signing.md 发版命令同步。PR 合并后以 master 为树打 tag v0.1.3，本机重建 sidecar（嵌入新版面板）、带 ~/.soapbot/desktop-updater.key 签名构建 NSIS，build_update_manifest.py 生成 latest.json 并校验版本/签名后与安装包一起上传 GitHub release。"
+        },
+        {
+          "id": "a27-t22",
+          "name": "外部 CVE 复核：FTS3/FTS4 UAF、WAL 页大小、会话/模板、归档、Ollama、Tauri",
+          "status": "done",
+          "note": "2026-12-15，按外部材料逐条核对：本仓只建 FTS5 表、零 fts3/4、零 snippet()，CVE-2026-119372 不适用；CVE-2026-119375 页大小不匹配 -wal 需可写 data/，0700 + 递归 doctor + 服务器实测 700/600 + doctor 版本 WARN（本机 3.49.1、服务器 3.45.1），提示补充三条 3.54.0 修复线；无 Flask/Jinja2/服务端会话/源码 tarfile，CVE-2026-35464、CVE-2025-27516、CVE-2026-7774/11940 不适用；Ollama 只做回环客户端，docs/model-providers.md 补本地 API 无认证基线、CVE-2025-63389/CVE-2026-7482 与密钥轮换要求；Tauri 8 个 app command 均 require_window、无 remote capability/iframe/自定义 scheme，CVE-2026-96454 等路径不成立。仅改 security/posture.py 提示文案 + 文档/CHANGELOG/matrix/看板，测试基线不变。"
         }
       ],
       "goal": "把用户拍板的两项增量落成可验收的交付物，而不是继续挂在待拍板清单里"
