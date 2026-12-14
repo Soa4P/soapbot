@@ -4281,9 +4281,9 @@
         },
         {
           "id": "a27-t16",
-          "name": "依赖升级：SQLAlchemy 2.1.8 → 2.1.10（冷却到 2026-12-18 后执行）",
-          "status": "todo",
-          "note": "2026-12-14 按外部材料核对：SQLAlchemy 2.0.59 / 2.1.10 修复了「编译器占位符令牌在带引号的标识符内部被替换」导致的 SQL 注入。本仓当前锁 2.1.8；但代码里没有把用户输入作为表名/列名/ORDER BY 标识符的路径（FTS 表名过 _FTS_TABLES 白名单、migrations 的 table/column 全是常量、order_by/group_by 全用列对象），该类不可达。2.1.10 发布于 2026-12-04，按 CONTRIBUTING 的 14 天冷却规则（且不属于「正在被利用的 CVE」例外）在 2026-12-18 之后升级，随季度批次一起走：改 requirements.txt 两个 pin → 重新生成 hash 锁 → 全量测试 → PR。"
+          "name": "依赖升级：SQLAlchemy 2.1.8 → 2.1.10（用户豁免冷却，已升级）",
+          "status": "done",
+          "note": "2026-12-14 按外部材料核对：SQLAlchemy 2.0.59 / 2.1.10 修复了「编译器占位符令牌在带引号的标识符内部被替换」导致的 SQL 注入。本仓代码里没有把用户输入作为表名/列名/ORDER BY 标识符的路径（FTS 表名过 _FTS_TABLES 白名单、migrations 的 table/column 全是常量、order_by/group_by 全用列对象），该类不可达，本次属预防性升级。2.1.10 发布于 2026-12-04，本应冷却到 2026-12-18；用户 2026-12-14 明确拍板「豁免提前升」。改动：requirements.txt / pyproject.toml 两处 pin，requirements.lock 的 sqlalchemy 块换 2.1.10 全部 72 个 sha256；本机 venv 装 2.1.10 后 check_deps、check_requirements_lock、DB/账号/安全 e2e 80 项通过，CI 的 --require-hashes venv 再验一遍。"
         },
         {
           "id": "a27-t17",
