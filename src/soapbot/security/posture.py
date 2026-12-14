@@ -387,14 +387,16 @@ def _writable_entries(root: Path) -> tuple[list[str], list[str], int, bool]:
 
 
 def check_sqlite_version(version: str | None = None) -> Finding:
-    """The interpreter's SQLite must be new enough for FTS5 deletion to be complete.
+    """The interpreter's SQLite must be new enough for the 3.54.0 SQLite fixes.
 
-    Two facts from SQLite's own tracker, both fixed in 3.54.0 (2026-11-17 check-in):
-    ``secure_delete=ON`` still left a *prefix* of a deleted term as a key in the
-    ``%_idx`` b-tree (a visible row, so secure_delete cannot zero it), and
-    ``fts5DoSecureDelete`` had a heap out-of-bounds write on a corrupted footer offset
-    (CVE-2026-119374). Memory rows are conversation text, so "forget" promising physical
-    removal needs the first fix to be true.
+    All of these are fixed in 3.54.0: ``secure_delete=ON`` still left a *prefix* of a
+    deleted term as a key in the ``%_idx`` b-tree (CVE-2026-119374; memory rows are
+    conversation text, so "forget" promising physical removal needs the fix), a
+    ``-wal`` whose page size does not match the database could return uninitialized
+    page-cache bytes (CVE-2026-119375; the 0700 data-directory rule keeps other local
+    accounts from planting it), and ``fts3BestSnippet()`` had a use-after-free
+    (CVE-2026-119372; this repository creates FTS5 tables only and never calls
+    ``snippet()``, so that path has no runtime object).
 
     This is detection, not mitigation: the version comes from the interpreter's bundled
     or system SQLite, and the operator has to upgrade it. WARN, not FAIL — the app works
@@ -425,12 +427,16 @@ def check_sqlite_version(version: str | None = None) -> Finding:
             status=Status.WARN,
             severity=Severity.MEDIUM,
             detail=(
-                f"SQLite {raw} predates 3.54.0: a deleted FTS5 term can leave a prefix "
-                "in %_idx despite secure_delete=ON (CVE-2026-119374 is also unfixed)"
+                f"SQLite {raw} predates 3.54.0: deleted FTS5 terms can leave prefixes in "
+                "%_idx (CVE-2026-119374), a mismatched-page-size -wal can expose "
+                "uninitialized page-cache bytes (CVE-2026-119375), and FTS3/FTS4 "
+                "snippet() has a use-after-free (CVE-2026-119372)"
             ),
             remediation=(
-                "Upgrade the interpreter's SQLite (Python build or system libsqlite3); "
-                "until then treat 'forget' as logical deletion for FTS terms"
+                "Upgrade the interpreter's SQLite (Python build or system libsqlite3) "
+                "and keep the data directory owner-only (0700) so no other local account "
+                "can plant -wal files; until then treat 'forget' as logical deletion for "
+                "FTS terms"
             ),
         )
     return Finding(
