@@ -28,6 +28,9 @@ VITE_SCOPES = ("@vitejs/", "@vitest/")
 def test_the_dev_server_is_bound_to_loopback() -> None:
     config = (WEBUI / "vite.config.ts").read_text(encoding="utf-8")
     assert "host: '127.0.0.1'" in config, "the dev server must name its loopback host"
+    assert "preview:" in config and config.count("host: '127.0.0.1'") >= 2, (
+        "the preview server is a separate file-serving path and must also bind loopback"
+    )
 
     scripts = json.loads((WEBUI / "package.json").read_text(encoding="utf-8")).get(
         "scripts", {}

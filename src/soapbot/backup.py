@@ -634,6 +634,63 @@ def _install(staged: Path, target: Path) -> None:
     os.replace(tmp, target)
 
 
+def _is_link(path: Path | os.DirEntry[str]) -> bool:
+    """Symlink (and on Windows, junction) — a link must never be traversed by cleanup."""
+    try:
+        if path.is_symlink():
+            return True
+    except OSError:
+        return True
+    is_junction = getattr(path, "is_junction", None)
+    try:
+        return bool(is_junction()) if callable(is_junction) else False
+    except OSError:
+        return True
+
+
+def _cleanup_restore_stage(stage: Path, created: list[Path]) -> None:
+    """Delete only the flat files this restore wrote; never recurse over archive input.
+
+    CVE-2026-12345: ``TemporaryDirectory`` cleanup walks a tree that can be swapped
+    for a symlink during deletion on platforms where ``rmtree.avoids_symlink_attacks``
+    is false (Windows here). The staging directory holds archive-derived bytes, so
+    cleanup is explicit: files are written under generated top-level names (never
+    archive member names), a link/junction or unexpected entry leaves the whole
+    directory untouched, and directories are removed only with non-recursive rmdir
+    when empty. A leftover temp directory is the safe failure direction.
+    """
+    try:
+        if _is_link(stage) or not stage.is_dir():
+            logger.warning("restore staging root changed; leaving it untouched")
+            return
+        expected = {path.name for path in created}
+        with os.scandir(stage) as entries:
+            for entry in entries:
+                if (
+                    _is_link(entry)
+                    or entry.is_dir(follow_symlinks=False)
+                    or entry.name not in expected
+                ):
+                    logger.warning(
+                        "restore staging contains an unexpected entry; leaving it untouched"
+                    )
+                    return
+        for path in created:
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                continue
+            except OSError:
+                logger.warning("restore staging file could not be removed; leaving it")
+                return
+        try:
+            stage.rmdir()
+        except OSError:
+            logger.warning("restore staging directory not empty; leaving it")
+    except OSError:
+        logger.warning("restore staging cleanup failed; leaving it")
+
+
 def harden_archives(out_dir: Path) -> dict[str, Any]:
     """Tighten permissions on archives written before the 0600/0700 discipline.
 
@@ -790,53 +847,54 @@ def _restore_plain(
 
     restored: list[str] = []
     stamp = time.strftime("%Y%m%d-%H%M%S")
-    with (
-        zipfile.ZipFile(archive) as handle,
-        tempfile.TemporaryDirectory(prefix="soapbot-restore-") as stage_name,
-    ):
-        stage = Path(stage_name)
-        plan: list[tuple[Path, Path, bool]] = []
-        for name in members:
-            member = _safe_member(name)
-            if member.parts[:2] == ("data", DB_NAME):
-                target = data_dir / DB_NAME
-                staged = stage / DB_NAME
-                is_db = True
-            elif member.parts[0] == "data" and len(member.parts) > 1:
-                relative = Path(*member.parts[1:])
-                target = data_dir / relative
-                staged = stage / "data" / relative
-                is_db = False
-            elif member.parts[0] == "config" and with_config and config_dir is not None:
-                relative = Path(*member.parts[1:])
-                target = Path(config_dir) / relative
-                staged = stage / "config" / relative
-                is_db = False
-            else:
-                # Verified but not restorable here (e.g. config under --no-config).
-                continue
-            staged.parent.mkdir(parents=True, exist_ok=True)
-            staged.write_bytes(_read_member_capped(handle, name))
-            plan.append((staged, target, is_db))
+    stage = Path(tempfile.mkdtemp(prefix="soapbot-restore-"))
+    created: list[Path] = []
+    try:
+        with zipfile.ZipFile(archive) as handle:
+            plan: list[tuple[Path, Path, bool]] = []
+            for index, name in enumerate(members):
+                member = _safe_member(name)
+                if member.parts[:2] == ("data", DB_NAME):
+                    target = data_dir / DB_NAME
+                    is_db = True
+                elif member.parts[0] == "data" and len(member.parts) > 1:
+                    relative = Path(*member.parts[1:])
+                    target = data_dir / relative
+                    is_db = False
+                elif member.parts[0] == "config" and with_config and config_dir is not None:
+                    relative = Path(*member.parts[1:])
+                    target = Path(config_dir) / relative
+                    is_db = False
+                else:
+                    # Verified but not restorable here (e.g. config under --no-config).
+                    continue
+                # Generated flat name, never the archive member name: cleanup only has
+                # to reason about files this loop itself created.
+                staged = stage / f"member-{index:04d}"
+                created.append(staged)
+                staged.write_bytes(_read_member_capped(handle, name))
+                plan.append((staged, target, is_db))
 
-        for staged, _target, is_db in plan:
-            if is_db:
-                _assert_sqlite_ok(staged)
+            for staged, _target, is_db in plan:
+                if is_db:
+                    _assert_sqlite_ok(staged)
 
-        data_dir.mkdir(parents=True, exist_ok=True)
-        for staged, target, is_db in plan:
-            if is_db and target.exists():
-                # with_name, not with_suffix: the latter *replaces* ".db", so the
-                # previous copy would land beside the database as "soapbot.pre-…"
-                # and nobody would find it.
-                target.replace(target.with_name(f"{target.name}.pre-restore-{stamp}"))
-            _install(staged, target)
-            if target.name in DATA_SIBLINGS:
-                # A restored key must not inherit a permissive mode from an archive
-                # written where the umask was looser.
-                with contextlib.suppress(OSError):
-                    os.chmod(target, 0o600)
-            restored.append(str(target))
+            data_dir.mkdir(parents=True, exist_ok=True)
+            for staged, target, is_db in plan:
+                if is_db and target.exists():
+                    # with_name, not with_suffix: the latter *replaces* ".db", so the
+                    # previous copy would land beside the database as "soapbot.pre-…"
+                    # and nobody would find it.
+                    target.replace(target.with_name(f"{target.name}.pre-restore-{stamp}"))
+                _install(staged, target)
+                if target.name in DATA_SIBLINGS:
+                    # A restored key must not inherit a permissive mode from an archive
+                    # written where the umask was looser.
+                    with contextlib.suppress(OSError):
+                        os.chmod(target, 0o600)
+                restored.append(str(target))
+    finally:
+        _cleanup_restore_stage(stage, created)
 
     for stale in (f"{DB_NAME}-wal", f"{DB_NAME}-shm"):
         # A WAL left from the *current* database would be replayed over the restored

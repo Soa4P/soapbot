@@ -10,6 +10,33 @@
 
 ## [Unreleased]
 
+### 安全：备份恢复 staging 清理去递归（CVE-2026-12345）；Vite 预览服务器显式回环
+
+- **真改动：备份恢复不再使用 `TemporaryDirectory` 自动清理**。全仓唯一一处
+  `TemporaryDirectory` 是 `backup.py::_restore_plain` 的 staging 目录，里面放的是从
+  备份归档读出的内容；在 `shutil.rmtree.avoids_symlink_attacks == False` 的平台
+  （本机 Windows Python 3.12.10 实测为 `False`），清理期的目录树可被替换为符号链接，
+  导致以进程权限删除/改权限到临时目录之外。现改为：
+  - `tempfile.mkdtemp(prefix="soapbot-restore-")` 创建 0700 staging；
+  - 归档成员一律写成 `member-NNNN` 生成名（不再是归档成员名拼出的 `data/...`/`config/...`
+    子目录，也不进入目录层级）；
+  - 新增 `_cleanup_restore_stage()`：只 `unlink` 本次创建的文件、只对空目录
+    `rmdir`；发现任意符号链接/junction、子目录或未知条目就放弃清理并把目录留在
+    temp（fail-safe，不递归删除）。测试 +3（`tests/test_backup.py` 31 项）。
+- **真改动：Vite 预览服务器也显式绑回环**。`webui/vite.config.ts` 增加
+  `preview: { host: '127.0.0.1' }`（预览服务器是独立的文件服务路径，不依赖继承
+  `server.host`）；`tests/test_webui_dev_server.py` 同步断言 dev 与 preview 两处都写明
+  loopback 且脚本不得出现 `--host`。生产面板由 FastAPI 静态服务，不经过 Vite。
+- **其余材料（不适用/已有控制，零代码）**：Electron preload 缓存/V8 快照（本仓桌面端是
+  Tauri，无 Electron）；Flutter `file_picker` `DISPLAY_NAME`（`mobile/pubspec.yaml` 只有
+  `http` 与 `flutter_secure_storage`，无文件选择器/上传；CI Flutter 钉 3.50.0，高于
+  Dart Zip Slip 修复线）；Werkzeug `safe_join`（无 werkzeug 依赖，SPA 静态投递不拼路径）；
+  sqladmin/sqladmin `ajax_lookup`、SQLAlchemy 隐式笛卡尔积与 SQLite `contains()`→LIKE
+  （无 sqladmin/ormar，无 `.contains(`/`.like(`/`.ilike(`，账户按 id 操作全 OWNER+凭据，
+  删除带显式谓词）；LangChain 模板注入、LlamaIndex 硬链接路径遍历（均无依赖，无模板编译、
+  无用户可控本地文件读取路径）；picklescan 黑名单盲区（无 pickle 加载器，s03 禁 pickle 原语）。
+- 基线更新为 3275 passed / 31 skipped（本机 Windows 口径，新增 3 个备份清理测试）。
+
 ### 安全：SQLite FTS/WAL、会话与模板、归档、Ollama 与 Tauri 外部 CVE 复核
 
 外部材料（CVE-2026-119372 FTS3/FTS4 UAF、CVE-2026-119375 WAL 页大小不匹配、
