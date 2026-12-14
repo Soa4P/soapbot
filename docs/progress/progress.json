@@ -1,7 +1,7 @@
 {
   "title": "soapbot 完整化路线",
   "subtitle": "从「单链路可跑」到「可交付 + 对标 AstrBot」",
-  "updated_at": "2026-12-15T01:36:00+08:00",
+  "updated_at": "2026-12-15T02:10:00+08:00",
   "current": null,
   "phases": [
     {
@@ -4326,6 +4326,12 @@
           "name": "备份恢复 staging 清理去递归（CVE-2026-12345）+ Vite 预览服务器显式回环",
           "status": "done",
           "note": "2026-12-15，按外部材料（CVE-2026-12345 TemporaryDirectory 清理竞态）核对：全仓唯一 TemporaryDirectory 是 backup._restore_plain 的 staging；本机 Windows Python 3.12.10 的 shutil.rmtree.avoids_symlink_attacks=False。改为 mkdtemp 0700 + 归档成员写为扁平 member-NNNN 生成名 + _cleanup_restore_stage 只 unlink 自建文件/空目录 rmdir，遇到链接/junction/子目录/未知条目即放弃清理（留 temp 不越界删）；test_backup +3（31 项）。“另”：Vite preview 显式 host=127.0.0.1 并由既有 test_webui_dev_server 断言两处回环+脚本无 --host；Electron/Flutter file_picker/Werkzeug/LangChain/LlamaIndex/sqladmin/picklescan 均不适用。基线 3275/31。"
+        },
+        {
+          "id": "a27-t24",
+          "name": "启动钩子覆盖 sitecustomize/usercustomize；SSE 流内重验吊销",
+          "status": "done",
+          "note": "2026-12-15，按外部材料（CERT-In CIAD-2026-0053 等 .pth/sitecustomize 持久化、CVE-2026-59219 类 realtime 吊销独立路径）核对。真改动两处：①check_site_packages.findings 新增 AUTOEXEC_FILES（sitecustomize.py/usercustomize.py），CI/make/安装器 bootstrap.pth_problems 共享同一规则，无条件命中；docs/deployment 同步；测试 +2（test_site_packages_gate 7、test_bootstrap_pth 9）。②/api/chat/stream 的 event_stream 接受 revalidate，每个 1.5s 周期调用 _recheck_stream_access（authenticate 签名/exp/吊销 → 账户 active → 会话 membership），失败即关流；测试 +2（test_chat_api 19）。其余（BadHost/HTTPEndpoint/StaticFiles UNC、FTS5 新 CVE、tarfile、pickle/weights_only、Tauri、Flutter 深链、MCP OAuth、DNS 重绑定、容器逃逸、LLM 渲染、备份 manifest 路径、文件上传 filename）逐条核对为已有控制/不适用。基线 3279/31。"
         }
       ],
       "goal": "把用户拍板的两项增量落成可验收的交付物，而不是继续挂在待拍板清单里"
@@ -4469,7 +4475,7 @@
     }
   ],
   "verification": {
-    "pytest": "3275 passed, 31 skipped（本机 Windows 口径；CI 各平台因平台专用用例的 skip 数不同，数字不同）",
+    "pytest": "3279 passed, 31 skipped（本机 Windows 口径；CI 各平台因平台专用用例的 skip 数不同，数字不同）",
     "ruff": "All checks passed",
     "contrast": "PASS（14 组色对）",
     "deploy_check": "静态 0 阻断 / 1 告警 / 36 通过（共 37 条 finding，含安装/部署层安全属性门禁）；真机容器部署 2026-10-30 实测通过（deploy-layer.md §8.1）",

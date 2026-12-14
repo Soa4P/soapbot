@@ -65,3 +65,16 @@ def test_the_scan_covers_every_file_in_the_directory(tmp_path: Path) -> None:
     )
 
     assert len(findings([site_dir])) == 2
+
+
+def test_sitecustomize_and_usercustomize_are_findings(tmp_path: Path) -> None:
+    """``site`` auto-imports these at interpreter start — no inert form exists."""
+    for name in ("sitecustomize.py", "usercustomize.py"):
+        site_dir = tmp_path / name.replace(".py", "")
+        site_dir.mkdir()
+        (site_dir / name).write_text("print('hook')\n", encoding="utf-8")
+
+        problems = findings([site_dir])
+
+        assert len(problems) == 1, name
+        assert name in problems[0]

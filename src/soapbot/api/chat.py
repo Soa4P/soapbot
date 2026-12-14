@@ -23,6 +23,7 @@ import asyncio
 import json
 import logging
 import uuid
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -31,7 +32,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from soapbot.accounts import Account, has_access, list_memberships
 from soapbot.accounts.service import active_account_from_claims
-from soapbot.api.auth import require_api_auth
+from soapbot.api.auth import authenticate, require_api_auth
 from soapbot.config import settings
 
 logger = logging.getLogger(__name__)
@@ -286,10 +287,42 @@ async def send_message(
     }
 
 
-async def event_stream(memory, request: Request, session_key: str, after_id: int):
+async def _recheck_stream_access(request: Request, session_key: str) -> bool:
+    """Re-validate HTTP auth, account status and membership for a live SSE stream.
+
+    A stream is long-lived: passing ``require_api_auth`` once at connection time does
+    not notice a later logout, token revocation, expiry, account disable, or revoked
+    membership. Each poll tick re-runs the same checks and ends the stream on failure.
+    """
+    try:
+        fresh = authenticate(request)
+        account = await _account(request, fresh)
+        await _require_session(request, account, session_key)
+        return True
+    except HTTPException:
+        return False
+    except Exception as exc:  # pragma: no cover - only on a broken auth/DB state
+        logger.warning("SSE revalidation failed; closing stream err=%s", type(exc).__name__)
+        return False
+
+
+async def event_stream(
+    memory,
+    request: Request,
+    session_key: str,
+    after_id: int,
+    *,
+    revalidate: Callable[[], Awaitable[bool]] | None = None,
+):
     """Yield SSE frames from a cursor. A plain async generator, so it is testable."""
     cursor = after_id
     while True:
+        if revalidate is not None:
+            try:
+                if not await revalidate():
+                    break
+            except Exception:
+                break
         if await request.is_disconnected():
             break
         rows = await memory.messages_since(session_key, after_id=cursor, limit=100)
@@ -314,7 +347,13 @@ async def stream(
     account = await _account(request, auth)
     await _require_session(request, account, session_key)
     return StreamingResponse(
-        event_stream(memory, request, session_key, after_id),
+        event_stream(
+            memory,
+            request,
+            session_key,
+            after_id,
+            revalidate=lambda: _recheck_stream_access(request, session_key),
+        ),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )

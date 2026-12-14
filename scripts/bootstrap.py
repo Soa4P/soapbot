@@ -174,13 +174,14 @@ def site_packages_of(python: Path) -> list[Path]:
 
 
 def pth_problems(directories: list[Path]) -> list[str]:
-    """``.pth`` files that run code, scanned with the same rules as the CI gate.
+    """Startup hooks (``.pth`` / ``sitecustomize.py`` / ``usercustomize.py``) that run code.
 
-    Why the installer runs it too: CI audits the venv it built on a runner, which says
-    nothing about what ``pip install`` just added to *this* machine. A ``.pth`` executes
-    on every interpreter start, before soapbot's own code — so an install is the last
-    moment at which the file can still be removed before the service relies on the
-    interpreter, and the first moment the operator can see it at all.
+    Scanned with the same rules as the CI gate. Why the installer runs it too: CI
+    audits the venv it built on a runner, which says nothing about what ``pip install``
+    just added to *this* machine. A hook executes on every interpreter start, before
+    soapbot's own code — so an install is the last moment at which the file can still
+    be removed before the service relies on the interpreter, and the first moment the
+    operator can see it at all.
     """
     if not directories:
         return [f"could not resolve site-packages of {sys.executable}"]
@@ -195,7 +196,10 @@ def pth_problems(directories: list[Path]) -> list[str]:
 def report_pth(python: Path) -> list[str]:
     problems = pth_problems(site_packages_of(python))
     if not problems:
-        print("      site-packages: no .pth runs code on interpreter start")
+        print(
+            "      site-packages: no .pth / sitecustomize.py / usercustomize.py "
+            "runs on interpreter start"
+        )
         return []
     for problem in problems:
         print(f"      [FAIL] {problem}")

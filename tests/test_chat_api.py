@@ -165,6 +165,48 @@ async def test_stream_replays_the_backlog_from_the_cursor(env) -> None:
     assert payload["role"] == "user"
 
 
+async def test_stream_stops_when_revalidation_fails(env, monkeypatch) -> None:
+    """A live stream must re-check auth/account/membership, not only at connect."""
+    monkeypatch.setattr("soapbot.api.chat.STREAM_INTERVAL_SECONDS", 0)
+
+    class _Connected:
+        async def is_disconnected(self) -> bool:
+            return False
+
+    calls = {"n": 0}
+
+    async def revalidate() -> bool:
+        calls["n"] += 1
+        return calls["n"] <= 1
+
+    stream = event_stream(
+        env.memory, _Connected(), "qq:group:1", 0, revalidate=revalidate
+    )
+    chunks: list[str] = []
+    try:
+        async for chunk in stream:
+            chunks.append(chunk)
+    finally:
+        await stream.aclose()
+    assert calls["n"] == 2
+    assert any(chunk.startswith("data: ") for chunk in chunks)
+
+
+async def test_recheck_stream_access_fails_closed_when_auth_is_revoked(monkeypatch) -> None:
+    from fastapi import HTTPException
+
+    from soapbot.api import chat as chat_module
+
+    def denied(*_args, **_kwargs):
+        raise HTTPException(status_code=401, detail="token revoked")
+
+    monkeypatch.setattr(chat_module, "authenticate", denied)
+    assert (
+        await chat_module._recheck_stream_access(SimpleNamespace(), "qq:group:1")
+        is False
+    )
+
+
 async def test_every_surface_off_means_the_endpoint_disappears(env, monkeypatch) -> None:
     # Patched on the settings object, not the environment: ``.env`` is read by
     # pydantic-settings and never lands in ``os.environ``, so an env-only test would

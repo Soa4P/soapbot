@@ -10,6 +10,34 @@
 
 ## [Unreleased]
 
+### 安全：启动钩子覆盖 sitecustomize/usercustomize；SSE 流内重验令牌吊销
+
+- **真改动：启动钩子检测补 `sitecustomize.py` / `usercustomize.py`**。`scripts/check_site_packages.py`
+  原先只查含 `import`/`exec` 的 `.pth`；这两类文件由 `site` 在每次解释器启动时自动 import，
+  没有“仅仅是路径”的惰性形态。`findings()` 现在对每个 site-packages 根目录下的这两个文件名
+  无条件报 finding（含悬空符号链接），CI（`scripts/check_site_packages.py`）、`make check`
+  与安装器（`scripts/bootstrap.py::pth_problems` 直接复用同一份 `findings`）三处同时生效；
+  `docs/deployment.md` 同步说明。测试 +2（`tests/test_site_packages_gate.py` 7 项、
+  `tests/test_bootstrap_pth.py` 9 项）。
+- **真改动：SSE 长连接在流生命周期内重验认证/吊销**。`GET /api/chat/stream` 原来只在建立
+  连接时过 `require_api_auth`；现在 `event_stream()` 接受 `revalidate`，每个 1.5s 轮询周期
+  重新执行 `_recheck_stream_access()`：`authenticate(request)`（校验签名、exp、jti/全局/
+  subject 吊销）→ 账户仍 active → 会话成员关系仍有效，任一步失败或异常即结束流。
+  `tests/test_chat_api.py` +2（19 项）：revalidate 返回 false 即停流、`_recheck_stream_access`
+  遇 401 撤销 fail-closed。WS 仍只使用服务令牌（无用户 JWT/session 可吊销）。
+- **本轮其余材料（核对后已有控制/不适用，无代码）**：FastAPI/Starlette BadHost（CVE-2026-48710）
+  已由依赖式认证 + `_origin_allowed` 拒 Host==Origin + S-HOST 校验覆盖；`HTTPEndpoint`
+  （CVE-2026-48817）零子类；`StaticFiles` Windows UNC（CVE-2026-48818）锁 `starlette 1.10.0`
+  且 `/assets` 由 StaticFiles（realpath+commonpath，拒绝 `/`/`\` 开头）处理、SPA 兜底固定
+  index.html；SQLite FTS5 新 CVE（11824/11822/119373）仍只在 <3.54.0，`doctor` 已 WARN，
+  只建 FTS5 表且不打开不可信 DB；tarfile（CVE-2026-107784/23949/87910）零 `src/` tarfile，
+  zip 独立校验；pickle/weights_only 无 torch/joblib/pickle；Tauri iframe/ACL 零 iframe、
+  `require_window` 覆盖 8 个 app command；Flutter 深链无 intent-filter/命名路由；
+  MCP OAuth/token_url 无 OAuth（仅 stdio）；DNS 重绑定已由 IP 钉住覆盖；容器逃逸属共享内核
+  残余，worker 已带 PEP 578 观察钩子；LLM 输出渲染为纯文本插值、日志控制字符转义；备份恢复
+  不解析 manifest 源路径、不用 sqlite3 `.restore`；文件上传只收 raw zip 且用 manifest 名/
+  生成 staging，不复用上传 filename。基线 3279 passed / 31 skipped。
+
 ### 安全：备份恢复 staging 清理去递归（CVE-2026-12345）；Vite 预览服务器显式回环
 
 - **真改动：备份恢复不再使用 `TemporaryDirectory` 自动清理**。全仓唯一一处

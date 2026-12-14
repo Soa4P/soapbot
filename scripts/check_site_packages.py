@@ -1,12 +1,15 @@
-"""Detect ``.pth`` files that execute code, in the interpreter this project runs on.
+"""Detect ``.pth``/``sitecustomize.py`` hooks that execute code at interpreter start.
 
 A ``.pth`` in ``site-packages`` is processed by the ``site`` module at *every*
 interpreter start, before any application code runs and whether or not the package
-that shipped it is ever imported. That is what makes it a persistence mechanism rather
-than a quirk: LiteLLM's 2025 release shipped a ``.pth`` that ran a child process
-fetching a payload, and removing the package did not remove the file.
+that shipped it is ever imported. ``sitecustomize.py`` and ``usercustomize.py`` are
+auto-imported by the same startup path and need no import by the application.
+That is what makes them a persistence mechanism rather than a quirk: LiteLLM's 2025
+release shipped a ``.pth`` that ran a child process fetching a payload, and removing
+the package did not remove the file; CERT-In CIAD-2026-0053 also carried
+``sitecustomize.py``.
 
-Two shapes exist and only one is ours:
+Two shapes exist for ``.pth`` and only one is ours:
 
 * a bare path — how editable installs and namespace packages extend ``sys.path``.
   Nothing executes; this is normal;
@@ -14,7 +17,11 @@ Two shapes exist and only one is ours:
   how a payload runs. The distinction cannot be made from the file alone, so the
   legitimate one is named below with a reason and everything else is a finding.
 
-This is a detection gate, not a prevention. By the time it runs, a poisoned ``.pth``
+``sitecustomize.py`` / ``usercustomize.py`` in a site-packages root are always a
+finding: any content in them is imported automatically, so there is no "plain path"
+shape to allow.
+
+This is a detection gate, not a prevention. By the time it runs, a poisoned start hook
 has already executed in this interpreter (including in ``pip``). Its value is that the
 answer is recorded as a build failure instead of nobody ever looking — and the response
 to a finding is to rotate credentials, not merely to delete the file.
@@ -49,15 +56,23 @@ EXECUTABLE_MARKERS = (
     _IMPORT,
 )
 
+#: Files imported automatically by ``site`` at every interpreter start, before any
+#: application code. Unlike a path-only ``.pth`` there is no inert shape: flag any file.
+AUTOEXEC_FILES = ("sitecustomize.py", "usercustomize.py")
+
 
 def _site_dirs() -> list[Path]:
     return [Path(p) for p in site.getsitepackages() if Path(p).is_dir()]
 
 
 def findings(directories: list[Path] | None = None) -> list[str]:
-    """One line per risky ``.pth``; empty means every file is a plain path or allowed."""
+    """One line per risky startup hook; empty means every file is a plain path/absent."""
     out: list[str] = []
     for directory in directories if directories is not None else _site_dirs():
+        for name in AUTOEXEC_FILES:
+            autoexec = directory / name
+            if autoexec.exists() or autoexec.is_symlink():
+                out.append(f"{autoexec}: {name} is auto-imported on interpreter start")
         for path in sorted(directory.glob("*.pth")):
             if path.name in ALLOWED_EXECUTABLE:
                 continue
@@ -83,12 +98,16 @@ def main(argv: list[str] | None = None) -> int:
     problems = findings()
     if not problems:
         dirs = ", ".join(str(d) for d in _site_dirs()) or "(none)"
-        print(f"[ok  ] site-packages  {dirs}：没有会在启动时运行代码的 .pth")
+        print(
+            f"[ok  ] site-packages  {dirs}：没有会在启动时运行的 .pth / "
+            "sitecustomize.py / usercustomize.py"
+        )
         return 0
     for problem in problems:
         print(f"[FAIL] site-packages  {problem}")
     print(
-        "\n发现会运行的 .pth。删除文件不够：它在之前的每次解释器启动时都运行过，"
+        "\n发现会在解释器启动时运行的 .pth 或 sitecustomize.py / usercustomize.py。"
+        "删除文件不够：它在之前的每次解释器启动时都运行过，"
         "按 SECURITY.md「怀疑被入侵时的顺序」先在干净设备上轮换凭据。"
     )
     return 1

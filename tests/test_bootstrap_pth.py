@@ -45,6 +45,13 @@ def test_the_setuptools_shim_stays_allowlisted(tmp_path: Path) -> None:
     assert bootstrap.pth_problems([site_dir]) == []
 
 
+def test_sitecustomize_is_reported_by_the_installer_gate(tmp_path: Path) -> None:
+    site_dir = _site(tmp_path, {"sitecustomize.py": "print('hook')\n"})
+    problems = bootstrap.pth_problems([site_dir])
+    assert len(problems) == 1
+    assert "sitecustomize.py" in problems[0]
+
+
 def test_no_site_packages_is_a_problem_rather_than_a_pass(tmp_path: Path) -> None:
     """An empty list must not read as "clean".
 
