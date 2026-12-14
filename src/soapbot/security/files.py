@@ -37,7 +37,12 @@ def write_private_file(path: Path, data: bytes, *, what: str = "secret") -> None
     world-readable on a permissive umask, then narrowed again explicitly.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    # ``O_NOFOLLOW`` where the platform has it: the directory mode is the real control
+    # (``doctor`` checks it), but a symlink at the known final path would otherwise
+    # redirect a secret write. A directory whose permissions regressed must make this
+    # write fail, not accept it.
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags, 0o600)
     try:
         os.write(fd, data)
     finally:
