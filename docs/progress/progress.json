@@ -1,7 +1,7 @@
 {
   "title": "soapbot 完整化路线",
   "subtitle": "从「单链路可跑」到「可交付 + 对标 AstrBot」",
-  "updated_at": "2026-12-10T22:10:00+08:00",
+  "updated_at": "2026-12-14T20:00:00+08:00",
   "current": null,
   "phases": [
     {
@@ -4235,7 +4235,7 @@
           "id": "a27-t8",
           "name": "按轮跨类工具组合审批（读取类 + 出站类需 owner 确认）",
           "status": "done",
-          "note": "2026-12-14，用户拍板「按轮跨类」后落地。同一轮（跨工具回合，ctx.extras 记录）内已执行一类工具后，首次执行另一类前经现有 APPROVAL_BUS 发 tool_combination 请求等待 owner 决策：默认超时 30s，拒绝/超时/取消 fail-closed 且本轮内粘滞；批准后本轮后续调用不再逐次询问；同类调用与首调用不询问。分类来自 PluginToolRegistry.tool_class：插件工具按归属插件已批准能力（无出站能力＝read）、内置默认出站（可声明 egress=False）、MCP 与未知默认出站。ApprovalEvent 扩展 category/tool/tool_class/prior_class 并进入白名单 to_dict；通知器去重键含 category，QQ 文案与手机 feed 区分工具审批，载荷不含参数值。新权限 APPROVE_TOOL（OWNER）；GET /api/tool-approvals + POST approve/deny，决策需 token 凭据（loopback 401），无 gate 503，未知/已决 404。面板额度页 2s 轮询、移动端审批页按 (category, request_id) 建键并路由到工具端点。测试 +15（新两文件 9+6，既有事件白名单断言补字段；移动端解析 +1）；本机定向 143 项与前端 verify 全绿。边界：只按「轮」粒度、审批界面只显示工具名与类别不显示参数、并发轮各有 pending、旧 taint 规则不变。"
+          "note": "2026-12-14，用户拍板「按轮跨类」后落地。同一轮（跨工具回合，ctx.extras 记录）内已执行一类工具后，首次执行另一类前经现有 APPROVAL_BUS 发 tool_combination 请求等待 owner 决策：默认超时 30s，拒绝/超时/取消 fail-closed 且本轮内粘滞；批准后本轮后续调用不再逐次询问；同类调用与首调用不询问。分类来自 PluginToolRegistry.tool_class：插件工具按归属插件已批准能力（无出站能力＝read）、内置默认出站（可声明 egress=False）、MCP 与未知默认出站。ApprovalEvent 扩展 category/tool/tool_class/prior_class 并进入白名单 to_dict；通知器去重键含 category，QQ 文案与手机 feed 区分工具审批，载荷不含参数值。新权限 APPROVE_TOOL（OWNER）；GET /api/tool-approvals + POST approve/deny，决策需 token 凭据（loopback 401），无审批门 503，未知/已决 404。面板额度页 2s 轮询、移动端审批页按 (category, request_id) 建键并路由到工具端点。测试 +15（新两文件 9+6，既有事件白名单断言补字段；移动端解析 +1）；本机定向 143 项与前端 verify 全绿。边界：只按「轮」粒度、审批界面只显示工具名与类别不显示参数、并发轮各有 pending、旧 taint 规则不变。"
         },
         {
           "id": "a27-t9",
@@ -4308,6 +4308,12 @@
           "name": "密钥文件写入拒绝符号链接（O_NOFOLLOW）+ 临时文件/HTTPEndpoint 复核",
           "status": "done",
           "note": "2026-12-14，按外部材料（CVE-2002-1119 临时文件可预测名、CVE-2026-48817 HTTPEndpoint 方法小写派发）核对。真改动：write_private_file 与 crypto._write_key_file 都是「0600 打开已知最终路径再写」；目录 0700 是主控制，但权限回退时该路径上的符号链接会把密钥写进攻击者文件。两者加 O_WRONLY|O_CREAT|O_TRUNC|O_NOFOLLOW（平台无 flag 时退化），POSIX 上遇链接 ELOOP 失败。测试 3 项（POSIX-only，CI Ubuntu 执行）。不适用：全仓临时写入均用 mkstemp(dir=parent)/NamedTemporaryFile(delete=False)，无先拿路径再 open；无 HTTPEndpoint 子类（路由全是装饰器）。"
+        },
+        {
+          "id": "a27-t21",
+          "name": "发版 0.1.3：版本号、CHANGELOG、签名安装包与 latest.json",
+          "status": "done",
+          "note": "2026-12-14 用户拍板出 v0.1.3。版本号 0.1.2→0.1.3（6 个声明点 + Cargo.lock + 两个 package-lock 根），CHANGELOG 将 [Unreleased] 段落收进 [0.1.3] 并补底部对比链接，docs/desktop-signing.md 发版命令同步。PR 合并后以 master 为树打 tag v0.1.3，本机重建 sidecar（嵌入新版面板）、带 ~/.soapbot/desktop-updater.key 签名构建 NSIS，build_update_manifest.py 生成 latest.json 并校验版本/签名后与安装包一起上传 GitHub release。"
         }
       ],
       "goal": "把用户拍板的两项增量落成可验收的交付物，而不是继续挂在待拍板清单里"
