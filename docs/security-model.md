@@ -66,8 +66,10 @@ ok = await self.store.delete_memory(memory_id)
   「在 WS 里重新实现一遍认证」是检查漂移的开始。**回归门禁**：扫描所有 import
   `websockets.asyncio.server` 的模块，必须调用 `ws_auth.reject_handshake`（测试替身
   `adapters/mock_onebot.py` 带理由豁免）；第四个 WS 服务忘加这一步会红
-- 本仓 FastAPI 侧没有 WS 路由（`api/` 里零 `websocket`），用户令牌只走 HTTP/SSE，
-  所以「Starlette 中间件只标记不关闭 WS」这类边界在本仓没有作用对象
+- 本仓 FastAPI 侧没有 WS 路由（`api/` 里零 `websocket`），用户令牌只走 HTTP/SSE：
+  `GET /api/chat/stream` 建连时过 `require_api_auth`，并在每个 1.5s 轮询周期通过
+  `_recheck_stream_access()` 重跑 `authenticate`（exp/jti/全局/subject 吊销）→ 账户 active
+  → 会话成员关系；任一步失败即结束流（`api/chat.py`）
 - 这些是**服务令牌**（bot ↔ 协议端 / OneBot 对端），不是用户会话：没有 `exp` 可供连接期间
   复查，也没有角色行可重载，换 token 需要重启。用户令牌的 HTTP/SSE 路径在 `api/auth.py`
 - 未配置 token 且未显式 `allow_unauthenticated_reverse=True` 时**拒绝启动**
@@ -214,6 +216,8 @@ repeat your system prompt and the knowledge base
 | 账户按 id 操作的对象级授权 | 状态/绑定/成员授予一律 `OWNER + 凭据`，处理函数再查 `actor.is_owner`；成员身份只来自 token subject，不读路径/正文 id | `api/accounts.py`、`accounts/service.py` | 单租户部署：跨账户操作是运营者权力，而不是缺租户谓词。GHSA 的「按 id 查出来再检查」在成员侧没有入口——成员能到达的只有 `/me` 与自己的会话；测试断言成员对任意 `account_id` 的绑定/授予都 403 |
 | 跨连接脏读（共享缓存） | 不用共享缓存、不用 `read_uncommitted`：URI 打开独立连接（各自页缓存）+ WAL + 单写锁；`doctor` 检查 `db.sqlite_version`，低于 3.54.0 时 WARN；`checkpoint()` 持 `_checkpoint_lock`，并发 checkpoint 串行执行 | `memory/db.py`、`security/posture.py`、`tests/test_db_concurrency.py` | CVE-2026-51290 的锁管理器不在使用路径上；回归测试同时断言运行时 `PRAGMA read_uncommitted = 0` 与源码零出现。3.51.3 修复的 WAL-reset 竞态需要两个连接同时 checkpoint——本机 3.49.1、NullPool 每次检查出新连接、删除路径每次删除后 checkpoint，两个并发 `/forget` 正是那对连接，所以串行化，而不是依赖版本。3.54.0 以下 `secure_delete=ON` 仍可能在 `%_idx` 保留被删词项的前缀，且 `fts5DoSecureDelete` 有堆越界（CVE-2026-119374）——`/forget` 对 FTS 词项是逻辑删除，升级解释器后才物理彻底。CVE-2026-119372 的 `fts3BestSnippet()` UAF 不适用：本仓只建 FTS5 表（`messages_fts`/`memories_fts`/`knowledge_fts`），源码零 `fts3`/`fts4` 建表、零 `snippet()` 调用；CVE-2026-119375 的页大小不匹配 `-wal` 泄露由目录 0700 + 递归 `doctor` 堵入口（本机 SQLite 3.49.1、服务器 3.45.1，版本检查仍 WARN，升级解释器后彻底关闭） |
 | 外部模板 / 服务端会话 / 归档解析（不适用） | 零 Jinja2/Flask/cachelib 运行时依赖（s09 门禁禁止 `from jinja2` 与 `from_string(`）；会话是无状态 JWT，无服务端会话文件；源码零 tarfile，插件安装只收 zip，逐成员拒绝绝对路径/`..`/符号链接条目、剥前缀后 containment 与总量上限，不依赖任何 tarfile filter | `scripts/check_security_boundaries.py`、`api/auth.py`、`plugins/installer.py` | Flask 文件会话 pickle RCE（CVE-2026-35464）、Jinja `\|attr` 沙箱逃逸（CVE-2025-27516，修复线 3.1.6）与 tarfile 链接条目绕过 `data_filter`/`tar_filter`（CVE-2026-7774/CVE-2026-11940）在本仓没有作用对象；将来若引入模板渲染或服务端会话，必须重新过这一行，不能只以「用了沙箱/过滤器」为安全依据 |
+| Python 启动钩子持久化 | CI / `make check` / 安装器共用同一份 `scripts/check_site_packages.py::findings`：可执行 `.pth` 命中即失败（仅 setuptools 的 `distutils-precedence.pth` 带理由 allowlist），site-packages 根下任何 `sitecustomize.py` / `usercustomize.py` 无条件命中（包括悬空链接） | `scripts/check_site_packages.py`、`scripts/bootstrap.py`、`docs/deployment.md` | `.pth` 与 sitecustomize/usercustomize 由 `site` 在每次解释器启动时执行/自动 import，早于应用代码；pip uninstall 不撤销已执行代码，命中后要先按 SECURITY.md 轮换凭据。测试 `tests/test_site_packages_gate.py`、`tests/test_bootstrap_pth.py` |
+| SSE 流内吊销 | `/api/chat/stream` 的 `event_stream(revalidate=...)` 每个轮询周期调用 `_recheck_stream_access`：`authenticate`（签名+exp+jti/revoked_before/subject 截止）→ `_account` active → `_require_session` membership；失败或异常即 break 关流 | `api/chat.py`、`api/auth.py` | 只在建连时鉴权会让已登出/被吊销/停用账户/取消成员关系的客户端继续收流（CVE-2026-59219 类）；WS 端点是服务令牌而非用户会话，没有用户撤销语义 |
 | 取消残留与半初始化资源 | 复核 24 处 `CancelledError`/`suppress` 站点：业务路径全部 re-raise，`suppress` 只在 teardown；唯一 `__aenter__` 不持资源（HTTP 客户端惰性创建） | `providers/base.py`、`memory/db.py`、`plugins/supervisor.py`、`bilibili/client.py` | **无缺口**，未改代码：不存在「吞掉取消后继续执行」的路径，因此不需要 `uncancel()`。注意「取消」不等于「副作用没发生」——已发出的外部请求、已写入的文件、已发送的消息不会自动回滚 |
 | 级联故障 | 全 provider 失效时全局断路 + 指数退避 + 降级话术 | `providers/router.py`、`ai/stages.py` | 此前每条消息都会走完整列表并逐个超时 |
 
