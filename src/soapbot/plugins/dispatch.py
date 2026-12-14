@@ -610,6 +610,15 @@ class PluginToolRegistry:
             getattr(cap, "value", "") in EGRESS_CAPABILITIES for cap in approved
         )
 
+    def tool_class(self, name: str) -> str:
+        """Classify a tool for the per-turn cross-class approval gate.
+
+        ``egress`` means the tool can send data out or change state; ``read`` is a
+        plugin tool whose owning plugin holds no egress capability. Unknown names
+        stay ``egress`` (the same fail-closed direction as ``_tool_is_egress``).
+        """
+        return "egress" if self._tool_is_egress(name) else "read"
+
     async def invoke(
         self,
         name: str,

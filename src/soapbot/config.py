@@ -784,6 +784,14 @@ class Settings(BaseSettings):
     notify_webhook_secret: SecretStr = SecretStr("")
     """HMAC-SHA256 key. Never logged, audited, or sent as a header value."""
 
+    tool_combination_approval_timeout_s: float = 30.0
+    """How long a cross-class tool call waits for owner approval.
+
+    A turn that already ran a read-class tool must obtain owner approval (panel)
+    before executing an egress-class tool, and vice versa. Timeout fails closed.
+    The per-call and per-turn tool budgets still cap the total wait.
+    """
+
     # ---- QQ 空间 via a personal-account protocol endpoint (high risk) ----
     qzone_via_protocol: bool = False
     """Off unless the operator explicitly accepts the account-risk trade-off.

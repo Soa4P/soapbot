@@ -5,11 +5,12 @@ Why a single subscriber instead of three: the ledger publishes once, and the
 subscribers would each need their own dedup table and could disagree after a
 restart.
 
-Idempotency is keyed on ``(request_id, kind)`` — the state machine already makes
-that pair unique, so a replayed callback, a retried POST, or a channel handler
-being invoked twice cannot produce two messages. The key is a bounded in-memory
-LRU, not a durable outbox: a process restart can re-notify once. That is a
-deliberate, documented trade-off; a missed notification is worse than a duplicate.
+Idempotency is keyed on ``(category, request_id, kind)`` — each workflow numbers
+its own requests, so the pair alone would let spend request #1 swallow tool
+request #1. A replayed callback, a retried POST, or a channel handler being
+invoked twice cannot produce two messages. The key is a bounded in-memory LRU, not
+a durable outbox: a process restart can re-notify once. That is a deliberate,
+documented trade-off; a missed notification is worse than a duplicate.
 
 Credential rules, because the webhook body is an outbound HTTP request:
 * the signing secret never appears in a header, a log line, or an audit detail;
@@ -31,7 +32,11 @@ from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlsplit
 
-from soapbot.budget.events import APPROVAL_BUS, ApprovalEvent
+from soapbot.budget.events import (
+    APPROVAL_BUS,
+    CATEGORY_TOOL_COMBINATION,
+    ApprovalEvent,
+)
 from soapbot.budget.models import format_minor
 
 logger = logging.getLogger(__name__)
@@ -57,7 +62,7 @@ class ApprovalNotifier:
         self._settings = settings
         self._audit = audit
         self._client = client
-        self._seen: OrderedDict[tuple[int, str], None] = OrderedDict()
+        self._seen: OrderedDict[tuple[str, int, str], None] = OrderedDict()
         self._feed: deque[dict] = deque(maxlen=feed_size)
         self._seq = 0
         self._unsubscribe: Callable[[], None] | None = None
@@ -86,7 +91,7 @@ class ApprovalNotifier:
         }
 
     async def on_event(self, event: ApprovalEvent) -> None:
-        key = (event.request_id, event.kind)
+        key = (event.category, event.request_id, event.kind)
         if key in self._seen:
             return
         self._seen[key] = None
@@ -109,12 +114,19 @@ class ApprovalNotifier:
         target = str(getattr(self._cfg(), "notify_session_key", "") or "")
         if not target or self._runtime is None:
             return
-        text = (
-            f"[审批] #{event.request_id} {event.kind} "
-            f"{format_minor(event.amount_minor, event.currency)} "
-            f"{event.purpose}\n"
-            "请在面板或群里处理；本机器人不执行任何支付。"
-        )[:500]
+        if event.category == CATEGORY_TOOL_COMBINATION:
+            text = (
+                f"[工具审批] #{event.request_id} {event.kind} "
+                f"{event.tool}（{event.tool_class} 类；本轮已使用 {event.prior_class} 类）\n"
+                "请在面板处理；未批准前不会执行。"
+            )[:500]
+        else:
+            text = (
+                f"[审批] #{event.request_id} {event.kind} "
+                f"{format_minor(event.amount_minor, event.currency)} "
+                f"{event.purpose}\n"
+                "请在面板或群里处理；本机器人不执行任何支付。"
+            )[:500]
         try:
             await asyncio.wait_for(
                 self._runtime._send_via_adapter(target, text), timeout=CHANNEL_TIMEOUT

@@ -147,6 +147,14 @@ class Permission(StrEnum):
     APPROVE_PAYMENT = "approve_payment"
     """Approve a spending request. Owner-only by policy."""
 
+    APPROVE_TOOL = "approve_tool"
+    """Approve a cross-class (read + egress) tool combination for one turn.
+
+    Owner-only for the same reason as payment approval: the operator is deciding
+    whether this deployment's tools may form an exfiltration chain in a live turn,
+    not exercising a chat right. A plugin or group member cannot grant it to itself.
+    """
+
     MANAGE_MCP = "mcp_manage"
     """Add, edit or remove an external tool server.
 
@@ -201,6 +209,7 @@ PERMISSION_MIN_ROLE: dict[Permission, Role] = {
     Permission.MODERATE_GROUP: Role.ADMIN,
     Permission.VIEW_SCREEN: Role.ADMIN,
     Permission.APPROVE_PAYMENT: Role.OWNER,
+    Permission.APPROVE_TOOL: Role.OWNER,
     Permission.MANAGE_MCP: Role.OWNER,
     Permission.CONTROL_GRANT: Role.OWNER,
     Permission.VIEW_AUDIT: Role.ADMIN,
@@ -392,6 +401,7 @@ class PrincipalResolver:
             )
         if role is Role.OWNER:
             granted.add(Permission.APPROVE_PAYMENT)
+            granted.add(Permission.APPROVE_TOOL)
             granted.add(Permission.MANAGE_MEMORY_ANY)
 
         return Principal(

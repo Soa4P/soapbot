@@ -39,6 +39,7 @@ class BotRuntime:
         personas=None,
         providers=None,
         bilibili=None,
+        tool_approvals=None,
         traces=None,
         mcp=None,
         passive=None,
@@ -94,6 +95,14 @@ class BotRuntime:
         Held by the runtime rather than by the tool registry alone because MCP servers
         are child processes: their lifetime has to follow the bot's, otherwise a
         restart leaves orphans holding ports and file handles.
+        """
+
+        self.tool_approvals = tool_approvals
+        """Optional :class:`soapbot.security.tool_approval.ToolApprovalGate`.
+
+        Held for the panel endpoints that list and decide pending read + egress
+        tool combinations. ``None`` for hand-assembled test runtimes; those
+        endpoints answer 503 rather than inventing an empty queue.
         """
 
         self.bilibili = bilibili

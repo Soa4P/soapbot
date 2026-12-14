@@ -32,6 +32,25 @@ void main() {
       expect(event.statusLabel, '待审批');
     });
 
+    test('a tool-combination event carries its own key and title', () {
+      final event = ApprovalEvent.fromJson({
+        'kind': 'requested',
+        'request_id': 1,
+        'session_key': 'qq:group:1',
+        'amount_minor': 0,
+        'currency': '',
+        'purpose': 'publish: read -> egress',
+        'category': 'tool_combination',
+        'tool': 'publish',
+        'tool_class': 'egress',
+        'prior_class': 'read',
+      });
+      expect(event.isToolCombination, isTrue);
+      expect(event.feedKey, 'tool_combination:1');
+      expect(event.titleLabel, 'publish（read → egress）');
+      expect(event.isPending, isTrue);
+    });
+
     test('a degraded approval is visible and not pending', () {
       final event = ApprovalEvent.fromJson({
         'kind': 'approved',
