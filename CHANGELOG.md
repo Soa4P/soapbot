@@ -10,6 +10,18 @@
 
 ## [Unreleased]
 
+### 依赖：SQLAlchemy 2.1.8 → 2.1.10（用户豁免 14 天冷却提前升级）
+
+- 2.1.10（2026-12-04 发布）包含对「编译器占位符令牌在带引号标识符内被替换」SQL 注入的
+  修复。本仓没有把用户输入作为表名/列名/`ORDER BY` 标识符的路径（FTS 表名过白名单、
+  migrations 用常量、`order_by`/`group_by` 用列对象），该类**不可达**；本次是预防性升级。
+- 按仓库规则 2.1.10 还应冷却到 2026-12-18；用户 2026-12-14 明确选择**豁免冷却、提前升**，
+  所以在这里写明理由与日期。
+- 改动：`requirements.txt`、`pyproject.toml` 两处 pin；`requirements.lock` 中 sqlalchemy
+  块换成 2.1.10 的全部 72 个 sha256（其余 37 条依赖不变）；本机 venv 已装 2.1.10，
+  `check_deps` / `check_requirements_lock` 通过，DB/账号/安全 e2e 80 项通过。CI 的
+  `--require-hashes` 一次性 venv 会再验一遍完整锁。
+
 ### 安全：密钥文件写入拒绝符号链接（`O_NOFOLLOW`）；临时文件与 HTTPEndpoint 复核
 
 - **真改动：secret 写入加 `O_NOFOLLOW`**。`security/files.write_private_file` 与
