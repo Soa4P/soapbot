@@ -585,3 +585,57 @@ def test_a_manifest_over_the_cap_is_refused(data_dir: Path, monkeypatch) -> None
 
     with pytest.raises(BackupError, match="manifest"):
         restore_backup(report.path, data_dir, dry_run=True)
+
+
+# ----------------------------------------------------- staging cleanup (CVE-2026-12345)
+
+
+def test_restore_cleanup_removes_only_generated_staging_files(tmp_path: Path) -> None:
+    from soapbot import backup as backup_module
+
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    created = [stage / "member-0000", stage / "member-0001"]
+    for path in created:
+        path.write_bytes(b"staged")
+
+    backup_module._cleanup_restore_stage(stage, created)
+
+    assert not stage.exists()
+
+
+def test_restore_cleanup_refuses_an_unexpected_entry_without_deleting_anything(
+    tmp_path: Path,
+) -> None:
+    from soapbot import backup as backup_module
+
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    tracked = stage / "member-0000"
+    tracked.write_bytes(b"staged")
+    unexpected = stage / "attacker-file"
+    unexpected.write_bytes(b"untracked")
+
+    backup_module._cleanup_restore_stage(stage, [tracked])
+
+    assert stage.is_dir()
+    assert tracked.read_bytes() == b"staged"
+    assert unexpected.read_bytes() == b"untracked"
+
+
+def test_restore_cleans_its_staging_directory(data_dir: Path, monkeypatch) -> None:
+    from soapbot import backup as backup_module
+
+    created: list[Path] = []
+    real_mkdtemp = backup_module.tempfile.mkdtemp
+
+    def recording_mkdtemp(*args, **kwargs):
+        path = Path(real_mkdtemp(*args, **kwargs))
+        created.append(path)
+        return str(path)
+
+    monkeypatch.setattr(backup_module.tempfile, "mkdtemp", recording_mkdtemp)
+    report = create_backup(data_dir)
+    restore_backup(report.path, data_dir)
+
+    assert created and all(not path.exists() for path in created)

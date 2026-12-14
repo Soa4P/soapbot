@@ -57,4 +57,9 @@ export default defineConfig({
       },
     },
   },
+  preview: {
+    // Preview is a separate server with its own file-serving path (CVE-2025-58752 /
+    // CVE-2026-39365): pin it to loopback too instead of relying on inheritance.
+    host: '127.0.0.1',
+  },
 })
