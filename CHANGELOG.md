@@ -10,6 +10,10 @@
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-14
+
+**安全硬化与按轮跨类工具审批版本。** 自 v0.1.2 以来合入 #200–#232：桌面壳收窄 IPC、停止后端改用绝对路径；WebSocket 共享认证与重复头拒绝；数据目录 0700、记忆归属、SQLite 隔离与 checkpoint 串行化、密钥写入 `O_NOFOLLOW`、MCP 投毒工具不暴露、插件源码审计补齐、依赖索引与静态投递门禁修复；新增按轮跨类工具组合审批（读取类 + 出站类在同一轮出现时，第二类首次调用前由 owner 在面板或移动端确认，超时默认拒绝）。同时带上 UIA 只读控件树、协议端示例骨架、备份归档可选加密、工具返回内容的来源降级、模型每日 token 硬熔断与 B 站写面（默认关闭）。
+
 ### 安全：按轮跨类工具组合审批（读取类 + 出站类需 owner 确认）
 
 - **补上的缺口**：`ModelStage._run_tools` 在同一轮（一个入站消息的全部工具回合）内
@@ -27,7 +31,7 @@
   待批记录、事件或审计（这些会出进程）；界面只显示工具名、两类名称与会话。
 - **决策面**：新增 `APPROVE_TOOL`（OWNER，和支付审批同级）；`GET /api/tool-approvals`
   列出待批，`POST /api/tool-approvals/{id}/approve|deny` 决策，决策要求 token 凭据
-  （loopback 401），未知/已决定 404，运行时无 gate 503。等待上限默认 30s，可用
+  （loopback 401），未知/已决定 404，运行时无审批门 503。等待上限默认 30s，可用
   `SOAPBOT_TOOL_COMBINATION_APPROVAL_TIMEOUT_S` 调整（仍受单轮工具预算约束）。
 - **客户端**：Web 面板额度页每 2s 轮询待批工具组合并可批准/驳回；移动端审批页以
   `(category, request_id)` 为键（两种审批各自从 1 编号，不能互相覆盖）并按类别路由
@@ -262,12 +266,11 @@ Rust 侧用 `%SystemRoot%\System32\taskkill.exe`，文件不存在才回退到�
 - **外部 SQLite 文件（不适用）**：知识库端点只接受 JSON 正文（`content` 字符串），插件
   安装只接受 zip 且走源码审计；没有「上传 .db 并打开」的入口，因此不需要为不可信
   FTS5 文件另加隔离进程。FTS5/3.54.0 的部分已在 #215 记录（doctor WARN）。
-- **MCP 工具「组合」（缺口，如实登记）**：描述投毒已由 #215 收紧（命中即不暴露、不可调）；
-  但「三个各自合法的调用组合成一个越权工作流」目前只有**逐调用**控制：每次调用过
-  `vet_arguments`（来源/污点/出站）与能力授权，工具返回内容污染后的下一轮出站被拒
-  （#204）。**没有**「把组合本身作为一个被审批的策略对象」——那需要先定义组合的粒度
-  （按轮？按会话？按工作流？）、审批对象与 UX，属产品决策，本轮不擅自实现，登记为
-  待拍板。
+- **MCP 工具「组合」（当时登记为缺口；已由 #232 按轮跨类审批关闭）**：描述投毒已由 #215 收紧
+  （命中即不暴露、不可调）；记录本节时只有逐调用控制（`vet_arguments` 的来源/污点/出站、
+  能力授权，以及 #204 的工具返回污染后下一轮拒绝出站）。随后用户拍板「按轮跨类」，
+  #232 增加按轮跨类审批（同轮读取类 + 出站类需 owner 确认，参数值不入审批载荷），
+  见本段上方条目与 `docs/security-model.md`。
 - **委派衰减（不适用）**：本仓没有子 agent/委派链，单模型单调用链；若未来引入多 agent，
   必须在委派入口校验「子任务权限 ⊆ 父任务权限」，并按调用点重新授权——已写进残余风险。
 
@@ -3066,7 +3069,8 @@ job（`tests/test_gate_parity.py` 保证两边一致）。
 - 额度审批、B 站浏览默认关闭，需显式开启。
 - 清单摘要漂移只报告不阻断（在 `GET /api/plugins` 的 `approval.manifest_changed` 里）。
 
-[Unreleased]: https://example.invalid/soapbot/compare/0.1.2...HEAD
+[Unreleased]: https://example.invalid/soapbot/compare/0.1.3...HEAD
+[0.1.3]: https://example.invalid/soapbot/compare/0.1.2...0.1.3
 [0.1.2]: https://example.invalid/soapbot/compare/0.1.1...0.1.2
 [0.1.1]: https://example.invalid/soapbot/compare/0.1.0...0.1.1
 [0.1.0]: https://example.invalid/soapbot/releases/tag/0.1.0
