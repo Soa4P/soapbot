@@ -116,6 +116,10 @@ def test_the_event_payload_is_an_explicit_whitelist() -> None:
         "remaining_minor",
         "degraded",
         "created_at",
+        "category",
+        "tool",
+        "tool_class",
+        "prior_class",
     }
 
 

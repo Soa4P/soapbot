@@ -574,6 +574,19 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ session_key: sessionKey, note }),
     }),
+  // Cross-class tool combinations (read + egress in one turn). Metadata only:
+  // argument values never reach the server's pending record or these responses.
+  toolApprovals: () => request<any>('/api/tool-approvals'),
+  approveTool: (id: number, note = '') =>
+    request<any>(`/api/tool-approvals/${id}/approve`, {
+      method: 'POST',
+      body: JSON.stringify({ note }),
+    }),
+  denyTool: (id: number, note = '') =>
+    request<any>(`/api/tool-approvals/${id}/deny`, {
+      method: 'POST',
+      body: JSON.stringify({ note }),
+    }),
   bilibili: () => request<any>('/api/bilibili'),
 
   // --- pipeline: read-only topology, traces and metrics ---------------------

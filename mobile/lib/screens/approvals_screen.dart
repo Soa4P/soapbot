@@ -9,9 +9,10 @@ import '../theme.dart';
 /// slower pace than chat: a decision is not a conversation, and hammering the
 /// panel for a queue that changes a few times a day would only drain the battery.
 ///
-/// Only the newest event per request is shown. An approval that arrives after a
-/// request replaces it rather than adding a second row — the ledger's state
-/// machine makes `(request_id, kind)` unique, and the UI should say the same.
+/// Only the newest event per `(category, request)` is shown. Budget requests and
+/// tool-combination requests number independently, so the category is part of the
+/// key — otherwise tool request #1 would replace spend request #1. A later state
+/// replaces its own request's row; the server state machine makes that unique.
 class ApprovalsScreen extends StatefulWidget {
   const ApprovalsScreen({super.key, required this.api});
 
@@ -24,7 +25,7 @@ class ApprovalsScreen extends StatefulWidget {
 class _ApprovalsScreenState extends State<ApprovalsScreen> {
   static const _pollEvery = Duration(seconds: 5);
 
-  final Map<int, ApprovalEvent> _latest = {};
+  final Map<String, ApprovalEvent> _latest = {};
   Timer? _timer;
   int _cursor = 0;
   String? _error;
@@ -49,7 +50,7 @@ class _ApprovalsScreenState extends State<ApprovalsScreen> {
       if (!mounted) return;
       setState(() {
         for (final event in feed.events) {
-          _latest[event.requestId] = event;
+          _latest[event.feedKey] = event;
         }
         _cursor = feed.cursor;
         _error = null;
@@ -64,7 +65,11 @@ class _ApprovalsScreenState extends State<ApprovalsScreen> {
     if (_busy) return;
     setState(() => _busy = true);
     try {
-      await widget.api.decideApproval(event.requestId, kind, event.sessionKey);
+      if (event.isToolCombination) {
+        await widget.api.decideToolApproval(event.requestId, kind);
+      } else {
+        await widget.api.decideApproval(event.requestId, kind, event.sessionKey);
+      }
       // The decision publishes its own event; poll once so the row changes state
       // without waiting for the next tick.
       await _poll();
@@ -78,7 +83,7 @@ class _ApprovalsScreenState extends State<ApprovalsScreen> {
   @override
   Widget build(BuildContext context) {
     final rows = _latest.values.toList()
-      ..sort((a, b) => b.requestId.compareTo(a.requestId));
+      ..sort((a, b) => b.id.compareTo(a.id));
     return Scaffold(
       appBar: AppBar(
         title: const Text('审批'),
@@ -113,7 +118,7 @@ class _ApprovalsScreenState extends State<ApprovalsScreen> {
                         SizedBox(height: 8),
                         Center(
                           child: Text(
-                            '发起一笔消费申请后，这里会显示待批项。',
+                            '消费申请或跨类工具组合待批时，这里会显示。',
                             style: TextStyle(color: ink3),
                           ),
                         ),
@@ -172,7 +177,7 @@ class _Card extends StatelessWidget {
             ),
             const SizedBox(height: 8),
             Text(
-              event.amountLabel,
+              event.titleLabel,
               style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w600, color: ink),
             ),
             const SizedBox(height: 4),

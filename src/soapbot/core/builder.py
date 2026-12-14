@@ -171,6 +171,7 @@ def build_pipeline(
     budget=None,
     bilibili=None,
     tools=None,
+    tool_approvals=None,
     router=None,
     scene=None,
     layers=None,
@@ -321,6 +322,7 @@ def build_pipeline(
             ModelStage(
                 engine,
                 tools=tools,
+                approvals=tool_approvals,
                 streaming=settings.stream_reply,
                 chunk_chars=settings.stream_chunk_chars,
                 first_packet_deadline=settings.stream_first_packet_deadline,
@@ -483,6 +485,9 @@ def build_runtime(
     provider_router = router or ProviderRouter()
     audit_log = audit or get_audit_log()
     resolver = PrincipalResolver(authority or build_authority())
+    from soapbot.security.tool_approval import ToolApprovalGate
+
+    tool_approvals = ToolApprovalGate(audit=audit_log)
 
     # ``allow_unknown_private`` is folded into the policy *here* rather than kept as
     # a separate parameter threaded down to the stage. One object owns the whole
@@ -717,6 +722,7 @@ def build_runtime(
         router=router,
         bilibili=bilibili_commands,
         tools=tool_registry,
+        tool_approvals=tool_approvals,
         scene=scene_layer,
     )
     # The trace collector is wired here, in the one place that assembles the runtime,
@@ -757,6 +763,7 @@ def build_runtime(
         personas=persona_store,
         providers=provider_router,
         bilibili=bilibili_client,
+        tool_approvals=tool_approvals,
         traces=traces,
         mcp=mcp_manager,
         passive=passive,

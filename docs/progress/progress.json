@@ -4231,11 +4231,11 @@
           "status": "done",
           "note": "2026-12-14，按 PYSEC-2026-486（两套 blocklist：主路径 30+ 属性、子进程 11 个，漏了 __traceback__/tb_frame/f_back/f_builtins）与 CVE-2026-40158（type.__getattribute__ 跳板：被禁名字是字符串常量）核对。本仓没有第二份列表可漂移：code.run 的边界是容器（无 Python 级 blocklist），插件源码审计只有 plugins/audit.py 的 BANNED_ATTRIBUTES 一份。补齐 __traceback__、tb_frame、tb_next、f_builtins、f_code、__self__、__getattribute__；两条用例分别走完整帧链与跳板。边界写明：静态审计只挡源码里写出来的名字，计算出的名字靠导入钩子与进程边界。测试 +2。"
         },
-        {
+{
           "id": "a27-t8",
-          "name": "MCP 工具组合的策略对象（待拍板，未实现）",
-          "status": "todo",
-          "note": "2026-12-14 核实：逐调用控制已齐（vet_arguments 的来源/污点/出站 + 能力授权；工具返回污染后的下一轮拒绝出站 #204；投毒描述的工具不暴露 #215），但「多个各自合法的调用组合成一个越权工作流」没有策略对象。缺口需要先定三件事：组合的粒度（按轮/会话/工作流）、审批对象（谁批、批什么）、面板 UX；属产品决策，未擅自实现。若未来做多 agent 委托，同一张策略还必须携带「子任务权限 ⊆ 父任务权限」的衰减。"
+          "name": "按轮跨类工具组合审批（读取类 + 出站类需 owner 确认）",
+          "status": "done",
+          "note": "2026-12-14，用户拍板「按轮跨类」后落地。同一轮（跨工具回合，ctx.extras 记录）内已执行一类工具后，首次执行另一类前经现有 APPROVAL_BUS 发 tool_combination 请求等待 owner 决策：默认超时 30s，拒绝/超时/取消 fail-closed 且本轮内粘滞；批准后本轮后续调用不再逐次询问；同类调用与首调用不询问。分类来自 PluginToolRegistry.tool_class：插件工具按归属插件已批准能力（无出站能力＝read）、内置默认出站（可声明 egress=False）、MCP 与未知默认出站。ApprovalEvent 扩展 category/tool/tool_class/prior_class 并进入白名单 to_dict；通知器去重键含 category，QQ 文案与手机 feed 区分工具审批，载荷不含参数值。新权限 APPROVE_TOOL（OWNER）；GET /api/tool-approvals + POST approve/deny，决策需 token 凭据（loopback 401），无 gate 503，未知/已决 404。面板额度页 2s 轮询、移动端审批页按 (category, request_id) 建键并路由到工具端点。测试 +15（新两文件 9+6，既有事件白名单断言补字段；移动端解析 +1）；本机定向 143 项与前端 verify 全绿。边界：只按「轮」粒度、审批界面只显示工具名与类别不显示参数、并发轮各有 pending、旧 taint 规则不变。"
         },
         {
           "id": "a27-t9",
@@ -4451,7 +4451,7 @@
     }
   ],
   "verification": {
-    "pytest": "3257 passed, 31 skipped（本机 Windows 口径；CI 各平台因平台专用用例的 skip 数不同，数字不同）",
+    "pytest": "3272 passed, 31 skipped（本机 Windows 口径；CI 各平台因平台专用用例的 skip 数不同，数字不同）",
     "ruff": "All checks passed",
     "contrast": "PASS（14 组色对）",
     "deploy_check": "静态 0 阻断 / 1 告警 / 36 通过（共 37 条 finding，含安装/部署层安全属性门禁）；真机容器部署 2026-10-30 实测通过（deploy-layer.md §8.1）",

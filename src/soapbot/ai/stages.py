@@ -122,10 +122,21 @@ class ModelStage(Stage):
         transcriber=None,
         token_budget=None,
         daily_budget=None,
+        approvals=None,
     ) -> None:
         self.engine = engine
         self.compressor = compressor
         self.tools = tools
+        if approvals is None:
+            from soapbot.security.tool_approval import ToolApprovalGate
+
+            approvals = ToolApprovalGate()
+        self.approvals = approvals
+        """Approval gate for read-class + egress-class combinations in one turn.
+
+        A hand-built stage (tests) still gets a gate, so a mixed turn cannot
+        bypass the gate merely because the assembler forgot to inject one.
+        """
         self.transcriber = transcriber
         self.token_budget = token_budget
         """Optional :class:`soapbot.ai.token_budget.SessionTokenBudget`.
@@ -620,6 +631,53 @@ class ModelStage(Stage):
                     continue
             elif isinstance(raw_args, dict):
                 arguments = raw_args
+
+            # Per-turn cross-class gate: a turn that already executed a tool of one
+            # class (read / egress) needs owner approval before executing a tool of
+            # the other class. Registered *before* arguments cross into the registry
+            # so a refusal never reaches a handler. Only the first call of the new
+            # class asks; once approved, the rest of the turn may use either class.
+            classifier = getattr(self.tools, "tool_class", None)
+            tool_class = ""
+            if callable(classifier):
+                try:
+                    tool_class = str(classifier(name))
+                except Exception:
+                    # A classifier failure must not open the gate.
+                    tool_class = "egress"
+            if tool_class:
+                seen_classes = ctx.extras.setdefault("_tool_classes_seen", set())
+                refused_classes = ctx.extras.setdefault("_tool_classes_refused", set())
+                if tool_class in refused_classes:
+                    lines.append(f"工具 {name}：跨类工具组合未获批准，未执行。")
+                    continue
+                if seen_classes and tool_class not in seen_classes:
+                    prior_class = sorted(seen_classes)[0]
+                    remaining_after_wait = max(0.0, remaining - 0.5)
+                    approved = await self.approvals.request(
+                        session_key=ctx.event.session_key,
+                        tool=name,
+                        tool_class=tool_class,
+                        prior_class=prior_class,
+                        requester_id=str(getattr(principal, "user_id", "") or ""),
+                        requester_name=str(getattr(principal, "display_name", "") or ""),
+                        timeout_s=remaining_after_wait,
+                    )
+                    if not approved:
+                        # Sticky for the rest of this turn: one refusal must not
+                        # produce a prompt per call.
+                        refused_classes.add(tool_class)
+                        lines.append(f"工具 {name}：跨类工具组合未获批准，未执行。")
+                        continue
+                    remaining = turn_deadline - asyncio.get_running_loop().time()
+                    if remaining <= 0.1:
+                        refused_time += 1
+                        continue
+                    seen_classes.add(tool_class)
+                    ctx.extras["tool_classes"] = ",".join(sorted(seen_classes))
+                else:
+                    seen_classes.add(tool_class)
+                    ctx.extras["tool_classes"] = ",".join(sorted(seen_classes))
 
             # Model output crosses the trust boundary at this exact line. Tag it before
             # it reaches the registry; the registry re-validates the tag and checks

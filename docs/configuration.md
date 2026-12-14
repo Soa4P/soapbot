@@ -87,6 +87,7 @@
 | `NOTIFY_SESSION_KEY` | 空 | 审批事件推送到的 `adapter:scene:target` 会话；空则关闭 QQ 通道 |
 | `NOTIFY_WEBHOOK_URL` | 空 | 审批事件 Webhook 地址；空则关闭该通道 |
 | `NOTIFY_WEBHOOK_SECRET` | 空 | HMAC-SHA256 签名密钥，`SecretStr`，永不进头 / 日志 / 审计 |
+| `TOOL_COMBINATION_APPROVAL_TIMEOUT_S` | `30` | 同一轮内读取类 + 出站类工具组合等待 owner 在面板/移动端确认的秒数；拒绝、超时、取消均按未批准处理（fail-closed），仍受单轮工具预算限制 |
 | `QZONE_VIA_PROTOCOL` | `false` | 空间能力总开关。官方机器人无空间接口，开启即表示接受个人号协议端的风控 / 冻结风险 |
 | `QZONE_API_URL` | 空 | 操作者自己的 OneBot 兼容 HTTP 端点基址，不会被自动发现 |
 | `QZONE_ACCESS_TOKEN` | 空 | 该端点的 Bearer token，`SecretStr`，只留在宿主 |

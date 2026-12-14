@@ -298,6 +298,13 @@ class ChatApi {
     await _send('POST', '/api/budget/$requestId/$kind',
         body: {'session_key': sessionKey, 'note': ''});
   }
+
+  /// Decide a pending cross-class tool combination (read + egress in one turn).
+  /// Only owner credentials are accepted by the server; the note is optional.
+  Future<void> decideToolApproval(int requestId, String kind, {String note = ''}) async {
+    await _send('POST', '/api/tool-approvals/$requestId/$kind',
+        body: {'note': note});
+  }
 }
 
 /// One approval event. Field names mirror the server's explicit whitelist.
@@ -311,6 +318,10 @@ class ApprovalEvent {
     required this.currency,
     required this.purpose,
     required this.degraded,
+    this.category = 'budget',
+    this.tool = '',
+    this.toolClass = '',
+    this.priorClass = '',
   });
 
   final int id;
@@ -321,8 +332,21 @@ class ApprovalEvent {
   final String currency;
   final String purpose;
   final bool degraded;
+  final String category;
+  final String tool;
+  final String toolClass;
+  final String priorClass;
 
   bool get isPending => kind == 'requested';
+
+  bool get isToolCombination => category == 'tool_combination';
+
+  /// Feed keys must include the category: both workflows number requests from 1.
+  String get feedKey => '$category:$requestId';
+
+  String get titleLabel => isToolCombination
+      ? '$tool（$priorClass → $toolClass）'
+      : amountLabel;
 
   String get statusLabel {
     switch (kind) {
@@ -350,6 +374,10 @@ class ApprovalEvent {
         currency: json['currency'] as String? ?? 'CNY',
         purpose: json['purpose'] as String? ?? '',
         degraded: json['degraded'] == true,
+        category: json['category'] as String? ?? 'budget',
+        tool: json['tool'] as String? ?? '',
+        toolClass: json['tool_class'] as String? ?? '',
+        priorClass: json['prior_class'] as String? ?? '',
       );
 }
 

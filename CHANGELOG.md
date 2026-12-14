@@ -10,6 +10,33 @@
 
 ## [Unreleased]
 
+### 安全：按轮跨类工具组合审批（读取类 + 出站类需 owner 确认）
+
+- **补上的缺口**：`ModelStage._run_tools` 在同一轮（一个入站消息的全部工具回合）内
+  记录已执行的工具类别。已经执行过一类工具后，**第一次**执行另一类工具前，向现有
+  `APPROVAL_BUS` 发 `tool_combination` 请求并等待 owner 确认；批准后本轮后续调用不再
+  逐次询问，拒绝/超时/取消一律 fail-closed，且同轮内拒绝对该类别粘滞。同类调用和本轮
+  第一次调用不询问；既有的「工具返回内容污染后的下一轮拒绝出站」（`MODEL_TAINTED`）
+  保持不变。
+- **分类口径**：`PluginToolRegistry.tool_class()` 复用 `_tool_is_egress`——插件工具按
+  归属插件已批准能力（无出站能力＝`read`），内置工具默认 `egress`（真只读需自报
+  `egress=False`），MCP 与未知名称一律 `egress`。
+- **审批载荷复用总线且不含参数值**：`ApprovalEvent` 增加 `category`（默认 `budget`）、
+  `tool`、`tool_class`、`prior_class` 并进入显式白名单；通知器去重键改为
+  `(category, request_id, kind)`，QQ 文案与手机 feed 区分「工具审批」。参数值不进入
+  待批记录、事件或审计（这些会出进程）；界面只显示工具名、两类名称与会话。
+- **决策面**：新增 `APPROVE_TOOL`（OWNER，和支付审批同级）；`GET /api/tool-approvals`
+  列出待批，`POST /api/tool-approvals/{id}/approve|deny` 决策，决策要求 token 凭据
+  （loopback 401），未知/已决定 404，运行时无 gate 503。等待上限默认 30s，可用
+  `SOAPBOT_TOOL_COMBINATION_APPROVAL_TIMEOUT_S` 调整（仍受单轮工具预算约束）。
+- **客户端**：Web 面板额度页每 2s 轮询待批工具组合并可批准/驳回；移动端审批页以
+  `(category, request_id)` 为键（两种审批各自从 1 编号，不能互相覆盖）并按类别路由
+  到对应决策端点。面板 dist 已重建。
+- **测试**：新增 `tests/test_tool_combination_approval.py`（9 项）与
+  `tests/test_tool_approval_api.py`（6 项）；`tests/test_budget_events.py` 的白名单
+  断言补 4 个字段；`mobile/test/approval_test.dart` 增加工具组合事件解析。本机定向
+  143 项通过，前端 `typecheck` / `i18n` / `api` / `lint` / `test` / `build` 全绿。
+
 ### 依赖：SQLAlchemy 2.1.8 → 2.1.10（用户豁免 14 天冷却提前升级）
 
 - 2.1.10（2026-12-04 发布）包含对「编译器占位符令牌在带引号标识符内被替换」SQL 注入的

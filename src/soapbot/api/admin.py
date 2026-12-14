@@ -73,6 +73,7 @@ from soapbot.budget.models import (
 from soapbot.i18n import t
 from soapbot.security.audit import get_audit_log
 from soapbot.security.principal import PERMISSION_MIN_ROLE, Permission, Role
+from soapbot.security.tool_approval import ToolApprovalNotFoundError
 
 logger = logging.getLogger(__name__)
 # Every management read needs an identified caller. In strict mode an unauthenticated
@@ -1607,6 +1608,89 @@ async def approval_feed(
     if notifier is None:
         return {"enabled": False, "events": [], "cursor": 0}
     return {"enabled": True, **notifier.feed(after)}
+
+
+class ToolApprovalDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    note: str = Field("", max_length=500)
+
+
+def _tool_approvals_gate():
+    gate = getattr(_runtime(), "tool_approvals", None)
+    if gate is None:
+        raise HTTPException(status_code=503, detail="tool approvals are not enabled")
+    return gate
+
+
+@router.get("/tool-approvals")
+async def list_tool_approvals(
+    request: Request,
+    auth: dict = Depends(require_api_auth),
+) -> dict:
+    """Pending read + egress tool combinations waiting for an owner decision.
+
+    Metadata only (tool name, classes, session key) — argument values never enter
+    the gate, so they cannot appear here or in a notification payload.
+    """
+    _require_permission(auth, request, Permission.APPROVE_TOOL, "tool_approval.list")
+    gate = _tool_approvals_gate()
+    pending = gate.pending()
+    return {"requests": pending, "count": len(pending)}
+
+
+async def _decide_tool_approval(
+    request: Request,
+    auth: dict,
+    request_id: int,
+    kind: str,
+    payload: ToolApprovalDecision,
+) -> dict:
+    action = f"tool_approval.{kind}"
+    _require_permission(auth, request, Permission.APPROVE_TOOL, action)
+    if auth.get("mode") != "token":
+        raise HTTPException(
+            status_code=401,
+            detail="a credential is required to decide a tool approval",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    gate = _tool_approvals_gate()
+    actor_id = str(auth.get("subject") or "")
+    actor_name = str(auth.get("display_name") or actor_id or "webui")
+    try:
+        entry = await gate.decide(
+            request_id,
+            approve=(kind == "approve"),
+            actor_id=actor_id,
+            actor_name=actor_name,
+            note=payload.note,
+        )
+    except ToolApprovalNotFoundError as exc:
+        raise HTTPException(
+            status_code=404, detail="tool approval not found or no longer pending"
+        ) from exc
+    return {"ok": True, "request_id": entry.id, "status": entry.status}
+
+
+@router.post("/tool-approvals/{request_id}/approve")
+async def tool_approval_approve(
+    request_id: int,
+    payload: ToolApprovalDecision,
+    request: Request,
+    auth: dict = Depends(require_api_auth),
+) -> dict:
+    """Approve one pending cross-class tool call. Owner + credential only."""
+    return await _decide_tool_approval(request, auth, request_id, "approve", payload)
+
+
+@router.post("/tool-approvals/{request_id}/deny")
+async def tool_approval_deny(
+    request_id: int,
+    payload: ToolApprovalDecision,
+    request: Request,
+    auth: dict = Depends(require_api_auth),
+) -> dict:
+    """Refuse one pending cross-class tool call; the turn keeps running."""
+    return await _decide_tool_approval(request, auth, request_id, "deny", payload)
 
 
 @router.get("/logs")

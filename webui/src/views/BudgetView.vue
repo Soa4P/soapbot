@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 
-import { api } from '@/api/client'
+import { api, ApiError } from '@/api/client'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import { t } from '@/i18n'
 import { datetime, money, num, untilFuture } from '@/lib/format'
@@ -78,6 +78,58 @@ const decisionDialog = computed(() => {
       : t('budget.confirmDenyTitle'),
     detail: decision ? t('budget.confirmDetail', { id: decision.id }) : '',
   }
+})
+
+// Cross-class tool combinations wait only a bounded time (default 30s), so this
+// panel polls while mounted instead of relying on the global refresh button.
+const toolApprovals = ref<any[]>([])
+const toolUnavailable = ref(false)
+const toolError = ref('')
+const toolBusy = ref(false)
+let toolTimer: number | undefined
+
+async function loadToolApprovals(): Promise<void> {
+  try {
+    const data = await api.toolApprovals()
+    toolApprovals.value = Array.isArray(data?.requests) ? data.requests : []
+    toolUnavailable.value = false
+    toolError.value = ''
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 503) {
+      toolApprovals.value = []
+      toolUnavailable.value = true
+      toolError.value = ''
+      return
+    }
+    toolError.value = err instanceof Error ? err.message : String(err)
+  }
+}
+
+async function decideTool(row: any, kind: 'approve' | 'deny'): Promise<void> {
+  if (toolBusy.value) return
+  toolBusy.value = true
+  toolError.value = ''
+  try {
+    if (kind === 'approve') {
+      await api.approveTool(row.id)
+    } else {
+      await api.denyTool(row.id)
+    }
+    await loadToolApprovals()
+  } catch (err) {
+    toolError.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    toolBusy.value = false
+  }
+}
+
+onMounted(() => {
+  void loadToolApprovals()
+  toolTimer = window.setInterval(() => void loadToolApprovals(), 2000)
+})
+
+onUnmounted(() => {
+  if (toolTimer !== undefined) window.clearInterval(toolTimer)
 })
 
 function askDecision(row: any, kind: 'approve' | 'deny'): void {
@@ -161,6 +213,53 @@ async function confirmDecision(): Promise<void> {
         </div>
       </div>
       <p class="hint">{{ t('budget.tokensHint') }}</p>
+    </div>
+  </section>
+
+  <section class="panel">
+    <div class="panel__head">
+      <h2>{{ t('toolApproval.title') }}</h2>
+      <span class="tag">{{ toolApprovals.length }}</span>
+    </div>
+    <div class="panel__body">
+      <p v-if="toolUnavailable" class="hint">{{ t('toolApproval.unavailable') }}</p>
+      <div v-else-if="toolApprovals.length" class="scroll">
+        <table class="data" :aria-label="t('toolApproval.title')">
+          <thead>
+            <tr>
+              <th scope="col" class="num">#</th>
+              <th scope="col">{{ t('toolApproval.tool') }}</th>
+              <th scope="col">{{ t('toolApproval.classes') }}</th>
+              <th scope="col">{{ t('budget.requester') }}</th>
+              <th scope="col">{{ t('toolApproval.session') }}</th>
+              <th scope="col">{{ t('toolApproval.expires') }}</th>
+              <th scope="col">{{ t('budget.action') }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="row in toolApprovals" :key="row.id">
+              <td class="num">{{ row.id }}</td>
+              <td class="key">{{ row.tool }}</td>
+              <td class="key">{{ row.prior_class }} → {{ row.tool_class }}</td>
+              <td>{{ row.requester_name || row.requester_id || '—' }}</td>
+              <td style="max-width: 200px">{{ row.session_key }}</td>
+              <td style="white-space: nowrap">{{ datetime(row.expires_at) }}</td>
+              <td>
+                <div class="strip">
+                  <button class="btn" :disabled="toolBusy" @click="decideTool(row, 'approve')">
+                    {{ t('toolApproval.approve') }}
+                  </button>
+                  <button class="btn ghost" :disabled="toolBusy" @click="decideTool(row, 'deny')">
+                    {{ t('toolApproval.deny') }}
+                  </button>
+                </div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p v-else class="hint">{{ t('toolApproval.empty') }}</p>
+      <p class="hint">{{ t('toolApproval.hint') }}</p>
     </div>
   </section>
 
@@ -275,6 +374,7 @@ async function confirmDecision(): Promise<void> {
 
   <div v-if="budget.error.value" class="error-banner">{{ budget.error.value }}</div>
   <div v-if="decisionError" class="error-banner">{{ decisionError }}</div>
+  <div v-if="toolError" class="error-banner">{{ toolError }}</div>
 
   <ConfirmDialog
     :open="decisionDialog.open"

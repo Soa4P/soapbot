@@ -12,7 +12,7 @@
 | GUEST | 1 | 自动（未绑定成员） | 只能命中 `USE_COMMAND` 级别的沙盒/演示面 |
 | MEMBER | 2 | 账号 + 会话成员关系 | 聊天、自己会话的存档、已授权插件命令 |
 | ADMIN | 3 | 账号角色 | 配置、知识库管理、审计、插件安装/审批 |
-| OWNER | 4 | 首个账号 / 显式授予 | 授权矩阵、支付审批、MCP、控制面授权窗 |
+| OWNER | 4 | 首个账号 / 显式授予 | 授权矩阵、支付审批、工具组合审批、MCP、控制面授权窗 |
 
 两层独立门（`Principal.can`）：**认证**（`authenticated`）且 **权限**（显式授予或
 role ≥ 该 permission 的最低角色）。只满足一层不放行。
@@ -36,6 +36,7 @@ role ≥ 该 permission 的最低角色）。只满足一层不放行。
 | `VIEW_AUDIT` | ADMIN | 审计/拒绝记录 |
 | `MANAGE_AUTHORITY` | OWNER | 授权矩阵（S-AUTH-11：原 ADMIN 可自提权） |
 | `APPROVE_PAYMENT` | OWNER | 额度审批 |
+| `APPROVE_TOOL` | OWNER | 跨类工具组合审批（面板/API，决策另需 token 凭据） |
 | `MANAGE_MCP` | OWNER | MCP 服务器配置 |
 | `CONTROL_GRANT` | OWNER | 键鼠控制授权窗 |
 
@@ -60,6 +61,7 @@ cookie 写请求还要 CSRF 双提交（`X-CSRF-Token`）。
 | `/api/screen` | OWNER+cred | 凭据 | 另需 flag + 专用机声明；像素不落盘 |
 | `/api/protocol/*`、`/api/protocol/napcat` | ADMIN | 凭据 | 协议端管理；不代管第三方登录 |
 | `/api/budget`、`/api/approvals` | ADMIN | 决策 OWNER+cred | 成员只能看自己的申请 |
+| `/api/tool-approvals` | OWNER | 决策 OWNER+cred | 待批读取类+出站类工具组合；不携带参数值 |
 
 ## 4. 插件能力 → surface
 

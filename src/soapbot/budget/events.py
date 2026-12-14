@@ -1,10 +1,10 @@
 """The single place every approval notification channel subscribes to.
 
-A spend request can arrive from a QQ command, the panel, or (later) an AI-generated
-purchase proposal; a decision can be made from QQ or from the panel. If each of those
-places grew its own "tell the operator" call, adding a channel would mean editing
-every one of them and forgetting at least one. So all of them publish here, and the
-panel / QQ / webhook / mobile adapters subscribe independently.
+An approval request can arrive from a QQ command, the panel, a purchase proposal, or
+the tool-combination gate; a decision can be made from QQ or from the panel. If each
+of those places grew its own "tell the operator" call, adding a channel would mean
+editing every one of them and forgetting at least one. So all of them publish here,
+and the panel / QQ / webhook / mobile adapters subscribe independently.
 
 Hard rules, because a notification must never become the reason a decision failed:
 
@@ -36,9 +36,17 @@ CANCELLED = "cancelled"
 EXPIRED = "expired"
 
 
+#: Categories distinguish which approval workflow a request belongs to. Budget is the
+#: default so every pre-existing producer keeps its payload; consumers that dedup on
+#: ``(request_id, kind)`` must include this or a spend request #1 and a tool request #1
+#: collide.
+CATEGORY_BUDGET = "budget"
+CATEGORY_TOOL_COMBINATION = "tool_combination"
+
+
 @dataclass(frozen=True, slots=True)
 class ApprovalEvent:
-    """One state change of a spend request, safe to hand to an outbound channel."""
+    """One state change of an approval request, safe to hand to an outbound channel."""
 
     kind: str
     request_id: int
@@ -56,6 +64,14 @@ class ApprovalEvent:
     #: show "confirmation only" instead of implying a second person approved it.
     degraded: bool = False
     created_at: float = 0.0
+    #: Which approval workflow this event belongs to (budget / tool_combination).
+    category: str = CATEGORY_BUDGET
+    #: Tool-combination requests only: the tool waiting to run, the class it belongs
+    #: to, and the class already used earlier in the same turn. Argument *values* are
+    #: deliberately absent — this payload leaves the process over QQ/webhook.
+    tool: str = ""
+    tool_class: str = ""
+    prior_class: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         """Explicit whitelist: adding a field here is a reviewable decision."""
@@ -74,6 +90,10 @@ class ApprovalEvent:
             "remaining_minor": self.remaining_minor,
             "degraded": self.degraded,
             "created_at": self.created_at,
+            "category": self.category,
+            "tool": self.tool,
+            "tool_class": self.tool_class,
+            "prior_class": self.prior_class,
         }
 
 
