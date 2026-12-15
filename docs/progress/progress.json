@@ -4343,7 +4343,7 @@
           "id": "a27-t26",
           "name": "全程序复测 14 项修复（主程序备份/插件 HTTP、UpdatePilot、插件仓、发布脚本）",
           "status": "done",
-          "note": "2026-12-15：按全程序复测报告顺序修复。主程序 S-02/S-03：恢复先解包校验再快照（keep=0）、成功后轮转，数据库/密钥/配置/WAL+SHM 事务回滚；test_backup 37 项。S-01/S-04：隔离插件 fetch(url, *, method=...) 签名统一、bytes base64 往返返回二元组、2MiB 截断、未知 surface 抛 UnknownSurfaceError 并审计；test_plugin_worker_http 9 项。UpdatePilot U-01/U-02/U-03：计划携带 scan_commit/原行/sha256，写入前校验并触发重新扫描、每 PR 独立 worktree、暂存替换失败回滚、创建/发布失败均非零退出；pytest 150 passed/1 skipped，新增 test_plan_safety 12 项。插件仓 P-01..P-05：weather-alert 0.2.2 只读查询/目标+地区+ID 去重/坐标范围与 NaN 拒绝；skill-tree 1.0.3 周期按 days、发送成功才 reviewed、退避重试、每日 3 条轮换；memory-weekly 0.1.4 补 typing.Any；已发布 release、重签索引并验证资产。soapbot-pr R-01/R-02 修正 ref GET/POST/PATCH 路径与方法、仅 404 创建、默认 force=false。另将 check_secrets.py 改为 git cat-file --batch 一次读取并严格校验头/长度/顺序，795 对象扫描由 >120s 降至约 6s。基线 3289 passed / 31 skipped。"
+          "note": "2026-12-15：按全程序复测报告顺序修复。主程序 S-02/S-03：恢复先解包校验再快照（keep=0）、成功后轮转，数据库/密钥/配置/WAL+SHM 事务回滚；test_backup 37 项。S-01/S-04：隔离插件 fetch(url, *, method=...) 签名统一、bytes base64 往返返回二元组、2MiB 截断、未知 surface 抛 UnknownSurfaceError 并审计；test_plugin_worker_http 9 项。UpdatePilot U-01/U-02/U-03：计划携带 scan_commit/原行/sha256，写入前校验并触发重新扫描、每 PR 独立 worktree、暂存替换失败回滚、创建/发布失败均非零退出；pytest 150 passed/1 skipped，新增 test_plan_safety 12 项。插件仓 P-01..P-05：weather-alert 0.2.2 只读查询/目标+地区+ID 去重/坐标范围与 NaN 拒绝；skill-tree 1.0.3 周期按 days、发送成功才 reviewed、退避重试、每日 3 条轮换；memory-weekly 0.1.4 补 typing.Any；已发布 release、重签索引并验证资产。soapbot-pr R-01/R-02 修正 ref GET/POST/PATCH 路径与方法、仅 404 创建、默认 force=false。另将 check_secrets.py 改为 git cat-file --batch 一次读取并严格校验头/长度/顺序，795 对象扫描由 >120s 降至约 6s。基线 3290 passed / 31 skipped。"
         }
       ],
       "goal": "把用户拍板的两项增量落成可验收的交付物，而不是继续挂在待拍板清单里"
@@ -4487,7 +4487,7 @@
     }
   ],
   "verification": {
-    "pytest": "3289 passed, 31 skipped（本机 Windows 口径；CI 各平台因平台专用用例的 skip 数不同，数字不同）",
+    "pytest": "3290 passed, 31 skipped（本机 Windows 口径；CI 各平台因平台专用用例的 skip 数不同，数字不同）",
     "ruff": "All checks passed",
     "contrast": "PASS（14 组色对）",
     "deploy_check": "静态 0 阻断 / 1 告警 / 36 通过（共 37 条 finding，含安装/部署层安全属性门禁）；真机容器部署 2026-10-30 实测通过（deploy-layer.md §8.1）",

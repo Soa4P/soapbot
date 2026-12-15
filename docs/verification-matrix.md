@@ -163,7 +163,7 @@ python -m soapbot.cli start
 ## 四、复现这套结论
 
 ```bash
-# 全量测试（本机 Windows 基线：3289 passed / 31 skipped；CI 各平台因平台专用
+# 全量测试（本机 Windows 基线：3290 passed / 31 skipped；CI 各平台因平台专用
 # 用例的 skip 数不同，数字不同，以本机为准；另有 1 条 opt-in 的真实 MCP 测试）
 PYTHONPATH=src SOAPBOT_ENABLE_RUNTIME=false python -m pytest -q
 

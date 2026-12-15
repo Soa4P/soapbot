@@ -48,7 +48,7 @@
   blob 启动一次 `git cat-file` 改为一次 `git cat-file --batch`，严格校验响应头、
   blob 类型、声明长度、对象顺序与尾随数据；本机 795 个对象扫描从 >120s 超时降到
   约 6s，`tests/test_hooks_supply_chain.py` 6 项恢复通过，检查条件不变。
-- 测试基线更新为 3289 passed / 31 skipped（本机 Windows 口径）。
+- 测试基线更新为 3290 passed / 31 skipped（本机 Windows 口径）。
 
 ### 安全：SSE 路径独立校验 Origin（CVE-2026-57112 类）
 
