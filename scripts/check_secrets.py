@@ -7,6 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+
 def _repo_root() -> Path:
     """The checkout the git commands should run in.
 
@@ -103,6 +104,60 @@ def staged() -> list[tuple[str, bytes]]:
     return result
 
 
+def _cat_blobs(object_ids: list[str]) -> dict[str, bytes]:
+    """Read many blobs in one ``git cat-file --batch`` instead of one process per blob.
+
+    The output protocol is strictly parsed (header order, blob type, declared length,
+    trailing data) so a truncated/garbled stream fails closed instead of silently
+    certifying a shorter object or the wrong bytes.
+    """
+    unique = list(dict.fromkeys(object_ids))
+    if not unique:
+        return {}
+    data = git(
+        "cat-file",
+        "--batch",
+        data=("\n".join(unique) + "\n").encode("ascii"),
+    )
+    result: dict[str, bytes] = {}
+    offset = 0
+    for expected in unique:
+        newline = data.find(b"\n", offset)
+        if newline < 0:
+            raise ValueError("git cat-file --batch: truncated object header")
+        header = data[offset:newline].split()
+        offset = newline + 1
+        if len(header) < 2:
+            raise ValueError("git cat-file --batch: malformed object header")
+        oid_raw, kind_raw = header[0], header[1]
+        if kind_raw == b"missing":
+            raise ValueError(f"git cat-file --batch: missing object {expected}")
+        if len(header) != 3 or kind_raw != b"blob":
+            raise ValueError(f"git cat-file --batch: unexpected object header {header!r}")
+        try:
+            size = int(header[2])
+        except ValueError as exc:
+            raise ValueError("git cat-file --batch: invalid object length") from exc
+        if size < 0:
+            raise ValueError("git cat-file --batch: negative object length")
+        start = offset
+        end = start + size
+        if end > len(data):
+            raise ValueError(f"git cat-file --batch: truncated object {expected}")
+        if data[end : end + 1] != b"\n":
+            raise ValueError(f"git cat-file --batch: missing delimiter after {expected}")
+        oid = oid_raw.decode("ascii", errors="replace")
+        if oid != expected:
+            raise ValueError(
+                f"git cat-file --batch: order mismatch (expected {expected}, got {oid})"
+            )
+        result[expected] = data[start:end]
+        offset = end + 1
+    if offset != len(data):
+        raise ValueError("git cat-file --batch: unexpected trailing data")
+    return result
+
+
 def _rev_list(local: str, remote: str) -> list[str]:
     """Commits reachable from ``local`` but not ``remote``, resilient to a rewritten remote.
 
@@ -130,7 +185,7 @@ def _rev_list(local: str, remote: str) -> list[str]:
 
 def outgoing(lines: list[str]) -> list[tuple[str, bytes]]:
     seen: set[tuple[str, str]] = set()
-    result = []
+    pairs: list[tuple[str, str]] = []
     for line in lines:
         fields = line.split()
         if len(fields) != 4:
@@ -153,18 +208,20 @@ def outgoing(lines: list[str]) -> list[tuple[str, bytes]]:
                 key = (object_id, name)
                 if key not in seen:
                     seen.add(key)
-                    result.append((name, git("cat-file", "blob", object_id)))
-    return result
+                    pairs.append((name, object_id))
+    blobs = _cat_blobs([object_id for _, object_id in pairs])
+    return [(name, blobs[object_id]) for name, object_id in pairs]
 
 
 def committed() -> list[tuple[str, bytes]]:
-    result = []
+    pairs: list[tuple[str, str]] = []
     for item in filter(None, git("ls-tree", "-r", "-z", "HEAD").split(b"\0")):
         meta, raw_name = item.split(b"\t", 1)
         _, kind, object_id = meta.decode().split()
         if kind == "blob":
-            result.append((raw_name.decode("utf-8", errors="replace"), git("cat-file", "blob", object_id)))
-    return result
+            pairs.append((raw_name.decode("utf-8", errors="replace"), object_id))
+    blobs = _cat_blobs([object_id for _, object_id in pairs])
+    return [(name, blobs[object_id]) for name, object_id in pairs]
 
 
 def main() -> int:

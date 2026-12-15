@@ -40,6 +40,8 @@ body.
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import logging
 import time
 from typing import TYPE_CHECKING, Any
@@ -54,6 +56,7 @@ from soapbot.plugins.sandbox import (
     MAX_REPLY_CHARS,
     CapabilityDeniedError,
     CapabilityGuard,
+    SafeHttpClient,
     StorageUnavailable,
     scrub_plugin_output,
 )
@@ -84,6 +87,14 @@ MAX_TASKS_PER_PLUGIN = 200
 #: in a thread (see ``_task_update``), and two threads sharing one in-memory dict would
 #: otherwise be able to lose one of the two records.
 _TASK_WRITE_LOCK = asyncio.Lock()
+
+
+class UnknownSurfaceError(CapabilityDeniedError):
+    """A callback named a surface the host does not implement."""
+
+    def __init__(self, plugin: str, surface: str) -> None:
+        self.surface = surface
+        super().__init__(plugin, None, f"surface not available: {surface}")
 
 
 class SurfaceRouter:
@@ -163,7 +174,7 @@ class SurfaceRouter:
             # Supervisor already checked ALLOWED_SURFACES, so reaching here means the
             # two lists disagree — a programming error worth surfacing loudly.
             self._audit_denied(surface, "unknown surface")
-            raise CapabilityDeniedError(f"surface not available: {surface}")
+            raise UnknownSurfaceError(self._plugin, surface)
         try:
             return await handler(self, args, caller)
         except CapabilityDeniedError as exc:
@@ -651,8 +662,11 @@ class SurfaceRouter:
         url = str(args.get("url") or "").strip()
         if not method or not url:
             args_list = args.get("args") or []
-            method = str(args_list[0]) if args_list else "GET"
-            url = str(args_list[1]) if len(args_list) > 1 else ""
+            if not isinstance(args_list, (list, tuple)):
+                raise ValueError("http.request args must be a list")
+            method = method or (str(args_list[0]) if args_list else "GET")
+            if not url and len(args_list) > 1:
+                url = str(args_list[1])
         if not url:
             raise ValueError("http.request needs a url")
         raw = args.get("kwargs") or {}
@@ -661,18 +675,45 @@ class SurfaceRouter:
         headers = raw.get("headers")
         if headers is not None and not isinstance(headers, dict):
             raise ValueError("http.request headers must be an object")
-        body = raw.get("body")
-        if body is not None:
-            body = str(body)
+        body_b64 = raw.get("body_b64")
+        if body_b64 is not None:
+            if raw.get("body") is not None:
+                raise ValueError("http.request has both body and body_b64")
+            if not isinstance(body_b64, str):
+                raise ValueError("http.request body_b64 must be a string")
+            try:
+                body: bytes | None = base64.b64decode(body_b64, validate=True)
+            except (binascii.Error, ValueError) as exc:
+                raise ValueError("http.request body_b64 is not valid base64") from exc
+        else:
+            # Legacy shape sent ``str(body)``; keep accepting strings as UTF-8 bytes.
+            legacy_body = raw.get("body")
+            if legacy_body is None:
+                body = None
+            elif isinstance(legacy_body, bytes):
+                body = legacy_body
+            elif isinstance(legacy_body, str):
+                body = legacy_body.encode("utf-8")
+            else:
+                raise ValueError("http.request body must be bytes or a string")
         timeout_raw = raw.get("timeout")
-        timeout = 15.0 if timeout_raw in (None, "") else float(timeout_raw)
+        timeout = 10.0 if timeout_raw in (None, "") else float(timeout_raw)
         # ``SafeHttpClient.fetch`` is the in-process API; the old handler called a
         # ``request`` attribute that does not exist, so even with a client wired the
         # surface could never have worked (audit S-PLUG-12).
         status, data = await self._http.fetch(
-            method, url, headers=headers, body=body, timeout=timeout
+            url, method=method, headers=headers, body=body, timeout=timeout
         )
-        return {"status": status, "text": data.decode("utf-8", "replace")[:8000]}
+        if not isinstance(data, (bytes, bytearray, memoryview)):
+            raise TypeError("http client must return response bytes")
+        raw_bytes = bytes(data)
+        limit = SafeHttpClient.MAX_RESPONSE_BYTES
+        if len(raw_bytes) > limit:
+            raw_bytes = raw_bytes[:limit]
+        return {
+            "status": int(status),
+            "body_b64": base64.b64encode(raw_bytes).decode("ascii"),
+        }
 
     async def _bilibili(self, args: dict[str, Any], caller) -> Any:
         # Re-checked here even though the in-process client checks again: in the

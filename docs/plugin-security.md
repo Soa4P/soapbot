@@ -116,12 +116,17 @@ effective = declared ∩ approved
 - **头部白名单**：`Host`/`Authorization`/`Cookie` 拒绝；未知头部**报错**而非静默丢弃（静默丢弃让插件以为设置了实际没设）
 - **体积/超时上限**：插件把 10GB 流进内存，是对整个进程的 DoS
 
-隔离模式也走同一个 `SafeHttpClient`：worker 的 `ctx.http.fetch(...)` 经 `http.request`
+隔离模式也走同一个 `SafeHttpClient`：worker 的 `ctx.http.fetch(url, *, method="GET", ...)` 经 `http.request`
 surface 到达宿主侧路由（构造时注入、能力每次重查），不再出现"能力批了但永远报宿主
 没装客户端"的死面（S-PLUG-12）。`ctx.http` / `ctx.bilibili` 在两种模式下都是属性，
-`ctx.http.fetch` 与 `ctx.bilibili.get_json` 是同一份插件代码可用的拼写。
+`ctx.http.fetch` 与 `ctx.bilibili.get_json` 是同一份插件代码可用的拼写。请求与响应
+`bytes` 经 base64 在 JSON 帧内可逆传输，worker 返回 `(status, bytes)`，旧
+`fetch(method, url)` 与 `ctx.http("GET", url)` 调用仍兼容；响应按
+`SafeHttpClient.MAX_RESPONSE_BYTES`（2 MiB）按字节截断。未知 surface 抛
+`UnknownSurfaceError`（`CapabilityDeniedError` 子类，带 plugin/reason 并写审计），
+不再以 TypeError 泄漏调用方错误。
 
-对应测试：`test_ssrf_targets_are_blocked`（13 例）、`test_public_urls_are_allowed`、`test_dns_answer_to_private_range_is_blocked`、`test_http_client_rejects_forbidden_headers`、`test_plugin_worker_http.py`（6 例：surface 调 fetch、位置参数兼容、无能力拒绝、router 构造带客户端、facade 形状、真实 worker 往返）
+对应测试：`test_ssrf_targets_are_blocked`（13 例）、`test_public_urls_are_allowed`、`test_dns_answer_to_private_range_is_blocked`、`test_http_client_rejects_forbidden_headers`、`test_plugin_worker_http.py`（9 例：surface 调 fetch 返回 bytes、二进制请求/响应往返、位置参数兼容、超限按字节截断、未知 surface 稳定拒绝并审计、无能力拒绝、router 构造带客户端、facade 形状、真实 worker 文本/图片/超限往返）
 
 ## 6. 敏感数据：加密（内存态）、命名空间隔离、审计脱敏
 

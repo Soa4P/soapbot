@@ -630,8 +630,53 @@ def _install(staged: Path, target: Path) -> None:
     """Copy into place via a sibling temp file, so a rename is the only visible step."""
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_name(f".{target.name}.restore-tmp")
-    tmp.write_bytes(staged.read_bytes())
-    os.replace(tmp, target)
+    try:
+        tmp.write_bytes(staged.read_bytes())
+        os.replace(tmp, target)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def _unique_sibling(path: Path, tag: str) -> Path:
+    """A sibling name that does not collide with an existing file."""
+    candidate = path.with_name(f"{path.name}{tag}")
+    counter = 1
+    while candidate.exists():
+        candidate = path.with_name(f"{path.name}{tag}-{counter}")
+        counter += 1
+    return candidate
+
+
+def _rollback_restore(
+    actions: list[tuple[Path, Path | None]],
+    sidecars: list[tuple[Path, Path]],
+) -> list[str]:
+    """Undo installed/moved files in reverse order; return rollback failures.
+
+    Each replacement records its target and the pre-restore copy (or ``None`` when
+    the target did not exist before). A newly installed file is removed and the old
+    copy renamed back; the database's WAL/SHM companions follow the database as a
+    group so SQLite cannot reopen one against the other.
+    """
+    failures: list[str] = []
+    for target, backup in reversed(actions):
+        try:
+            if target.exists() or target.is_symlink():
+                target.unlink()
+            if backup is not None and backup.exists():
+                os.replace(backup, target)
+        except OSError as exc:
+            failures.append(f"{target.name}: {exc}")
+    for sidecar, backup in reversed(sidecars):
+        try:
+            if sidecar.exists() or sidecar.is_symlink():
+                sidecar.unlink()
+            if backup.exists():
+                os.replace(backup, sidecar)
+        except OSError as exc:
+            failures.append(f"{sidecar.name}: {exc}")
+    return failures
 
 
 def _is_link(path: Path | os.DirEntry[str]) -> bool:
@@ -839,17 +884,17 @@ def _restore_plain(
         report.pre_restore_snapshot = f"soapbot-backup-{_now_stamp()}.zip (pre-restore)"
         return report.to_dict()
 
-    if data_dir.is_dir():
-        snapshot = create_backup(
-            data_dir, keep=keep, config_dir=config_dir, passphrase=passphrase
-        )
-        report.pre_restore_snapshot = snapshot.path.name
-
     restored: list[str] = []
     stamp = time.strftime("%Y%m%d-%H%M%S")
     stage = Path(tempfile.mkdtemp(prefix="soapbot-restore-"))
     created: list[Path] = []
+    snapshot = None
     try:
+        # Extract and validate the archive before taking the pre-restore snapshot.
+        # The source archive may itself live in data/backups; rotating that directory
+        # during snapshot creation used to delete the very archive being restored
+        # (S-02). keep=0 keeps the source and its sidecar in place until the restore
+        # has completed; rotation runs only on the success path below.
         with zipfile.ZipFile(archive) as handle:
             plan: list[tuple[Path, Path, bool]] = []
             for index, name in enumerate(members):
@@ -879,13 +924,39 @@ def _restore_plain(
                 if is_db:
                     _assert_sqlite_ok(staged)
 
-            data_dir.mkdir(parents=True, exist_ok=True)
-            for staged, target, is_db in plan:
-                if is_db and target.exists():
+        if data_dir.is_dir():
+            snapshot = create_backup(
+                data_dir,
+                keep=0,
+                config_dir=config_dir,
+                passphrase=passphrase,
+            )
+            report.pre_restore_snapshot = snapshot.path.name
+
+        data_dir.mkdir(parents=True, exist_ok=True)
+        actions: list[tuple[Path, Path | None]] = []
+        sidecars: list[tuple[Path, Path]] = []
+        has_db = any(is_db for _staged, _target, is_db in plan)
+        try:
+            if has_db:
+                # WAL/SHM belong to the old database. Move/restore them as a group
+                # with it, or a failed install could leave the old database paired
+                # with a stale sidecar (or the new one with the old).
+                for suffix in ("-wal", "-shm"):
+                    side = data_dir / f"{DB_NAME}{suffix}"
+                    if side.is_file():
+                        side_backup = _unique_sibling(side, f".pre-restore-{stamp}")
+                        side.replace(side_backup)
+                        sidecars.append((side, side_backup))
+            for staged, target, _is_db in plan:
+                backup: Path | None = None
+                if target.exists():
                     # with_name, not with_suffix: the latter *replaces* ".db", so the
                     # previous copy would land beside the database as "soapbot.pre-…"
                     # and nobody would find it.
-                    target.replace(target.with_name(f"{target.name}.pre-restore-{stamp}"))
+                    backup = _unique_sibling(target, f".pre-restore-{stamp}")
+                    target.replace(backup)
+                actions.append((target, backup))
                 _install(staged, target)
                 if target.name in DATA_SIBLINGS:
                     # A restored key must not inherit a permissive mode from an archive
@@ -893,15 +964,37 @@ def _restore_plain(
                     with contextlib.suppress(OSError):
                         os.chmod(target, 0o600)
                 restored.append(str(target))
+        except BaseException:
+            failures = _rollback_restore(actions, sidecars)
+            if failures:
+                logger.error(
+                    "restore rollback incomplete (%s); pre-restore snapshot kept: %s",
+                    "; ".join(failures),
+                    report.pre_restore_snapshot or "(none)",
+                )
+            raise
     finally:
         _cleanup_restore_stage(stage, created)
 
+    # Success path: old non-database copies are covered by the pre-restore snapshot
+    # and the historical DB copy is kept for a one-rename manual fallback. Old
+    # WAL/SHM backups are removed alongside the live stale sidecars below.
+    for target, backup in actions:
+        if backup is not None and target.name != DB_NAME:
+            backup.unlink(missing_ok=True)
+    for _sidecar, backup in sidecars:
+        backup.unlink(missing_ok=True)
     for stale in (f"{DB_NAME}-wal", f"{DB_NAME}-shm"):
         # A WAL left from the *current* database would be replayed over the restored
         # file on next open, silently resurrecting pre-restore writes.
         stale_path = data_dir / stale
         if stale_path.is_file():
             stale_path.unlink()
+
+    if snapshot is not None and keep > 0:
+        # Retention runs only after a successful restore, so a failure never deletes
+        # the source archive, its sidecar, or the rollback snapshot (S-02).
+        rotate_backups(snapshot.path.parent, keep)
 
     report.files = len(restored)
     report.verified = True
