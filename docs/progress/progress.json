@@ -1,7 +1,7 @@
 {
   "title": "soapbot 完整化路线",
   "subtitle": "从「单链路可跑」到「可交付 + 对标 AstrBot」",
-  "updated_at": "2026-12-15T23:00:00+08:00",
+  "updated_at": "2026-12-15T23:42:00+08:00",
   "current": null,
   "phases": [
     {
@@ -4350,6 +4350,12 @@
           "name": "安全公告与故障复测第三轮（websockets 17.4、运行时清单、FTS5 secure-delete、备份源保护）",
           "status": "done",
           "note": "2026-12-15：按第三轮报告处理。websockets 14.2→17.4（pyproject/requirements.txt/requirements.in/lock 全部哈希；本机 WS/协议定向 138 passed）。posture.py 纠正 CVE-2026-119374 为 FTS5 secure-delete 堆溢出并区分核心 PRAGMA 与 FTS5 表级设置；memory/db._create_fts 对三表显式写 secure-delete=1；doctor 新增 runtime.expat_version（<2.7.3 WARN CVE-2025-59375）与 runtime.openssl_version（3.0.x<3.0.18 WARN CVE-2025-9232）；test_posture 63 项、test_deletion_durability 3 项。备份恢复成功后轮转保护源归档+侧车+恢复前快照（暂时超 keep 告警）、dry-run 返回 would_remove 并在 CLI 列出、非 dry-run 跨进程顾问锁拒绝并发；test_backup 39 项。基线 3294 passed / 31 skipped；本机 SQLite 3.49.1/Expat 2.7.1/OpenSSL 3.0.16 仍低于修复线，升级运行时后再复测；未做完整在线公告扫描。"
+        },
+        {
+          "id": "a27-t28",
+          "name": "第四轮复测（PyYAML 6.0.4；weather-alert 0.2.5；UpdatePilot 1.4.14）",
+          "status": "done",
+          "note": "2026-12-15：PyYAML 6.0.3→6.0.4（pyproject/requirements.in/requirements.txt/lock 75 个哈希；本机配置/插件加载 93 passed）。插件仓 weather-alert 0.2.5：活跃送达状态与历史缓存分开、去重后每轮最多 20 条跨轮推进（20/21/40/201 验收 1/2/2/11 轮）、接口格式异常不再抛 AttributeError 并保留上轮状态；0.2.3（manifest 描述含 /）与 0.2.4（隔离 worker dataclass 注解 AttributeError）已封禁，release/index/signature/asset 校验通过。UpdatePilot 1.4.14：从单次字节读取严格 UTF-8 解码并逐行保留 CRLF/LF/混合/BOM/无尾换行，非法 UTF-8 拒写；回滚失败保留旧副本与恢复清单，CLI 清理前复制恢复点；pytest 153 passed/1 skipped。主程序基线维持 3294 passed / 31 skipped。"
         }
       ],
       "goal": "把用户拍板的两项增量落成可验收的交付物，而不是继续挂在待拍板清单里"

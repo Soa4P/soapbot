@@ -10,6 +10,16 @@
 
 ## [Unreleased]
 
+### 依赖：PyYAML 6.0.4（第四轮）
+
+- **PyYAML 6.0.3 → 6.0.4**：按维护修复记录升级（合并键展开修复、wheel 构建依赖更新至
+  LibYAML 0.2.6；未确认独立 CVE 编号）。`pyproject.toml`、`requirements.in`、
+  `requirements.txt` 与 `requirements.lock`（全部 75 个 6.0.4 wheel/sdist 哈希）同步；
+  本机 venv 实装 6.0.4，配置/插件清单/加载相关用例通过。当前锁文件 websockets 已为
+  17.4（#239 已升级）。同轮其他仓库修复：weather-alert 0.2.5（分批推进/格式校验，
+  0.2.3/0.2.4 因清单禁字与隔离 dataclass 加载问题封禁）、UpdatePilot 1.4.14
+  （字节级行尾/UTF-8 保留与双重失败副本保留）。主程序测试基线保持 3294 passed / 31 skipped。
+
 ### 安全与依赖：websockets 17.4、运行时清单、FTS5 表级 secure-delete、备份源归档保护（第三轮）
 
 - **直接依赖 websockets 14.2 → 17.4**（GHSA-6m5v-9gmr-5665：14.2 在受影响范围，17.4 为
