@@ -132,6 +132,8 @@
 
 | 第四轮复测：PyYAML 6.0.4（主程序） | `pyproject.toml`、`requirements.txt`、`requirements.in`、`requirements.lock` | 既有 `tests/test_requirements_lock.py`（锁与清单一致、`--require-hashes`）、配置/插件加载定向 93 项（6.0.4 实装） | PyYAML 6.0.3→6.0.4：合并键展开修复与 wheel 构建依赖 LibYAML 0.2.6（维护修复，未确认独立 CVE）；lock 全部 75 个哈希与 PyPI 6.0.4 一致；当前 websockets 已为 17.4；未做全量在线审计 | **仅自动** |
 
+| 第五轮交付审计：插件定时任务与送达状态（P-08..P-14，soapbot-plugins） | 插件仓 `packages/{qzone-composer,auto-chat,bili-scroll,mood-diary}/main.py`、`scripts/check_plugin_delivery.py`；主程序无代码改动 | 外部交付脚本 `test_soapbot_delivery.py` 17 项全过；内置 `check_plugin_delivery.py` 14 场景（17 断言）全过；装载/功能冒烟 4/4；真实隔离 worker 手动起草验证；索引/签名/发布 zip 内容核对。主程序本轮未改代码，沿用 3294 passed / 31 skipped 基线 | qzone 0.2.2 去掉草稿函数无用 self；auto-chat 0.5.2 跨日额度与只读判定同源；bili-scroll 0.2.3 发送成功后才记已读并统一 21:00 时间源；mood-diary 0.1.4 周年独立且成功后记年、日记按日 upsert 与送达状态分离。报告快照 e6b0864/e88ce8c/fc338ef 早于第四轮，websockets 17.4、PyYAML 6.0.4、weather-alert 0.2.5、UpdatePilot 1.4.14 已在当前 HEAD 核对，不复改；未宣称跨进程恰好一次投递 | **仅自动 + 实测** |
+
 ## 二、没有变化的能力（沿用上几轮结论）
 
 | 能力 | 结论 | 缺什么 |
