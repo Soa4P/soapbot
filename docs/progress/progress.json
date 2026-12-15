@@ -4356,6 +4356,12 @@
           "name": "第四轮复测（PyYAML 6.0.4；weather-alert 0.2.5；UpdatePilot 1.4.14）",
           "status": "done",
           "note": "2026-12-15：PyYAML 6.0.3→6.0.4（pyproject/requirements.in/requirements.txt/lock 75 个哈希；本机配置/插件加载 93 passed）。插件仓 weather-alert 0.2.5：活跃送达状态与历史缓存分开、去重后每轮最多 20 条跨轮推进（20/21/40/201 验收 1/2/2/11 轮）、接口格式异常不再抛 AttributeError 并保留上轮状态；0.2.3（manifest 描述含 /）与 0.2.4（隔离 worker dataclass 注解 AttributeError）已封禁，release/index/signature/asset 校验通过。UpdatePilot 1.4.14：从单次字节读取严格 UTF-8 解码并逐行保留 CRLF/LF/混合/BOM/无尾换行，非法 UTF-8 拒写；回滚失败保留旧副本与恢复清单，CLI 清理前复制恢复点；pytest 153 passed/1 skipped。主程序基线维持 3294 passed / 31 skipped。"
+        },
+        {
+          "id": "a27-t29",
+          "name": "第五轮交付审计（qzone-composer 0.2.2；auto-chat 0.5.2；bili-scroll 0.2.3；mood-diary 0.1.4）",
+          "status": "done",
+          "note": "2026-12-16：按第五轮交付审计修复 P-08..P-14，插件仓 PR #33（c301814）。qzone-composer 0.2.2 去掉 setup 内草稿函数未使用的 self，手动/定时/真实隔离 worker 均可用，保留待确认草稿且来源不可用返回明确状态。auto-chat 0.5.2 新增 spoke_day 按业务日期重置每日额度并保留 last_spoke 最小间隔，旧数据从 last_spoke 推导；/autochat-dry 与 tick 共用只读判定并返回首个阻止原因。bili-scroll 0.2.3 筛选只返回报告与 bvid，定时 send 成功后才合并已读（失败次日可重试），cron 与提示统一由 21:00 常量生成。mood-diary 0.1.4 周年判定独立于当日消息数/心情分档且发送成功后才记年，失败同日重试；日记按会话+业务日期 upsert，delivered 状态另存，同日重复 tick 仅 1 条日记与 1 次发送，次日恢复新建/发送。新增 scripts/check_plugin_delivery.py 接入 smoke-validate；外部交付脚本 17 passed、内置 14 场景全过、装载/功能冒烟 4/4、真实 worker 起草验证、index/signature/release zip 校验通过。报告快照中 websockets/PyYAML/weather-alert/UpdatePilot 的遗留项已在第四轮及更早修复，本轮复核不复改；主程序基线 3294/31 不变。"
         }
       ],
       "goal": "把用户拍板的两项增量落成可验收的交付物，而不是继续挂在待拍板清单里"

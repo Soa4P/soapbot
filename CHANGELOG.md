@@ -10,6 +10,33 @@
 
 ## [Unreleased]
 
+### 修复：插件交付与送达状态（第五轮，soapbot-plugins）
+
+- **P-08 qzone-composer 0.2.2**：`setup` 内部草稿函数的无用 `self` 参数使
+  `/qzc-draft-now` 与每天 10:00 回调都报 `TypeError: missing 1 required positional
+  argument`（真实隔离 worker 同样复现）。去掉未使用的 `self` 后手动、定时、隔离
+  worker 三条路径共用同一签名；已有待确认草稿不覆盖，RSS 不可用/全被脱敏时返回
+  明确状态，人工确认仍为独立操作。
+- **P-09 / P-10 auto-chat 0.5.2**：每日主动发言额度 `day_count_spoke` 原先跨天不
+  重置，次日满足条件也不再开口。新增 `spoke_day` 按统一业务日期清零，`last_spoke`
+  保留以跨午夜仍受 4 小时最小间隔约束；旧数据无发送日期时从 `last_spoke` 推导当日
+  额度。`/autochat-dry` 与 cron tick 共用同一个只读判定 `_decide_auto_chat`（开关、
+  阈值、安静时段、当日额度、最小间隔、话题、随机掷骰），返回是否允许与首个阻止
+  原因，演练不写计数。
+- **P-11 / P-12 bili-scroll 0.2.3**：筛选只返回报告与待确认 bvid，定时路径在 `send`
+  成功后才合并 `seen_bvids`——发送失败不再把视频记成已读导致两天送达 0 次；手动
+  `/bili-scroll-now` 以命令返回为展示成功。调度 cron 与配置提示统一由 21:00 的
+  同一组常量生成，修复提示写 09:00 而实际 21:00 的不一致。
+- **P-13 / P-14 mood-diary 0.1.4**：周年判定与当日消息数/心情分档解耦，消息数
+  0/1/6/15 都会发送周年句且周年优先；只有发送成功后才登记年份，失败保留待发并在
+  同日重试。日记按会话+业务日期 upsert，送达状态单独存储（`delivered`），同日重复
+  tick 不新增时间线条目或重复发送，次日正常新建并发送。
+- **插件回归与发布**：soapbot-plugins PR #33（`c301814`）发布上述四个补丁版本并
+  重签索引；新增 `scripts/check_plugin_delivery.py` 接入 smoke-validate 功能检查。
+  第五轮报告快照中的 websockets/PyYAML、weather-alert 0.2.5 与 UpdatePilot 1.4.14
+  已在当前 HEAD 前一轮修复，本轮核对不复改；主程序代码与本机 3294 passed / 31
+  skipped 基线不变。
+
 ### 依赖：PyYAML 6.0.4（第四轮）
 
 - **PyYAML 6.0.3 → 6.0.4**：按维护修复记录升级（合并键展开修复、wheel 构建依赖更新至
