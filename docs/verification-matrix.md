@@ -134,6 +134,8 @@
 
 | 第五轮交付审计：插件定时任务与送达状态（P-08..P-14，soapbot-plugins） | 插件仓 `packages/{qzone-composer,auto-chat,bili-scroll,mood-diary}/main.py`、`scripts/check_plugin_delivery.py`；主程序无代码改动 | 外部交付脚本 `test_soapbot_delivery.py` 17 项全过；内置 `check_plugin_delivery.py` 14 场景（17 断言）全过；装载/功能冒烟 4/4；真实隔离 worker 手动起草验证；索引/签名/发布 zip 内容核对。主程序本轮未改代码，沿用 3294 passed / 31 skipped 基线 | qzone 0.2.2 去掉草稿函数无用 self；auto-chat 0.5.2 跨日额度与只读判定同源；bili-scroll 0.2.3 发送成功后才记已读并统一 21:00 时间源；mood-diary 0.1.4 周年独立且成功后记年、日记按日 upsert 与送达状态分离。报告快照 e6b0864/e88ce8c/fc338ef 早于第四轮，websockets 17.4、PyYAML 6.0.4、weather-alert 0.2.5、UpdatePilot 1.4.14 已在当前 HEAD 核对，不复改；未宣称跨进程恰好一次投递 | **仅自动 + 实测** |
 
+| UpdatePilot 1.4.15：release notes 预检失败按约定返回 None（独立仓库） | updatepilot 仓 `updatepilot/{registries,versions,egress}.py`、`tests/test_release_notes_dns.py`；主程序无代码改动 | 新增 `test_release_notes_dns.py` 3 项（DNS 失败/私网地址返回 None、`github_action_latest` DNS 失败仍抛 `RegistryError`；真实预检，仅打桩 `getaddrinfo`）；updatepilot 全量 156 项全过、跳过 1 项；mypy 7→0；CI 4/4（ubuntu/windows × 3.10/3.12）。主程序沿用 3294 passed / 31 skipped 基线 | notes 函数补接 `RegistryError` 并在调用前判空 hostname；planner 调用方原已兜底，之前只会缺 changelog 摘录、不会让更新 PR 失败。其余 mypy 项为类型声明缺失的误报，运行时行为不变。`__version__` 仍为 1.4.8 未对齐；updatepilot CI 不跑 mypy | **仅自动** |
+
 ## 二、没有变化的能力（沿用上几轮结论）
 
 | 能力 | 结论 | 缺什么 |
