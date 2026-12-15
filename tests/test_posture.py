@@ -28,7 +28,9 @@ from soapbot.security.posture import (
     check_bind_address,
     check_config_dir_writable,
     check_data_dir_mode,
+    check_expat_version,
     check_key_file_mode,
+    check_openssl_version,
     check_provider_config,
     check_secrets_in_env,
     check_sqlite_version,
@@ -351,12 +353,14 @@ def test_report_checks_the_data_directory_it_is_given(tmp_path: Path):
 
 
 def test_an_old_sqlite_warns_about_fts5_deletion() -> None:
-    """secure_delete=ON does not clear a deleted term's prefix in %_idx before 3.54.0."""
+    """SQLite <3.54.0 has the FTS5 secure-delete heap overflow (CVE-2026-119374)."""
     finding = check_sqlite_version("3.49.1")
     assert finding.status is Status.WARN
     assert finding.severity is Severity.MEDIUM
     assert "3.54.0" in finding.detail
     assert "3.49.1" in finding.detail
+    assert "heap buffer overflow" in finding.detail
+    assert "CVE-2026-119374" in finding.detail
 
 
 def test_a_fixed_sqlite_passes() -> None:
@@ -367,6 +371,18 @@ def test_a_fixed_sqlite_passes() -> None:
 def test_an_unparsable_sqlite_version_is_unknown_not_pass() -> None:
     assert check_sqlite_version("not-a-version").status is Status.UNKNOWN
     assert check_sqlite_version("3.54").status is Status.UNKNOWN
+
+
+def test_runtime_expat_and_openssl_versions_are_reported() -> None:
+    expat = check_expat_version("expat_2.7.1")
+    assert expat.status is Status.WARN
+    assert "2.7.3" in expat.detail and "CVE-2025-59375" in expat.detail
+    assert check_expat_version("expat_2.7.3").status is Status.PASS
+
+    openssl = check_openssl_version("OpenSSL 3.0.16 11 Feb 2025")
+    assert openssl.status is Status.WARN
+    assert "3.0.18" in openssl.detail and "CVE-2025-9232" in openssl.detail
+    assert check_openssl_version("OpenSSL 3.0.18").status is Status.PASS
 
 
 # ------------------------------------------------------------- full report shape

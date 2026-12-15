@@ -10,6 +10,25 @@
 
 ## [Unreleased]
 
+### 安全与依赖：websockets 17.4、运行时清单、FTS5 表级 secure-delete、备份源归档保护（第三轮）
+
+- **直接依赖 websockets 14.2 → 17.4**（GHSA-6m5v-9gmr-5665：14.2 在受影响范围，17.4 为
+  本次目标安全版本）。`pyproject.toml`、`requirements.txt`、`requirements.in` 与
+  `requirements.lock`（全部 154 个 17.4 wheel/sdist 哈希）同步；本机 venv 实装 17.4 后
+  WS/协议/网关/适配器/探针等 138 项定向测试通过。未把第三方公告当作已证实的远程漏洞。
+- **修正 SQLite/运行时诊断并补齐 FTS5 表级设置**：`security/posture.py` 的 CVE-2026-119374
+  描述改为 FTS5 secure-delete 处理堆缓冲区溢出（不再写成「%_idx 前缀残留」），并明确核心
+  `PRAGMA secure_delete=ON` 与 FTS5 表级 secure-delete 是两套设置；`memory/db.py::_create_fts`
+  对三张 FTS5 表显式写入 `secure-delete=1`（旧 SQLite 不支持时只告警不阻断启动）。
+  `doctor` 新增 `runtime.expat_version`（<2.7.3 WARN，CVE-2025-59375）与
+  `runtime.openssl_version`（3.0.x <3.0.18 WARN，CVE-2025-9232）运行时清单；测试
+  `test_posture.py` 63 项、`test_deletion_durability.py` 3 项。
+- **备份恢复 S-02/S-03 第三轮加固**：成功后轮转保护本次源归档（含其 `.sha256`）与恢复前
+  快照，必要时暂时超出 keep 并告警、延后清理；`dry-run` 返回 `would_remove` 并在 CLI 列出
+  预计删除对象；非 dry-run 恢复全程持有跨进程顾问锁，拒绝并发恢复；`tests/test_backup.py`
+  39 项（新增 dry-run 计划删除、并发恢复锁）。
+- 测试基线更新为 3294 passed / 31 skipped（本机 Windows 口径）。
+
 ### 修复：全程序复测 14 项（备份恢复、隔离插件 HTTP、UpdatePilot、插件与发布脚本）
 
 - **S-02 / S-03 备份恢复轮转与回滚**。恢复先在 staging 完成解包与 SQLite 校验，

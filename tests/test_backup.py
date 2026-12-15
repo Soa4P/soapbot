@@ -691,9 +691,10 @@ def test_restore_from_the_oldest_of_seven_backups_does_not_rotate_it_away(
     snapshot = data_dir / BACKUP_DIR_NAME / restored["pre_restore_snapshot"]
     assert snapshot.is_file()
     assert len(list_backups(data_dir / BACKUP_DIR_NAME)) == 7
-    # Rotation runs only after a successful restore; the selected archive may then
-    # fall off the retention window, but its sidecar must not be left orphaned.
-    assert not source_sidecar.exists() or source.exists()
+    # The source archive and its sidecar survive the success-path rotation, even
+    # though the source is the oldest archive; retention removes another old copy.
+    assert source.is_file()
+    assert source_sidecar.is_file()
 
 
 def test_restore_failure_keeps_source_sidecar_snapshot_and_original_files(
@@ -802,4 +803,30 @@ def test_restore_encrypted_oldest_archive_with_default_keep(
     assert _marker(data_dir / "soapbot.db") == ["secret-0"]
     snapshot = data_dir / BACKUP_DIR_NAME / restored["pre_restore_snapshot"]
     assert snapshot.is_file() and snapshot.name.endswith(".zip.enc")
+    assert archives[0].is_file()
+    assert archives[0].with_suffix(archives[0].suffix + ".sha256").is_file()
     assert len(list_backups(data_dir / BACKUP_DIR_NAME)) == 2
+
+
+def test_restore_dry_run_lists_planned_rotation_and_protects_source(
+    data_dir: Path, monkeypatch
+) -> None:
+    archives = _seven_backups(data_dir, monkeypatch)
+    source = archives[0]
+    report = restore_backup(source, data_dir, keep=7, dry_run=True)
+
+    assert report["dry_run"] is True
+    assert report["would_remove"] == [archives[1].name]
+    assert all(path.is_file() for path in archives)
+    assert source.with_suffix(source.suffix + ".sha256").is_file()
+
+
+def test_restore_lock_rejects_a_concurrent_restore(data_dir: Path) -> None:
+    import contextlib
+
+    from soapbot import backup as backup_module
+
+    with backup_module._restore_lock(data_dir), pytest.raises(
+        BackupError, match="restore already in progress"
+    ):
+        contextlib.ExitStack().enter_context(backup_module._restore_lock(data_dir))
