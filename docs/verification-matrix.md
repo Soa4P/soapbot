@@ -130,6 +130,8 @@
 
 | 安全公告核对与运行时清单（第三轮） | `pyproject.toml`、`requirements.txt`、`requirements.in`、`requirements.lock`、`security/posture.py`、`memory/db.py` | `tests/test_ws_auth.py` 等 WebSocket 定向 138 项（17.4 实装）、`tests/test_posture.py`（63 项：SQLite CVE-2026-119374 描述修正、CVE-2025-59375 Expat、CVE-2025-9232 OpenSSL）、`tests/test_deletion_durability.py`（3 项：FTS5 表级 secure-delete=1 显式配置） | websockets 14.2→17.4（GHSA-6m5v-9gmr-5665，含 lock 全部哈希）；三张 FTS5 表显式开启表级 secure-delete，核心 PRAGMA 与该设置分开；doctor 新增 Expat/OpenSSL WARN 检查（本机 SQLite 3.49.1/Expat 2.7.1/OpenSSL 3.0.16 仍低于修复线，升级解释器后消除）；未宣称已做完整在线公告扫描 | **仅自动 + 文档** |
 
+| 第四轮复测：PyYAML 6.0.4（主程序） | `pyproject.toml`、`requirements.txt`、`requirements.in`、`requirements.lock` | 既有 `tests/test_requirements_lock.py`（锁与清单一致、`--require-hashes`）、配置/插件加载定向 93 项（6.0.4 实装） | PyYAML 6.0.3→6.0.4：合并键展开修复与 wheel 构建依赖 LibYAML 0.2.6（维护修复，未确认独立 CVE）；lock 全部 75 个哈希与 PyPI 6.0.4 一致；当前 websockets 已为 17.4；未做全量在线审计 | **仅自动** |
+
 ## 二、没有变化的能力（沿用上几轮结论）
 
 | 能力 | 结论 | 缺什么 |
