@@ -259,7 +259,7 @@ class WorkerCrashedError(PluginCrashedError):
 #: Runs in the resident child. Kept as a string so a fresh ``-I`` interpreter can
 #: execute it without importing the host package (which it must not be able to do).
 _CHILD_WORKER = r'''
-import asyncio, importlib.util, inspect, json, os, sys, traceback
+import asyncio, base64, binascii, importlib.util, inspect, json, os, sys, traceback
 
 # Never write .pyc: a compiled artefact is not covered by the approved content digest
 # (``integrity.py`` excludes it because the interpreter rewrites it), so one planted in
@@ -507,28 +507,53 @@ class _Caller:
 class _RemoteHttp:
     """Worker-side stand-in for ``SafeHttpClient`` (property on the façade).
 
-    Only ``fetch`` is part of the contract; ``__call__`` keeps the pre-#166 worker
-    spelling ``await ctx.http("GET", url)`` from breaking. Every call still crosses
-    the pipe as ``http.request`` and is re-authorized in the parent.
+    ``fetch(url, *, method="GET", ...)`` matches the in-process signature and
+    returns ``(status, bytes)``. The old worker spelling ``fetch(method, url)``
+    (and ``ctx.http("GET", url)``) is still accepted. Body bytes cross the pipe as
+    base64 and the reply is decoded back to bytes, so binary responses survive the
+    JSON frame; every request is re-authorized in the parent.
     """
 
-    async def fetch(self, method, url, *, headers=None, body=None, timeout=None):
-        kwargs: dict[str, Any] = {}
+    async def fetch(self, url, *legacy, method=None, headers=None, body=None, timeout=None):
+        if legacy:
+            if len(legacy) != 1 or method is not None:
+                raise TypeError("fetch(url, *, method='GET', ...) takes one positional url")
+            method, url = url, legacy[0]
+        if method is None:
+            method = "GET"
+        kwargs = {}
         if headers is not None:
             kwargs["headers"] = {str(k): str(v) for k, v in dict(headers).items()}
         if body is not None:
-            kwargs["body"] = str(body)
+            if isinstance(body, (bytes, bytearray, memoryview)):
+                raw_body = bytes(body)
+            elif isinstance(body, str):
+                raw_body = body.encode("utf-8")
+            else:
+                raise TypeError("http body must be bytes or str")
+            kwargs["body_b64"] = base64.b64encode(raw_body).decode("ascii")
         if timeout is not None:
-            kwargs["timeout"] = str(float(timeout))
-        return _call(
+            kwargs["timeout"] = float(timeout)
+        reply = _call(
             "http.request",
             {"method": str(method), "url": str(url), "kwargs": kwargs},
         )
+        if not isinstance(reply, dict):
+            raise RuntimeError("malformed http reply from host")
+        status = reply.get("status")
+        payload = reply.get("body_b64")
+        if not isinstance(status, int) or not isinstance(payload, str):
+            raise RuntimeError("malformed http reply from host")
+        try:
+            data = base64.b64decode(payload.encode("ascii"), validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise RuntimeError("malformed http reply from host") from exc
+        return status, data
 
     async def __call__(self, *args, **kwargs):
         method = str(args[0]) if args else "GET"
         url = str(args[1]) if len(args) > 1 else ""
-        return await self.fetch(method, url, **kwargs)
+        return await self.fetch(url, method=method, **kwargs)
 
 
 class _RemoteBilibili:
@@ -810,13 +835,12 @@ class _RemoteCtx:
         """Outbound HTTP, same shape as the in-process ``ctx.http``.
 
         In-process this is a :class:`~soapbot.plugins.sandbox.SafeHttpClient` with a
-        ``fetch(method, url, ...)`` coroutine. The worker used to expose a *method*
-        taking ``(method, url)``, so ``ctx.http.fetch(...)`` — the only spelling that
-        works in-process, and therefore the one plugin authors write — failed with
-        ``AttributeError`` the moment the plugin ran isolated (audit S-PLUG-12).
+        ``fetch(url, *, method="GET", ...)`` coroutine returning ``(status, bytes)``.
+        The worker mirrors that signature and return shape (S-01).
 
-        ``__call__`` on the returned object keeps the old worker-only spelling working
-        for anyone who wrote against it; it is not the portable API.
+        ``__call__`` and the two-positional ``fetch(method, url)`` spelling keep the
+        old worker-only call style working for anyone who wrote against it; it is not
+        the portable API.
         """
         return _RemoteHttp()
 

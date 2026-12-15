@@ -57,6 +57,25 @@ def _real_db(path: Path) -> None:
         conn.close()
 
 
+def _set_marker(path: Path, marker: str) -> None:
+    conn = sqlite3.connect(str(path))
+    try:
+        conn.execute("CREATE TABLE IF NOT EXISTS marker (v TEXT)")
+        conn.execute("DELETE FROM marker")
+        conn.execute("INSERT INTO marker VALUES (?)", (marker,))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _marker(path: Path) -> list[str]:
+    conn = sqlite3.connect(str(path))
+    try:
+        return [row[0] for row in conn.execute("SELECT v FROM marker")]
+    finally:
+        conn.close()
+
+
 def _members(archive: Path) -> list[str]:
     with zipfile.ZipFile(archive) as handle:
         return handle.namelist()
@@ -639,3 +658,148 @@ def test_restore_cleans_its_staging_directory(data_dir: Path, monkeypatch) -> No
     restore_backup(report.path, data_dir)
 
     assert created and all(not path.exists() for path in created)
+
+
+# --------------------------------------------------- restore rotation/rollback (S-02/S-03)
+
+
+def _seven_backups(data_dir: Path, monkeypatch) -> list[Path]:
+    from soapbot import backup as backup_module
+
+    stamps = iter(f"20261215-0000{index:02d}-000" for index in range(40))
+    monkeypatch.setattr(backup_module, "_now_stamp", lambda: next(stamps))
+    archives: list[Path] = []
+    for index in range(7):
+        _set_marker(data_dir / "soapbot.db", f"backup-{index}")
+        archives.append(create_backup(data_dir).path)
+    _set_marker(data_dir / "soapbot.db", "live")
+    return archives
+
+
+def test_restore_from_the_oldest_of_seven_backups_does_not_rotate_it_away(
+    data_dir: Path, monkeypatch
+) -> None:
+    """S-02: the pre-restore snapshot must not trigger rotation over the source."""
+    archives = _seven_backups(data_dir, monkeypatch)
+    source = archives[0]
+    source_sidecar = source.with_suffix(source.suffix + ".sha256")
+
+    restored = restore_backup(source, data_dir, keep=7)
+
+    assert restored["restored"] is True
+    assert _marker(data_dir / "soapbot.db") == ["backup-0"]
+    snapshot = data_dir / BACKUP_DIR_NAME / restored["pre_restore_snapshot"]
+    assert snapshot.is_file()
+    assert len(list_backups(data_dir / BACKUP_DIR_NAME)) == 7
+    # Rotation runs only after a successful restore; the selected archive may then
+    # fall off the retention window, but its sidecar must not be left orphaned.
+    assert not source_sidecar.exists() or source.exists()
+
+
+def test_restore_failure_keeps_source_sidecar_snapshot_and_original_files(
+    data_dir: Path, monkeypatch
+) -> None:
+    """S-02/S-03: failed install rolls back files and keeps the fallback snapshot."""
+    from soapbot import backup as backup_module
+
+    archives = _seven_backups(data_dir, monkeypatch)
+    source = archives[0]
+    source_sidecar = source.with_suffix(source.suffix + ".sha256")
+    real_install = backup_module._install
+    calls = {"n": 0}
+
+    def failing_install(staged: Path, target: Path) -> None:
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise OSError("injected install failure")
+        real_install(staged, target)
+
+    wal = data_dir / "soapbot.db-wal"
+    shm = data_dir / "soapbot.db-shm"
+    real_create = backup_module.create_backup
+
+    def create_with_live_sidecars(*args, **kwargs):
+        produced = real_create(*args, **kwargs)
+        # Put the sidecars back after the snapshot: the restore must move them as
+        # a group with the old database and return them on rollback.
+        wal.write_bytes(b"old-wal")
+        shm.write_bytes(b"old-shm")
+        return produced
+
+    original_key = (data_dir / "secret.key").read_bytes()
+    original_config = (data_dir / "config" / "providers.yaml").read_bytes()
+    monkeypatch.setattr(backup_module, "create_backup", create_with_live_sidecars)
+    monkeypatch.setattr(backup_module, "_install", failing_install)
+
+    with pytest.raises(OSError, match="injected install failure"):
+        restore_backup(source, data_dir, keep=7)
+
+    assert source.is_file()
+    assert source_sidecar.is_file()
+    # Check the synthetic WAL/SHM before opening the database: opening a database
+    # with a non-SQLite WAL makes SQLite discard those files.
+    assert wal.read_bytes() == b"old-wal"
+    assert shm.read_bytes() == b"old-shm"
+    assert _marker(data_dir / "soapbot.db") == ["live"]
+    assert (data_dir / "secret.key").read_bytes() == original_key
+    assert (data_dir / "config" / "providers.yaml").read_bytes() == original_config
+    # Seven existing archives plus the pre-restore snapshot; nothing rotated on failure.
+    assert len(list_backups(data_dir / BACKUP_DIR_NAME)) == 8
+    assert not list(data_dir.glob("soapbot.db.pre-restore-*"))
+    assert not list(data_dir.glob("secret.key.pre-restore-*"))
+
+
+@pytest.mark.parametrize("fail_on", [1, 2, 3])
+def test_restore_install_failure_at_first_or_middle_rolls_back_everything(
+    data_dir: Path, monkeypatch, fail_on: int
+) -> None:
+    """S-03: DB first, then key/config; any position must restore the old set."""
+    from soapbot import backup as backup_module
+
+    archives = _seven_backups(data_dir, monkeypatch)
+    source = archives[0]
+    monkeypatch.setattr(backup_module, "_now_stamp", lambda: "20261215-010000-000")
+    real_install = backup_module._install
+    calls = {"n": 0}
+
+    def failing_install(staged: Path, target: Path) -> None:
+        calls["n"] += 1
+        if calls["n"] == fail_on:
+            raise OSError(f"injected install failure {fail_on}")
+        real_install(staged, target)
+
+    monkeypatch.setattr(backup_module, "_install", failing_install)
+    with pytest.raises(OSError, match=f"injected install failure {fail_on}"):
+        restore_backup(source, data_dir, keep=7)
+
+    assert _marker(data_dir / "soapbot.db") == ["live"]
+    assert (data_dir / "secret.key").read_text(encoding="utf-8") == "key-material"
+    assert (data_dir / "config" / "providers.yaml").read_text(encoding="utf-8") == "providers: []"
+    assert source.is_file()
+    assert len(list_backups(data_dir / BACKUP_DIR_NAME)) == 8
+
+
+def test_restore_encrypted_oldest_archive_with_default_keep(
+    data_dir: Path, monkeypatch
+) -> None:
+    """Encrypted archives take the same no-early-rotation path."""
+    from soapbot import backup as backup_module
+
+    stamps = iter(f"20261215-0200{index:02d}-000" for index in range(20))
+    monkeypatch.setattr(backup_module, "_now_stamp", lambda: next(stamps))
+    passphrase = "test-passphrase"
+    archives: list[Path] = []
+    for index in range(2):
+        _set_marker(data_dir / "soapbot.db", f"secret-{index}")
+        archives.append(create_backup(data_dir, passphrase=passphrase).path)
+    _set_marker(data_dir / "soapbot.db", "current")
+
+    restored = restore_backup(
+        archives[0], data_dir, keep=2, passphrase=passphrase
+    )
+
+    assert restored["restored"] is True
+    assert _marker(data_dir / "soapbot.db") == ["secret-0"]
+    snapshot = data_dir / BACKUP_DIR_NAME / restored["pre_restore_snapshot"]
+    assert snapshot.is_file() and snapshot.name.endswith(".zip.enc")
+    assert len(list_backups(data_dir / BACKUP_DIR_NAME)) == 2

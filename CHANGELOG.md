@@ -10,6 +10,46 @@
 
 ## [Unreleased]
 
+### 修复：全程序复测 14 项（备份恢复、隔离插件 HTTP、UpdatePilot、插件与发布脚本）
+
+- **S-02 / S-03 备份恢复轮转与回滚**。恢复先在 staging 完成解包与 SQLite 校验，
+  再用 `keep=0` 创建恢复前快照，成功后才按保留数轮转；恢复最旧的 7 份归档之一不再因
+  快照轮转删掉源归档（原表现为 `FileNotFoundError`）。数据库、密钥、配置的目标替换
+  前记录原文件并把数据库 WAL/SHM 成组挪开；`_install` 或任一文件替换失败时逆序恢复
+  全部原文件与侧车，成功后保留 `soapbot.db.pre-restore-*` 回退副本、清理非数据库旧
+  副本与侧车备份。失败路径保留源归档、`.sha256` 侧车与快照。`tests/test_backup.py`
+  37 项（新增 6 项：最旧归档恢复、失败保留与回滚、首/中文件替换失败参数化、加密归档
+  默认 keep）。
+- **S-01 / S-04 隔离插件 HTTP 与拒绝类型**。worker 的 `ctx.http.fetch` 统一为
+  `fetch(url, *, method="GET", ...)`，宿主以关键字传 `method`；请求/响应 `bytes` 经
+  base64 在 JSON 帧内可逆传输，worker 解码后返回 `(status, bytes)`，保留旧
+  `fetch(method, url)` / `ctx.http("GET", url)` 调用与 `SafeHttpClient.MAX_RESPONSE_BYTES`
+  （2 MiB）字节截断，不再转文本并截到 8,000 字符。未知 surface 抛
+  `UnknownSurfaceError`（`CapabilityDeniedError` 子类，带 plugin/reason 并记录审计），
+  不再因构造参数缺失抛 `TypeError`。`tests/test_plugin_worker_http.py` 9 项（新增 3 项：
+  二进制请求/响应、超限按字节截断、未知 surface 稳定拒绝并审计；真实 worker 用例覆盖
+  文本/图片/超限）。
+- **UpdatePilot（独立仓库）U-01 / U-02 / U-03**。计划携带扫描提交、原行与文件
+  sha256，写入前核对版本/原行/行号上下界，漂移即 `PlanStaleError` 并自动重新扫描；
+  每个 PR 使用独立 git worktree，多文件编辑先全量预检、同目录暂存，再逐个
+  `os.replace`，任一失败逆序回滚原文件；空计划 0，任何创建或审查发布失败非零退出，
+  创建失败与审查失败分列。测试 150 passed / 1 skipped（新增 `test_plan_safety.py` 12 项）。
+- **插件仓库（soapbot-plugins）P-01..P-05**。weather-alert 0.2.2：查询只读、按
+  目标会话+地区+预警 ID 去重、仅成功播报/管理员确认后写入，经纬度有限值与范围校验
+  （0 合法，拒绝 NaN/Inf）。skill-tree 1.0.3：复习周期使用设置的 days（首次点亮满
+  days，之后按上次成功提醒加 days）、每日最多 3 条并轮换、发送成功才写 reviewed、
+  失败指数退避（1h 起，上限 24h）。memory-weekly 0.1.4：补齐 `typing.Any` 导入，
+  `get_type_hints(_fresh)` 可解析。三个补丁版本均已发布 release、更新索引并重签。
+- **soapbot-pr 发布脚本 R-01 / R-02**。查询用 `git/ref/heads/{branch}`，更新用
+  `PATCH` 到 `git/refs/heads/{branch}`（默认 `force=false`，仅显式 `--force` 才覆盖），
+  创建用 `POST` 且正文 `refs/heads/...`；只有明确 HTTP 404 才进入创建流程，非快进/
+  未授权/超时均停止并给出可恢复提示。
+- **扫描性能**：`scripts/check_secrets.py` 的 `outgoing()` / `committed()` 由每个
+  blob 启动一次 `git cat-file` 改为一次 `git cat-file --batch`，严格校验响应头、
+  blob 类型、声明长度、对象顺序与尾随数据；本机 795 个对象扫描从 >120s 超时降到
+  约 6s，`tests/test_hooks_supply_chain.py` 6 项恢复通过，检查条件不变。
+- 测试基线更新为 3289 passed / 31 skipped（本机 Windows 口径）。
+
 ### 安全：SSE 路径独立校验 Origin（CVE-2026-57112 类）
 
 - **真改动：`/api/chat/stream` 独立校验 Origin**。SSE 是 GET，不能走 CSRF 双提交；

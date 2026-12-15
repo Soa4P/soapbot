@@ -61,11 +61,12 @@ class CapabilityDeniedError(PermissionError):
     data, and would hide the attempt from the audit trail's cause.
     """
 
-    def __init__(self, plugin: str, capability: Capability, reason: str) -> None:
+    def __init__(self, plugin: str, capability: Capability | None, reason: str) -> None:
         self.plugin = plugin
         self.capability = capability
         self.reason = reason
-        super().__init__(f"plugin {plugin} denied {capability.value}: {reason}")
+        label = capability.value if capability is not None else "unknown"
+        super().__init__(f"plugin {plugin} denied {label}: {reason}")
 
 
 class PluginQuotaExceededError(RuntimeError):
