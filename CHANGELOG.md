@@ -10,6 +10,18 @@
 
 ## [Unreleased]
 
+### 修复：UpdatePilot 1.4.15（release notes 预检失败按约定返回 None）
+
+- **UpdatePilot（独立仓库）1.4.15**：`github_latest_release_notes` 约定失败只返回 None，
+  但原先没有捕获主机名预检 `_assert_routable_hostname` 抛出的 `RegistryError`。这个异常是
+  `RuntimeError` 的子类，DNS 解析失败或解析到非公网地址时都会抛出。planner 调用方已经用
+  `except RegistryError` 兜住，所以之前的实际表现只是 PR 正文少了 changelog 摘录，不会让
+  更新 PR 失败。现在 notes 函数自己守住约定；两处 `_opener_for` 调用前补上 hostname 判空。
+  mypy 从 7 个错误降到 0，其余几条是类型声明缺失造成的误报，补了 assert 和属性注解，运行时
+  行为不变。新增 `tests/test_release_notes_dns.py` 3 项：预检真实运行，只打桩 `getaddrinfo`。
+  updatepilot pytest 156 passed / 1 skipped，PR #21（`791ad1a`）。主程序代码与本机
+  3294 passed / 31 skipped 基线不变。
+
 ### 修复：插件交付与送达状态（第五轮，soapbot-plugins）
 
 - **P-08 qzone-composer 0.2.2**：`setup` 内部草稿函数的无用 `self` 参数使
