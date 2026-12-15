@@ -75,3 +75,28 @@ async def test_replacing_a_knowledge_document_does_not_keep_the_old_chunks(datab
     assert removed > 0
     remaining = _contains(directory, sentinel.encode())
     assert remaining == [], f"deleted chunk text is still present in {remaining}"
+
+
+def test_fts5_tables_enable_table_level_secure_delete(database) -> None:
+    """Core PRAGMA secure_delete=ON is separate from FTS5's per-table option."""
+    import sqlite3
+
+    _db, directory = database
+    with sqlite3.connect(directory / "mem.db") as conn:
+        for name in ("messages_fts", "memories_fts", "knowledge_fts"):
+            if name == "messages_fts":
+                rows = conn.execute(
+                    "SELECT v FROM messages_fts_config WHERE k = ?",
+                    ("secure-delete",),
+                ).fetchall()
+            elif name == "memories_fts":
+                rows = conn.execute(
+                    "SELECT v FROM memories_fts_config WHERE k = ?",
+                    ("secure-delete",),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT v FROM knowledge_fts_config WHERE k = ?",
+                    ("secure-delete",),
+                ).fetchall()
+            assert rows and int(rows[0][0]) == 1, (name, rows)

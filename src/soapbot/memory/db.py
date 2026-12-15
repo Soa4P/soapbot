@@ -584,6 +584,15 @@ class Database:
                 # FTS5 should always be available in CPython's bundled SQLite,
                 # but degrade to vector-only search rather than refusing to boot.
                 logger.error("FTS5 unavailable for %s (%s); keyword search disabled", table, exc)
+                continue
+            try:
+                # Core PRAGMA secure_delete=ON does not configure FTS5's per-table
+                # secure-delete handling; set it explicitly for the index too.
+                await conn.execute(
+                    text(f"INSERT INTO {name}({name}, rank) VALUES('secure-delete', 1)")
+                )
+            except Exception as exc:  # pragma: no cover - old SQLite without the option
+                logger.warning("FTS5 secure-delete not enabled for %s (%s)", name, exc)
 
     async def schema_version(self) -> int:
         """The recorded schema version, for the settings page and health output.

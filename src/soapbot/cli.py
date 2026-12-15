@@ -363,6 +363,11 @@ def _run_backup(args: argparse.Namespace) -> int:
         if restored.get("dry_run"):
             print(f"[dry-run] 校验通过：{len(restored['members'])} 个成员将恢复到 {settings.data_dir}")
             print(f"[dry-run] 恢复前会先快照当前状态：{restored['pre_restore_snapshot']}")
+            would_remove = restored.get("would_remove") or []
+            if would_remove:
+                print(f"[dry-run] 成功后轮转将删除：{', '.join(would_remove)}")
+            else:
+                print("[dry-run] 成功后轮转不会删除已有归档")
             return 0
         print(f"已恢复 {restored['files']} 个文件 <- {Path(args.archive).name}")
         print(f"恢复前的状态已快照：{restored['pre_restore_snapshot']}")

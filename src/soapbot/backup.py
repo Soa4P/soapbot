@@ -41,6 +41,7 @@ import sqlite3
 import tempfile
 import time
 import zipfile
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -105,6 +106,7 @@ class BackupReport:
     pre_restore_snapshot: str = ""
     restored: bool = False
     members: list[str] = field(default_factory=list)
+    would_remove: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -116,6 +118,7 @@ class BackupReport:
             "pre_restore_snapshot": self.pre_restore_snapshot,
             "restored": self.restored,
             "members": list(self.members),
+            "would_remove": list(self.would_remove),
         }
 
 
@@ -379,17 +382,113 @@ def list_backups(out_dir: Path) -> list[dict[str, Any]]:
     return entries
 
 
-def rotate_backups(out_dir: Path, keep: int) -> list[str]:
-    """Keep the newest ``keep`` archives (and sidecars); return removed names."""
+def rotate_backups(
+    out_dir: Path, keep: int, *, protect: Iterable[Path | str] = ()
+) -> list[str]:
+    """Remove the oldest unprotected archives until ``keep`` remain.
+
+    The source archive and the just-created pre-restore snapshot can be named in
+    ``protect``: retention never deletes what the operator is restoring from (or the
+    fallback snapshot) during the same operation. If those protected entries alone
+    exceed ``keep``, the directory is left temporarily over the retention limit and a
+    warning is logged; the next ordinary backup rotation can clean up later.
+    """
     if keep <= 0:
         raise BackupError("keep must be positive")
-    removed: list[str] = []
+    protected = {Path(item).name for item in protect}
     archives = _archive_glob(Path(out_dir))
-    for archive in archives[:-keep] if keep < len(archives) else []:
+    excess = max(0, len(archives) - keep)
+    removed: list[str] = []
+    for archive in archives:
+        if excess <= 0:
+            break
+        if archive.name in protected:
+            continue
         archive.unlink(missing_ok=True)
         archive.with_suffix(archive.suffix + ".sha256").unlink(missing_ok=True)
         removed.append(archive.name)
+        excess -= 1
+    if excess:
+        logger.warning(
+            "backup retention over keep=%d by %d archive(s): protected source/snapshot retained",
+            keep,
+            excess,
+        )
     return removed
+
+
+@contextlib.contextmanager
+def _restore_lock(data_dir: Path):
+    """Serialize restore operations without recursive cleanup or a stale PID file.
+
+    An OS advisory lock (``msvcrt`` on Windows, ``flock`` on POSIX) is released by the
+    kernel even if the process dies; the lock file itself lives under ``backups/``
+    (excluded from archives) and is never used as the mutual-exclusion truth.
+    """
+    lock_dir = data_dir / BACKUP_DIR_NAME
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = lock_dir / ".restore.lock"
+    try:
+        handle = lock_path.open("r+b")
+    except FileNotFoundError:
+        handle = lock_path.open("w+b")
+    locked = False
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            handle.seek(0, os.SEEK_END)
+            if handle.tell() == 0:
+                handle.write(b"\0")
+                handle.flush()
+            handle.seek(0)
+            try:
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError as exc:
+                raise BackupError("另一个恢复操作正在进行（restore already in progress）") from exc
+            locked = True
+        else:
+            import fcntl
+
+            try:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as exc:
+                raise BackupError("另一个恢复操作正在进行（restore already in progress）") from exc
+            locked = True
+        yield
+    finally:
+        if locked:
+            with contextlib.suppress(OSError):
+                if os.name == "nt":
+                    import msvcrt
+
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        handle.close()
+
+
+def _planned_rotation_removals(
+    out_dir: Path, keep: int, *, protected: Iterable[Path | str] = ()
+) -> list[str]:
+    """Names rotation would delete after adding one new snapshot (dry-run report)."""
+    if keep <= 0:
+        return []
+    protected_names = {Path(item).name for item in protected}
+    archives = _archive_glob(Path(out_dir))
+    excess = max(0, len(archives) + 1 - keep)
+    planned: list[str] = []
+    for archive in archives:
+        if excess <= 0:
+            break
+        if archive.name in protected_names:
+            continue
+        planned.append(archive.name)
+        excess -= 1
+    return planned
 
 
 def _read_member_capped(
@@ -825,28 +924,52 @@ def restore_backup(
             plain.unlink(missing_ok=True)
             raise BackupError(str(exc)) from exc
         try:
-            return _restore_plain(
-                plain,
-                data_dir,
-                original=archive,
-                config_dir=config_dir,
-                with_config=with_config,
-                dry_run=dry_run,
-                keep=keep,
-                passphrase=passphrase,
-            )
+            if dry_run:
+                return _restore_plain(
+                    plain,
+                    data_dir,
+                    original=archive,
+                    config_dir=config_dir,
+                    with_config=with_config,
+                    dry_run=dry_run,
+                    keep=keep,
+                    passphrase=passphrase,
+                )
+            with _restore_lock(data_dir):
+                return _restore_plain(
+                    plain,
+                    data_dir,
+                    original=archive,
+                    config_dir=config_dir,
+                    with_config=with_config,
+                    dry_run=dry_run,
+                    keep=keep,
+                    passphrase=passphrase,
+                )
         finally:
             plain.unlink(missing_ok=True)
-    return _restore_plain(
-        archive,
-        data_dir,
-        original=archive,
-        config_dir=config_dir,
-        with_config=with_config,
-        dry_run=dry_run,
-        keep=keep,
-        passphrase=passphrase,
-    )
+    if dry_run:
+        return _restore_plain(
+            archive,
+            data_dir,
+            original=archive,
+            config_dir=config_dir,
+            with_config=with_config,
+            dry_run=dry_run,
+            keep=keep,
+            passphrase=passphrase,
+        )
+    with _restore_lock(data_dir):
+        return _restore_plain(
+            archive,
+            data_dir,
+            original=archive,
+            config_dir=config_dir,
+            with_config=with_config,
+            dry_run=dry_run,
+            keep=keep,
+            passphrase=passphrase,
+        )
 
 
 def _restore_plain(
@@ -882,6 +1005,9 @@ def _restore_plain(
     if dry_run:
         report.dry_run = True
         report.pre_restore_snapshot = f"soapbot-backup-{_now_stamp()}.zip (pre-restore)"
+        report.would_remove = _planned_rotation_removals(
+            data_dir / BACKUP_DIR_NAME, keep, protected=(original,)
+        )
         return report.to_dict()
 
     restored: list[str] = []
@@ -992,9 +1118,13 @@ def _restore_plain(
             stale_path.unlink()
 
     if snapshot is not None and keep > 0:
-        # Retention runs only after a successful restore, so a failure never deletes
-        # the source archive, its sidecar, or the rollback snapshot (S-02).
-        rotate_backups(snapshot.path.parent, keep)
+        # Retention runs only after a successful restore and protects both the
+        # source archive and the fallback snapshot from the same rotation (S-02).
+        rotate_backups(
+            snapshot.path.parent,
+            keep,
+            protect=(original, snapshot.path),
+        )
 
     report.files = len(restored)
     report.verified = True

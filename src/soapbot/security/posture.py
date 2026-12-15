@@ -389,14 +389,13 @@ def _writable_entries(root: Path) -> tuple[list[str], list[str], int, bool]:
 def check_sqlite_version(version: str | None = None) -> Finding:
     """The interpreter's SQLite must be new enough for the 3.54.0 SQLite fixes.
 
-    All of these are fixed in 3.54.0: ``secure_delete=ON`` still left a *prefix* of a
-    deleted term as a key in the ``%_idx`` b-tree (CVE-2026-119374; memory rows are
-    conversation text, so "forget" promising physical removal needs the fix), a
-    ``-wal`` whose page size does not match the database could return uninitialized
-    page-cache bytes (CVE-2026-119375; the 0700 data-directory rule keeps other local
-    accounts from planting it), and ``fts3BestSnippet()`` had a use-after-free
-    (CVE-2026-119372; this repository creates FTS5 tables only and never calls
-    ``snippet()``, so that path has no runtime object).
+    All of these are fixed in 3.54.0: FTS5's secure-delete handling has a heap buffer
+    overflow (CVE-2026-119374), a ``-wal`` whose page size does not match the database
+    could return uninitialized page-cache bytes (CVE-2026-119375; the 0700
+    data-directory rule keeps other local accounts from planting it), and
+    ``fts3BestSnippet()`` had a use-after-free (CVE-2026-119372; this repository
+    creates FTS5 tables only and never calls ``snippet()``, so that path has no
+    runtime object).
 
     This is detection, not mitigation: the version comes from the interpreter's bundled
     or system SQLite, and the operator has to upgrade it. WARN, not FAIL — the app works
@@ -427,16 +426,17 @@ def check_sqlite_version(version: str | None = None) -> Finding:
             status=Status.WARN,
             severity=Severity.MEDIUM,
             detail=(
-                f"SQLite {raw} predates 3.54.0: deleted FTS5 terms can leave prefixes in "
-                "%_idx (CVE-2026-119374), a mismatched-page-size -wal can expose "
+                f"SQLite {raw} predates 3.54.0: FTS5 secure-delete handling has a heap "
+                "buffer overflow (CVE-2026-119374), a mismatched-page-size -wal can expose "
                 "uninitialized page-cache bytes (CVE-2026-119375), and FTS3/FTS4 "
-                "snippet() has a use-after-free (CVE-2026-119372)"
+                "snippet() has a use-after-free (CVE-2026-119372). Core PRAGMA "
+                "secure_delete=ON is separate from FTS5's per-table secure-delete setting"
             ),
             remediation=(
                 "Upgrade the interpreter's SQLite (Python build or system libsqlite3) "
                 "and keep the data directory owner-only (0700) so no other local account "
-                "can plant -wal files; until then treat 'forget' as logical deletion for "
-                "FTS terms"
+                "can plant -wal files; FTS5 tables explicitly set their own secure-delete "
+                "option (and are still logical deletion until the interpreter is fixed)"
             ),
         )
     return Finding(
@@ -444,6 +444,94 @@ def check_sqlite_version(version: str | None = None) -> Finding:
         status=Status.PASS,
         severity=Severity.MEDIUM,
         detail=f"SQLite {raw}",
+    )
+
+
+def check_expat_version(version: str | None = None) -> Finding:
+    """The interpreter's bundled Expat must include the CVE-2025-59375 fix."""
+    check = "runtime.expat_version"
+    if version is None:
+        import pyexpat
+
+        raw = str(pyexpat.EXPAT_VERSION)
+    else:
+        raw = str(version)
+    numeric = raw.rsplit("_", 1)[-1]
+    try:
+        parts = tuple(int(piece) for piece in numeric.split(".")[:3])
+    except ValueError:
+        return Finding(
+            check=check,
+            status=Status.UNKNOWN,
+            severity=Severity.LOW,
+            detail=f"cannot parse Expat version {raw!r}",
+        )
+    if len(parts) < 3:
+        return Finding(
+            check=check,
+            status=Status.UNKNOWN,
+            severity=Severity.LOW,
+            detail=f"incomplete Expat version {raw!r}",
+        )
+    if parts < (2, 7, 3):
+        return Finding(
+            check=check,
+            status=Status.WARN,
+            severity=Severity.MEDIUM,
+            detail=(
+                f"Expat {raw} predates 2.7.3 (CVE-2025-59375: XML parser memory "
+                "consumption issue); pyexpat is provided by the interpreter runtime"
+            ),
+            remediation=(
+                "Upgrade the Python runtime / bundled Expat and re-check the runtime "
+                "inventory in the final deployment and desktop package; audit any "
+                "external XML ingest paths (RSS feeds, sitemaps) on old runtimes"
+            ),
+        )
+    return Finding(
+        check=check,
+        status=Status.PASS,
+        severity=Severity.LOW,
+        detail=f"Expat {raw}",
+    )
+
+
+def check_openssl_version(version: str | None = None) -> Finding:
+    """The interpreter's OpenSSL must include the CVE-2025-9232 fix for 3.0.x."""
+    import re
+    import ssl
+
+    check = "runtime.openssl_version"
+    raw = str(getattr(ssl, "OPENSSL_VERSION", "unknown")) if version is None else str(version)
+    match = re.search(r"(\d+)\.(\d+)(?:\.(\d+))?", raw)
+    if not match:
+        return Finding(
+            check=check,
+            status=Status.UNKNOWN,
+            severity=Severity.LOW,
+            detail=f"cannot parse OpenSSL version {raw!r}",
+        )
+    parts = (int(match.group(1)), int(match.group(2)), int(match.group(3) or 0))
+    if parts[0] == 3 and parts[1] == 0 and parts[2] < 18:
+        return Finding(
+            check=check,
+            status=Status.WARN,
+            severity=Severity.MEDIUM,
+            detail=(
+                f"{raw} predates 3.0.18 (CVE-2025-9232: OpenSSL HTTP client "
+                "use-after-free; ordinary Python HTTPS may not exercise the affected API)"
+            ),
+            remediation=(
+                "Upgrade the interpreter runtime's OpenSSL library, then re-run the "
+                "runtime inventory in the final deployment and desktop package; upgrading "
+                "the cryptography wheel alone does not replace the ssl-linked library"
+            ),
+        )
+    return Finding(
+        check=check,
+        status=Status.PASS,
+        severity=Severity.LOW,
+        detail=raw,
     )
 
 
@@ -1072,6 +1160,8 @@ def run_posture_checks(
         lambda: check_key_file_mode(key_path),
         lambda: check_data_dir_mode(data_dir),
         check_sqlite_version,
+        check_expat_version,
+        check_openssl_version,
         lambda: check_plugin_dir_writable(plugin_dir),
         check_container,
         check_rootfs_readonly,
