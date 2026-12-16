@@ -48,6 +48,11 @@
   被 GC，警告误报到无关用例。
 - 验证：`tests/test_wave4_plugins.py` 与 `test_plugin_isolation*.py` 在
   `-W error::ResourceWarning -W error::PytestUnraisableExceptionWarning` 下 41 通过 1 跳过。
+- 后续：一次性调用（`run_entry`）的 `finally` 补上「未回收就 kill + wait 1s」，崩溃/无输出
+  路径不再把仍在运行的子进程留给 GC（Python 3.14 下报 `subprocess N is still running`）。
+  测试侧清理未关闭句柄：`test_deletion_durability.py` 用 `contextlib.closing` 关闭 sqlite3
+  连接（`with sqlite3.connect(...)` 只提交不关闭）、`test_protocol_scan.py` 补 `server_close()`；
+  `docs/verification-matrix.md` 的 `test_sidecar_build.py` 计数同步为 21 项。
 
 ### 修复：设置写入的布尔类型检查改为从模型类读取 `model_fields`
 

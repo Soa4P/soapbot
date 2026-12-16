@@ -17,6 +17,7 @@ row is invisible to SQL, which was already true before this change.
 from __future__ import annotations
 
 import uuid
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -82,7 +83,9 @@ def test_fts5_tables_enable_table_level_secure_delete(database) -> None:
     import sqlite3
 
     _db, directory = database
-    with sqlite3.connect(directory / "mem.db") as conn:
+    # `with sqlite3.connect(...)` commits but does NOT close the connection; closing()
+    # closes it, so the handle does not sit open until garbage collection.
+    with closing(sqlite3.connect(directory / "mem.db")) as conn:
         for name in ("messages_fts", "memories_fts", "knowledge_fts"):
             if name == "messages_fts":
                 rows = conn.execute(

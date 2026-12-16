@@ -813,8 +813,15 @@ class IsolatedRunner:
         except OSError as exc:  # pragma: no cover - platform dependent
             raise IsolationError(f"plugin I/O failed: {type(exc).__name__}") from exc
         finally:
-            # Every exit — reply, crash, timeout — has reaped (or killed) the child by
-            # now; its pipes must not wait for garbage collection.
+            # Every exit — reply, crash, timeout — must reap the child before dropping
+            # it. An unreaped child surfaces later as "subprocess N is still running"
+            # when the Popen is collected (attributed to whatever test runs then), and
+            # as an orphan in production. Then its pipes must not wait for garbage
+            # collection either.
+            if proc.returncode is None:
+                _kill_tree(proc)
+                with contextlib.suppress(Exception):
+                    await asyncio.wait_for(proc.wait(), timeout=1.0)
             close_process_transport(proc)
 
         # The success path used to contain nothing that signalled the group: the child
