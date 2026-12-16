@@ -10,6 +10,20 @@
 
 ## [Unreleased]
 
+### 新增：桌面后端打包时报告所带 SQLite 版本，低于 doctor 修复线即告警
+
+- **原来的错误表现**：`desktop/sidecar/build.py` 用 CI 的 Python 3.12 冻结后端，PyInstaller
+  打进去的是该解释器自带的 `_sqlite3` 与 SQLite 库（Windows 上为 3.49.1），低于 `doctor`
+  `db.sqlite_version` 的 3.54.0 修复线（CVE-2026-119374/119375/119372）。构建日志里看不到这个版本，
+  每个安装包装好后 `doctor` 都会报 WARN，但发布流程没有任何地方提示。
+- 现在构建在前置检查之后、冻结之前打印 `bundling SQLite <版本> from <解释器>`；低于修复线时写 stderr，
+  在 GitHub Actions 上另发 `::warning` 注解，显示在运行摘要里。只告警不拒绝：目前没有任何官方
+  CPython 达到 3.54.0（3.12 Windows 版 3.49.1，3.13/3.14 为 3.50.4），拒绝会阻断所有发布。
+  打包经哈希校验的 SQLite 留作单独 PR。
+- `SQLITE_FLOOR` 与 `security/posture.py` 的 `check_sqlite_version` 是同一条线：
+  `tests/test_sidecar_build.py` 增加 9 项（12 → 21），对 3.49.1 / 3.50.4 / 3.53.9 / 3.54.0 / 3.55.0 / 3.60.1
+  断言构建告警与 doctor 判定一致，另有 CI 注解、达标时静默、告警先于 PyInstaller 执行三项。
+
 ### 修复：协议一致性检查的 `--wait-event` / `--send-test` 从未被执行过
 
 - **原来的错误表现**：`events.message_delivery` 在循环里直接 `await ws.recv()`，只在两帧之间比较

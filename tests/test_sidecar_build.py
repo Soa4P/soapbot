@@ -20,6 +20,10 @@ import sys
 from pathlib import Path
 from types import ModuleType
 
+import pytest
+
+from soapbot.security.posture import check_sqlite_version
+
 ROOT = Path(__file__).resolve().parents[1]
 ENTRY = ROOT / "desktop" / "sidecar" / "entry.py"
 BUILD = ROOT / "desktop" / "sidecar" / "build.py"
@@ -167,3 +171,53 @@ def test_the_build_stages_the_binary_for_tauri() -> None:
     source = BUILD.read_text(encoding="utf-8")
     assert "shutil.copy2" in source
     assert '"src-tauri"' in source and '"binaries"' in source
+
+
+@pytest.mark.parametrize("version", ["3.49.1", "3.50.4", "3.53.9", "3.54.0", "3.55.0", "3.60.1"])
+def test_the_build_warns_exactly_where_doctor_does(version: str) -> None:
+    """The build guard and doctor must not drift: one floor, two places that report it."""
+    module = _load_build()
+    doctor_warns = check_sqlite_version(version).status.name == "WARN"
+    build_warns = module.sqlite_floor_warning(version) is not None
+    assert build_warns == doctor_warns, f"构建告警与 doctor 对 SQLite {version} 判定不一致"
+
+
+def test_a_bundled_sqlite_below_the_floor_is_annotated_on_ci(monkeypatch, capsys) -> None:
+    module = _load_build()
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    module.report_bundled_sqlite("3.49.1")
+    out, err = capsys.readouterr()
+    assert "bundling SQLite 3.49.1" in out
+    assert "::warning title=" in out, "CI 上没有生成 workflow 告警注解"
+    assert "3.54.0" in err
+
+
+def test_a_bundled_sqlite_at_the_floor_is_reported_quietly(monkeypatch, capsys) -> None:
+    module = _load_build()
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    module.report_bundled_sqlite("3.55.0")
+    out, err = capsys.readouterr()
+    assert "bundling SQLite 3.55.0" in out
+    assert "::warning" not in out
+    assert err == ""
+
+
+def test_the_guard_runs_before_pyinstaller(monkeypatch, tmp_path: Path, capsys) -> None:
+    """The version must be printed before the freeze starts, so a failed build still shows it."""
+    module = _load_build()
+    monkeypatch.setattr(module, "_pyinstaller_available", lambda: True)
+    monkeypatch.setattr(module, "ROOT", tmp_path)
+    (tmp_path / "src" / "soapbot" / "webui" / "dist").mkdir(parents=True)
+    (tmp_path / "src" / "soapbot" / "webui" / "dist" / "index.html").write_text("")
+    monkeypatch.setattr(module, "DIST", tmp_path / "dist")
+
+    class _StopError(Exception):
+        pass
+
+    def _refuse(*_args, **_kwargs):
+        raise _StopError
+
+    monkeypatch.setattr(module.subprocess, "run", _refuse)
+    with pytest.raises(_StopError):
+        module.main()
+    assert "bundling SQLite" in capsys.readouterr().out
