@@ -262,7 +262,11 @@ def create_backup(
                     # SQLite leaves ``-shm``/``-wal`` beside a copy it opened. Observed
                     # on the deployment: two stray files per backup left in the output
                     # directory, growing with every run and looking like archives.
-                    for leftover in (snapshot, Path(str(snapshot) + "-wal"), Path(str(snapshot) + "-shm")):
+                    for leftover in (
+                        snapshot,
+                        Path(str(snapshot) + "-wal"),
+                        Path(str(snapshot) + "-shm"),
+                    ):
                         leftover.unlink(missing_ok=True)
 
             for name in DATA_SIBLINGS:
@@ -369,22 +373,21 @@ def list_backups(out_dir: Path) -> list[dict[str, Any]]:
     entries: list[dict[str, Any]] = []
     for archive in sorted(_archive_glob(out_dir), reverse=True, key=lambda path: path.name):
         sidecar = archive.with_suffix(archive.suffix + ".sha256")
-        entries.append({
-            "name": archive.name,
-            "size": archive.stat().st_size,
-            "sha256": (
-                sidecar.read_text(encoding="utf-8").split()[0]
-                if sidecar.is_file() else ""
-            ),
-            "modified": archive.stat().st_mtime,
-            "encrypted": archive.name.endswith(".enc"),
-        })
+        entries.append(
+            {
+                "name": archive.name,
+                "size": archive.stat().st_size,
+                "sha256": (
+                    sidecar.read_text(encoding="utf-8").split()[0] if sidecar.is_file() else ""
+                ),
+                "modified": archive.stat().st_mtime,
+                "encrypted": archive.name.endswith(".enc"),
+            }
+        )
     return entries
 
 
-def rotate_backups(
-    out_dir: Path, keep: int, *, protect: Iterable[Path | str] = ()
-) -> list[str]:
+def rotate_backups(out_dir: Path, keep: int, *, protect: Iterable[Path | str] = ()) -> list[str]:
     """Remove the oldest unprotected archives until ``keep`` remain.
 
     The source archive and the just-created pre-restore snapshot can be named in
@@ -570,25 +573,34 @@ def _archive_mac(digest: str) -> str:
         return ""
 
 
+_UNVERIFIED_HINT = "确认来源后可以 --allow-unverified 跳过这一步"
+
+
 def _check_sidecar(archive: Path, *, allow_unverified: bool = False) -> None:
-    """Whole-archive integrity and — when recorded — authenticity.
+    """Whole-archive integrity and authenticity, fail-closed.
 
     The digest line catches corruption. The MAC line is what catches *replacement*: an
     attacker who can write the backup directory rewrites the archive and the digest
     together, and the one thing they cannot produce is a MAC under the master key (audit
-    S-DEP-13). Archives from before the MAC existed have no such line; they still restore,
-    with a warning — refusing them would turn a security fix into data loss.
+    S-DEP-13).
+
+    A missing sidecar, a digest-only sidecar and "no master key to check with" are all
+    refused by default: each is exactly what that same attacker produces by deleting or
+    rewriting the sidecar, so warning-and-continue made the MAC optional for them.
+    ``allow_unverified`` is the explicit operator override (pre-MAC archives, rotated
+    key); it skips *authenticity* only — a recorded digest is always enforced.
     """
     sidecar = archive.with_suffix(archive.suffix + ".sha256")
     if not sidecar.is_file():
-        logger.warning(
-            "backup %s has no .sha256 sidecar: integrity cannot be checked", archive.name
-        )
-        return
+        if allow_unverified:
+            logger.warning(
+                "backup %s has no .sha256 sidecar: restoring unverified (--allow-unverified)",
+                archive.name,
+            )
+            return
+        raise BackupError("备份缺少 .sha256 校验文件：无法确认它没有被替换。" + _UNVERIFIED_HINT)
     lines = [
-        line.strip()
-        for line in sidecar.read_text(encoding="utf-8").splitlines()
-        if line.strip()
+        line.strip() for line in sidecar.read_text(encoding="utf-8").splitlines() if line.strip()
     ]
     recorded = lines[0].split()[0] if lines else ""
     actual = _sha256_file(archive)
@@ -596,27 +608,37 @@ def _check_sidecar(archive: Path, *, allow_unverified: bool = False) -> None:
         raise BackupError("归档与 .sha256 不一致：备份被修改或损坏")
 
     mac_line = next((line for line in lines if line.startswith(SIDECAR_MAC_PREFIX)), "")
-    if not mac_line:
-        logger.warning(
-            "backup %s predates the MAC line: integrity checked, authenticity not",
-            archive.name,
+    expected = mac_line[len(SIDECAR_MAC_PREFIX) :].strip() if mac_line else ""
+    if not expected:
+        if allow_unverified:
+            logger.warning(
+                "backup %s has no MAC line: integrity checked, authenticity skipped "
+                "(--allow-unverified)",
+                archive.name,
+            )
+            return
+        raise BackupError(
+            "备份的 .sha256 没有 HMAC 行：只能证明完整性，不能证明来源"
+            "（旧版备份，或 sidecar 被改写成仅摘要）。" + _UNVERIFIED_HINT
         )
-        return
 
-    expected = mac_line[len(SIDECAR_MAC_PREFIX) :].strip()
     try:
         from soapbot.security.crypto import get_secret_box
 
         box = get_secret_box()
-    except Exception:  # pragma: no cover - key unavailable
-        logger.warning("cannot verify the backup MAC: no master key available")
-        return
+    except Exception as exc:
+        if allow_unverified:
+            logger.warning(
+                "backup %s: no master key to verify the MAC (%s); skipped (--allow-unverified)",
+                archive.name,
+                exc,
+            )
+            return
+        raise BackupError("无法校验备份的 HMAC：主密钥不可用。" + _UNVERIFIED_HINT) from exc
     if box.verify_mac(f"soapbot-backup-v2:{actual}".encode(), expected):
         return
     if allow_unverified:
-        logger.warning(
-            "backup %s: MAC mismatch ignored (--allow-unverified)", archive.name
-        )
+        logger.warning("backup %s: MAC mismatch ignored (--allow-unverified)", archive.name)
         return
     # A rotated master key looks exactly like tampering from here, so the message names
     # both possibilities rather than asserting the alarming one.
@@ -640,9 +662,7 @@ def _peek_manifest(archive: Path) -> dict[str, Any]:
     except zipfile.BadZipFile as exc:
         # A tar.gz from before the convergence lands here. "not a zip" is the whole
         # message an operator needs; a traceback is not.
-        raise BackupError(
-            "不是 zip 归档：这可能是收敛前的 tar.gz 备份，请用旧版程序恢复"
-        ) from exc
+        raise BackupError("不是 zip 归档：这可能是收敛前的 tar.gz 备份，请用旧版程序恢复") from exc
     backup_format = int(manifest.get("format") or 1)
     if backup_format > ARCHIVE_FORMAT:
         raise BackupError(
@@ -660,9 +680,7 @@ def _verify_checksums(archive: Path, manifest: dict[str, Any]) -> None:
         for name, expected in checksums.items():
             body = _read_member_capped(handle, name)
             if _sha256_bytes(body) != expected:
-                raise BackupError(
-                    f"文件校验失败：{name} 的内容与清单不一致（备份被修改或损坏）"
-                )
+                raise BackupError(f"文件校验失败：{name} 的内容与清单不一致（备份被修改或损坏）")
 
 
 def verify_backup(
@@ -685,9 +703,7 @@ def verify_backup(
     _check_sidecar(archive, allow_unverified=allow_unverified)
     if is_encrypted(archive):
         if not passphrase:
-            raise BackupError(
-                "这是加密备份，需要口令：设置 SOAPBOT_BACKUP_PASSPHRASE 后重试"
-            )
+            raise BackupError("这是加密备份，需要口令：设置 SOAPBOT_BACKUP_PASSPHRASE 后重试")
         fd, temp_name = tempfile.mkstemp(suffix=".zip")
         os.close(fd)
         plain = Path(temp_name)
@@ -912,9 +928,7 @@ def restore_backup(
     _check_sidecar(archive, allow_unverified=allow_unverified)
     if is_encrypted(archive):
         if not passphrase:
-            raise BackupError(
-                "这是加密备份，需要口令：设置 SOAPBOT_BACKUP_PASSPHRASE 后重试"
-            )
+            raise BackupError("这是加密备份，需要口令：设置 SOAPBOT_BACKUP_PASSPHRASE 后重试")
         fd, temp_name = tempfile.mkstemp(suffix=".zip")
         os.close(fd)
         plain = Path(temp_name)

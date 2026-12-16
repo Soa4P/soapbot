@@ -113,7 +113,9 @@ def test_no_stray_sqlite_sidecars_are_left_behind(data_dir: Path) -> None:
     directory, and they look like archives to anyone listing it.
     """
     create_backup(data_dir)
-    leftovers = [p.name for p in (data_dir / BACKUP_DIR_NAME).iterdir() if p.name.endswith(("-wal", "-shm"))]
+    leftovers = [
+        p.name for p in (data_dir / BACKUP_DIR_NAME).iterdir() if p.name.endswith(("-wal", "-shm"))
+    ]
     assert leftovers == [], leftovers
 
 
@@ -135,9 +137,10 @@ def test_archive_is_a_zip_with_a_manifest(data_dir: Path) -> None:
     assert isinstance(manifest["schema_version"], int)
     # The manifest is what makes substitution detectable; every listed member is hashed.
     assert set(manifest["checksums"]) == set(manifest["files"])
-    assert manifest["checksums"]["data/soapbot.db"] == hashlib.sha256(
-        zipfile.ZipFile(archive).read("data/soapbot.db")
-    ).hexdigest()
+    assert (
+        manifest["checksums"]["data/soapbot.db"]
+        == hashlib.sha256(zipfile.ZipFile(archive).read("data/soapbot.db")).hexdigest()
+    )
 
 
 def test_live_wal_database_is_consistent(data_dir: Path) -> None:
@@ -177,8 +180,10 @@ def test_verify_detects_tampering(data_dir: Path) -> None:
             if item.filename == "data/soapbot.db":
                 body = substituted
             target.writestr(item, body)
+    # ``tampered.zip`` has no sidecar, which is refused by default; the override lets
+    # the check reach the *manifest* layer, which must still catch the substitution.
     with pytest.raises(BackupError, match=r"不一致|校验失败"):
-        verify_backup(tampered)
+        verify_backup(tampered, allow_unverified=True)
 
 
 def test_verify_detects_a_rewritten_manifest(data_dir: Path) -> None:
@@ -198,15 +203,22 @@ def test_verify_detects_a_rewritten_manifest(data_dir: Path) -> None:
                 manifest["checksums"]["data/soapbot.db"] = hashlib.sha256(forged_db).hexdigest()
                 body = json.dumps(manifest).encode()
             target.writestr(item, body)
-    # No sidecar: the per-file check now *passes*, which is exactly why the sidecar
-    # exists. With a sidecar copied from the original archive, it fails.
-    verify_backup(rebuilt)
+    # No sidecar: refused by default, because deleting the sidecar is the cheapest way
+    # to make a forgery pass. Under the operator override the per-file check *passes*,
+    # which is exactly why the sidecar exists.
+    with pytest.raises(BackupError, match="sha256"):
+        verify_backup(rebuilt)
+    verify_backup(rebuilt, allow_unverified=True)
+    # With a sidecar copied from the original archive the digest mismatches, and the
+    # override never skips a recorded digest (it only skips the MAC/authenticity step).
     copied_sidecar = rebuilt.with_suffix(rebuilt.suffix + ".sha256")
     copied_sidecar.write_text(
         f"{hashlib.sha256(archive.read_bytes()).hexdigest()}  forged.zip\n", encoding="utf-8"
     )
-    with pytest.raises(BackupError, match="sha256"):
+    with pytest.raises(BackupError, match="不一致"):
         verify_backup(rebuilt)
+    with pytest.raises(BackupError, match="不一致"):
+        verify_backup(rebuilt, allow_unverified=True)
 
 
 def test_rotation_keeps_n(data_dir: Path) -> None:
@@ -256,8 +268,9 @@ def test_restore_refuses_an_archive_with_an_escaping_member(data_dir: Path) -> N
                 }
             ),
         )
+    # Hand-built archive without a sidecar: the override lets the traversal check run.
     with pytest.raises(BackupError, match=r"越界|路径"):
-        restore_backup(evil, data_dir)
+        restore_backup(evil, data_dir, allow_unverified=True)
 
 
 def test_restore_refuses_an_undeclared_member_root(data_dir: Path) -> None:
@@ -270,12 +283,13 @@ def test_restore_refuses_an_undeclared_member_root(data_dir: Path) -> None:
             handle.writestr(item, body)
         handle.writestr("etc/cron.d/backdoor", b"* * * * * root id")
     with pytest.raises(BackupError, match="未声明"):
-        restore_backup(sneaky, data_dir)
+        restore_backup(sneaky, data_dir, allow_unverified=True)
 
 
 def test_restore_accepts_an_archive_from_the_deployment_shim_shape(data_dir: Path) -> None:
     """A zip produced by the timer's shape (db + keys + config only, no plugins dir)
-    must still restore: that is what exists on disk from before this change."""
+    must still restore under the explicit override: that is what exists on disk from
+    before this change, and it carries no sidecar."""
     archive = data_dir.parent / "timer-shape.zip"
     body = (data_dir / "soapbot.db").read_bytes()
     checksums = {
@@ -298,7 +312,9 @@ def test_restore_accepts_an_archive_from_the_deployment_shim_shape(data_dir: Pat
                 }
             ),
         )
-    restored = restore_backup(archive, data_dir)
+    with pytest.raises(BackupError, match="sha256"):
+        restore_backup(archive, data_dir)
+    restored = restore_backup(archive, data_dir, allow_unverified=True)
     assert restored["restored"] is True
     assert (data_dir / "secret.key").read_text(encoding="utf-8") == "key-material"
 
@@ -326,7 +342,7 @@ def test_schema_from_the_future_is_refused(data_dir: Path) -> None:
                 body = json.dumps(manifest).encode()
             handle.writestr(item, body)
     with pytest.raises(BackupError, match="schema_version"):
-        restore_backup(rebuilt, data_dir)
+        restore_backup(rebuilt, data_dir, allow_unverified=True)
 
 
 def test_a_backup_whose_snapshot_fails_integrity_check_is_not_produced(
@@ -451,7 +467,7 @@ def test_a_tar_gz_archive_is_refused_with_a_readable_message(tmp_path: Path) -> 
         info.size = len(payload)
         tar.addfile(info, io.BytesIO(payload))
     with pytest.raises(BackupError, match=r"tar\.gz"):
-        verify_backup(archive)
+        verify_backup(archive, allow_unverified=True)
 
 
 def test_a_missing_checksums_key_is_refused(data_dir: Path) -> None:
@@ -468,7 +484,7 @@ def test_a_missing_checksums_key_is_refused(data_dir: Path) -> None:
                 body = json.dumps(manifest).encode()
             handle.writestr(item, body)
     with pytest.raises(BackupError, match="checksums"):
-        verify_backup(rebuilt)
+        verify_backup(rebuilt, allow_unverified=True)
 
 
 # ------------------------------------------------------------------ authenticity
@@ -502,9 +518,7 @@ def _sidecar(path: Path) -> Path:
     return path.with_suffix(path.suffix + ".sha256")
 
 
-def test_the_sidecar_records_a_mac_when_a_master_key_exists(
-    data_dir: Path, master_key
-) -> None:
+def test_the_sidecar_records_a_mac_when_a_master_key_exists(data_dir: Path, master_key) -> None:
     report = create_backup(data_dir)
     lines = _sidecar(report.path).read_text(encoding="utf-8").splitlines()
     assert len(lines) == 2
@@ -535,9 +549,7 @@ def test_replacing_the_archive_and_its_digest_together_is_caught(
         restore_backup(archive, data_dir, dry_run=True)
 
 
-def test_dropping_the_mac_line_does_not_bypass_anything_else(
-    data_dir: Path, master_key
-) -> None:
+def test_dropping_the_mac_line_does_not_bypass_anything_else(data_dir: Path, master_key) -> None:
     """Without the MAC the per-file manifest check is still the floor."""
     report = create_backup(data_dir)
     archive = report.path
@@ -549,15 +561,32 @@ def test_dropping_the_mac_line_does_not_bypass_anything_else(
         restore_backup(archive, data_dir, dry_run=True)
 
 
-def test_an_old_sidecar_without_a_mac_still_restores(data_dir: Path, master_key) -> None:
-    """Refusing pre-MAC backups would turn a security fix into data loss."""
+def test_an_old_sidecar_without_a_mac_needs_the_explicit_override(
+    data_dir: Path, master_key
+) -> None:
+    """A digest-only sidecar is what a pre-MAC backup looks like, and also what an
+    attacker produces by rewriting the sidecar. It is refused by default; refusing it
+    with no way out would turn a security fix into data loss, so the override restores."""
     report = create_backup(data_dir)
     side = _sidecar(report.path)
     digest_only = side.read_text(encoding="utf-8").splitlines()[0]
     side.write_text(digest_only + "\n", encoding="utf-8")
 
-    restored = restore_backup(report.path, data_dir, dry_run=True)
+    with pytest.raises(BackupError, match="HMAC"):
+        restore_backup(report.path, data_dir, dry_run=True)
+    restored = restore_backup(report.path, data_dir, dry_run=True, allow_unverified=True)
     assert restored["dry_run"] is True
+
+
+def test_deleting_the_sidecar_is_refused_by_default(data_dir: Path, master_key) -> None:
+    """The cheapest way around the MAC is to remove the file that carries it."""
+    report = create_backup(data_dir)
+    _sidecar(report.path).unlink()
+
+    with pytest.raises(BackupError, match="sha256"):
+        restore_backup(report.path, data_dir, dry_run=True)
+    with pytest.raises(BackupError, match="sha256"):
+        verify_backup(report.path)
 
 
 def test_a_rotated_master_key_is_reported_rather_than_silently_trusted(
@@ -576,9 +605,7 @@ def test_a_rotated_master_key_is_reported_rather_than_silently_trusted(
     assert restore_backup(report.path, data_dir, dry_run=True, allow_unverified=True)
 
 
-def test_an_oversized_member_is_refused_instead_of_being_read(
-    data_dir: Path, monkeypatch
-) -> None:
+def test_an_oversized_member_is_refused_instead_of_being_read(data_dir: Path, monkeypatch) -> None:
     """S-DEP-18: an archive is operator-supplied, so its member sizes are a claim.
 
     Both the verification pass and the staging pass used ``handle.read(name)``, which
@@ -780,9 +807,7 @@ def test_restore_install_failure_at_first_or_middle_rolls_back_everything(
     assert len(list_backups(data_dir / BACKUP_DIR_NAME)) == 8
 
 
-def test_restore_encrypted_oldest_archive_with_default_keep(
-    data_dir: Path, monkeypatch
-) -> None:
+def test_restore_encrypted_oldest_archive_with_default_keep(data_dir: Path, monkeypatch) -> None:
     """Encrypted archives take the same no-early-rotation path."""
     from soapbot import backup as backup_module
 
@@ -795,9 +820,7 @@ def test_restore_encrypted_oldest_archive_with_default_keep(
         archives.append(create_backup(data_dir, passphrase=passphrase).path)
     _set_marker(data_dir / "soapbot.db", "current")
 
-    restored = restore_backup(
-        archives[0], data_dir, keep=2, passphrase=passphrase
-    )
+    restored = restore_backup(archives[0], data_dir, keep=2, passphrase=passphrase)
 
     assert restored["restored"] is True
     assert _marker(data_dir / "soapbot.db") == ["secret-0"]
@@ -826,7 +849,8 @@ def test_restore_lock_rejects_a_concurrent_restore(data_dir: Path) -> None:
 
     from soapbot import backup as backup_module
 
-    with backup_module._restore_lock(data_dir), pytest.raises(
-        BackupError, match="restore already in progress"
+    with (
+        backup_module._restore_lock(data_dir),
+        pytest.raises(BackupError, match="restore already in progress"),
     ):
         contextlib.ExitStack().enter_context(backup_module._restore_lock(data_dir))

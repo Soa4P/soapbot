@@ -10,6 +10,24 @@
 
 ## [Unreleased]
 
+### 安全：备份恢复的来源校验改为默认拒绝（S-DEP-13 后续）
+
+- **原来的错误表现**：`_check_sidecar` 只在 `.sha256` 边车有 HMAC 行且校验不符时才拒绝。
+  边车缺失、边车只有摘要没有 HMAC 行、主密钥不可用这三种情况，都只打一条警告就继续恢复。
+  能写备份目录的攻击者替换归档后，只要删掉边车，或把它改写成仅摘要，就能绕过 S-DEP-13
+  加上的来源校验。也就是说，对这个攻击者来说 MAC 是可选的。
+- 现在这三种情况默认抛 `BackupError`，拒绝恢复，消息提示确认来源后加 `--allow-unverified`。
+  这个开关只跳过真实性这一层：边车里记录的摘要、manifest 逐文件摘要、路径越界检查和
+  `PRAGMA integrity_check` 照常执行。MAC 出现之前的旧归档仍然能取回，但需要显式加开关。
+- `scripts/restore.py`（收敛前的兼容入口）原先没有 `--allow-unverified`，在新行为下旧备份
+  无法经由它恢复；现在补上这个参数，并透传给包内实现。
+- `docs/backup.md` 同步改写。`tests/test_ops_readiness.py` 中用自造 zip（没有边车）验证
+  manifest、越界、schema 和完整性检查的 4 个用例，改为显式传 `allow_unverified=True`，
+  让被测的那一层真正起作用。
+- 顺带：`ruff format` 调整了 `backup.py`、`scripts/check_desktop.py` 与测试文件的排版；
+  `check_desktop.py` 的 `zip()` 补上 `strict=False`（B905）。行为不变。
+- 本机 3306 passed / 31 skipped。主程序代码有改动，需要重新部署。
+
 ### 修复：插件仓两个维护脚本的行为缺陷；UpdatePilot CI 加 mypy、`__version__` 与 pyproject 对齐
 
 - **soapbot-plugins（独立仓库）PR #34（`44e4f1d`）**：ruff 的 F401/F841 告警对应两处真实问题。

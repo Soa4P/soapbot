@@ -107,9 +107,7 @@ def test_hsts_appears_only_when_the_deployment_declares_https(
     monkeypatch.setattr(settings, "cookie_secure", False)
     assert "Strict-Transport-Security" not in client.get("/api/health").headers
     monkeypatch.setattr(settings, "cookie_secure", True)
-    assert "max-age=31536000" in client.get("/api/health").headers[
-        "Strict-Transport-Security"
-    ]
+    assert "max-age=31536000" in client.get("/api/health").headers["Strict-Transport-Security"]
 
 
 def test_readyz_reports_ready_when_the_data_dir_is_writable(
@@ -202,9 +200,7 @@ class _BrokenDatabase:
         yield  # pragma: no cover - unreachable; keeps this an async generator
 
 
-def test_readyz_fails_when_the_database_cannot_be_queried(
-    client: TestClient, monkeypatch
-) -> None:
+def test_readyz_fails_when_the_database_cannot_be_queried(client: TestClient, monkeypatch) -> None:
     """A writable directory is a proxy, not the property. This is the proxy failing.
 
     The data directory in this fixture is perfectly writable, so only the query reveals
@@ -232,8 +228,7 @@ async def test_readyz_with_a_real_initialised_database(tmp_path, monkeypatch) ->
     from soapbot.memory.db import get_database
 
     monkeypatch.setattr(settings, "data_dir", tmp_path)
-    db = await get_database(
-        url=f"sqlite+aiosqlite:///{(tmp_path / 'probe.db').as_posix()}")
+    db = await get_database(url=f"sqlite+aiosqlite:///{(tmp_path / 'probe.db').as_posix()}")
     try:
         app = create_app()
         with TestClient(app) as c:
@@ -255,9 +250,7 @@ def test_readyz_does_not_require_a_database_before_one_exists(
     assert client.get("/readyz").status_code == 200
 
 
-def test_readyz_reports_degraded_without_failing(
-    client: TestClient, monkeypatch
-) -> None:
+def test_readyz_reports_degraded_without_failing(client: TestClient, monkeypatch) -> None:
     """A broken plugin or offline adapter is degraded, not unavailable.
 
     Failing readiness there would pull the console out of service exactly when someone
@@ -382,7 +375,12 @@ def test_restore_refuses_a_newer_schema(tmp_path: Path) -> None:
         )
 
     with pytest.raises(restore.RestoreError, match="schema_version"):
-        restore.restore(archive, data_dir=tmp_path / "d", config_dir=tmp_path / "c")
+        restore.restore(
+            archive,
+            data_dir=tmp_path / "d",
+            config_dir=tmp_path / "c",
+            allow_unverified=True,
+        )
 
 
 def test_restore_refuses_a_traversing_entry(tmp_path: Path) -> None:
@@ -393,7 +391,12 @@ def test_restore_refuses_a_traversing_entry(tmp_path: Path) -> None:
         zf.writestr("../../evil.txt", "x")
 
     with pytest.raises(restore.RestoreError, match="越界"):
-        restore.restore(archive, data_dir=tmp_path / "d", config_dir=tmp_path / "c")
+        restore.restore(
+            archive,
+            data_dir=tmp_path / "d",
+            config_dir=tmp_path / "c",
+            allow_unverified=True,
+        )
     assert not (tmp_path.parent / "evil.txt").exists()
 
 
@@ -440,7 +443,9 @@ def test_restore_refuses_an_archive_whose_file_was_replaced(tmp_path: Path) -> N
     _rebuild(archive, tampered, {"config/adapters.yaml": b"adapters: [evil]\n"})
 
     with pytest.raises(restore.RestoreError, match="校验失败"):
-        restore.restore(tampered, data_dir=data_dir, config_dir=config_dir)
+        # The rebuilt zip has no `.sha256` sidecar; skip only that layer so the
+        # manifest checksum is what rejects it.
+        restore.restore(tampered, data_dir=data_dir, config_dir=config_dir, allow_unverified=True)
     assert (config_dir / "adapters.yaml").read_text(encoding="utf-8") == "adapters: []\n"
 
 
@@ -475,6 +480,6 @@ def test_restore_refuses_a_corrupt_database_before_replacing(tmp_path: Path) -> 
     )
 
     with pytest.raises(restore.RestoreError, match=r"完整性|无法打开"):
-        restore.restore(broken, data_dir=data_dir, config_dir=config_dir)
+        restore.restore(broken, data_dir=data_dir, config_dir=config_dir, allow_unverified=True)
     assert _notes(data_dir / "soapbot.db") == ["keep-me"]
     assert not list(data_dir.glob("soapbot.db.pre-restore-*")), "失败时不应挪走原库"
