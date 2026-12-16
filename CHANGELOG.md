@@ -24,6 +24,50 @@
   `tests/test_sidecar_build.py` 增加 9 项（12 → 21），对 3.49.1 / 3.50.4 / 3.53.9 / 3.54.0 / 3.55.0 / 3.60.1
   断言构建告警与 doctor 判定一致，另有 CI 注解、达标时静默、告警先于 PyInstaller 执行三项。
 
+### 修复：插件子进程退出后在事件循环内关闭管道 transport
+
+- **原来的错误表现**：回收子进程并不会关闭它的 transport。崩溃、超时、中止、重启、关停和
+  一次性调用路径都把 stdin/stdout/stderr 管道留给 `__del__`，常在事件循环关闭之后才触发
+  （`unclosed transport` / `Event loop is closed`），每次退出泄漏一个管道。
+- `plugins/isolation.py` 新增 `close_process_transport`：幂等关闭已退出子进程的 transport；
+  `IsolatedRunner` 一次性调用在 `finally` 中调用。`PluginWorker` 的重启、关停、崩溃回收、
+  `_abort` 四条路径都关闭旧进程的 transport。
+- `tests/test_wave4_plugins.py` 新增 `tear_down`，按 app lifespan 顺序先停 runtime 再
+  `unload_all` 插件 worker。原先只停 runtime，47 个 worker 活过测试，141 个管道在后续测试里
+  被 GC，警告误报到无关用例。
+- 验证：`tests/test_wave4_plugins.py` 与 `test_plugin_isolation*.py` 在
+  `-W error::ResourceWarning -W error::PytestUnraisableExceptionWarning` 下 41 通过 1 跳过。
+
+### 修复：设置写入的布尔类型检查改为从模型类读取 `model_fields`
+
+- **原来的错误表现**：`api/settings.py` 在实例上访问 `settings.model_fields`，Pydantic 2.11 起
+  对此发出 `PydanticDeprecatedSince211`（V3 将移除），全量测试中 `test_settings_api` 的 6 个用例
+  各报一条。
+- 改为 `type(settings).model_fields[name].default`，语义不变。在
+  `-W error::pydantic.warnings.PydanticDeprecatedSince211` 下修改前 6 失败 / 14 通过，修改后 20 通过。
+
+### 依赖：webui 用 overrides 升级 js-beautify 链路的 glob/minimatch
+
+- **原来的错误表现**：glob/minimatch 仅经 `@vue/test-utils` → `js-beautify` 引入，`npm audit`
+  报 GHSA-qxr8-q827-836c、GHSA-c6wh-w8c3-cv3g、GHSA-g3hv-75wg-m249、GHSA-c859-jr93-m5j4（moderate）。
+- `webui/package.json` 的 `overrides` 只作用于 js-beautify 子树：glob → 14.0.9，minimatch → 11.0.13；
+  eslint 的 minimatch 不动，也不降级 `@vue/test-utils`。`npm audit` 0 漏洞，`npm run verify` 通过。
+
+### CI：每周审计加入 npm audit；面板 dist 检查真正生效
+
+- **原来的错误表现（审计）**：`audit.yml` 只跑 pip-audit，npm 公告回归不会被发现。新增
+  `npm-audit` job（matrix：webui、desktop），沿用 `ci.yml` 的 pinned actions，只读 lockfile、不安装依赖。
+- **原来的错误表现（dist 检查）**：depth-1 clone 不含 `github.event.before`，`git diff` 以 exit 128
+  失败并被 `continue-on-error` 掩盖，检查从未生效。checkout 改为 `fetch-depth: 0`；force-push 导致
+  基线不可达时输出 notice 并明确跳过。
+
+### 测试：会话结束时关闭 hang 看门狗的 dump 文件
+
+- **原来的错误表现**：`tests/conftest.py` 在导入时打开 `pytest-hang-dump.log`，没有任何钩子关闭它，
+  每次运行结束都在解释器退出阶段报 `ResourceWarning: unclosed file ... pytest-hang-dump.log`，
+  干扰泄漏检查。
+- 新增 `pytest_unconfigure`：先 `cancel_dump_traceback_later` 让 faulthandler 释放引用，再关闭文件。
+
 ### 修复：协议一致性检查的 `--wait-event` / `--send-test` 从未被执行过
 
 - **原来的错误表现**：`events.message_delivery` 在循环里直接 `await ws.recv()`，只在两帧之间比较
