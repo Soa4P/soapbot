@@ -10,6 +10,17 @@
 
 ## [Unreleased]
 
+### 安全：桌面 CSP 门禁禁止 script-src 携带 data:/blob:
+
+- **原来的错误表现**：`scripts/check_desktop.py::check_csp` 把所有指令里的 `data:` 都当作
+  合法源（注释写的是「`'self'` 和 `data:` 都是可以的」）。当前配置是 `script-src 'self'`，
+  尚未暴露；但一旦有人把 `data:` 或 `blob:` 加进 `script-src`，门禁不会拦，而这两个 scheme
+  在 CSP Level 3 下即使存在 nonce 也会被执行（CVE-2026-95626 类）。
+- 新增 `csp.script-scheme` 检查：`script-src` 中出现 `data:` 或 `blob:` 即失败。
+  `img-src data:` 不受影响。
+- `tests/test_desktop_config.py` 新增 2 项参数化用例（`data:` / `blob:` 加入 `script-src`
+  均被拒）。`check_desktop.py` 对仓库配置仍全绿。
+
 ### 新增：桌面后端打包时报告所带 SQLite 版本，低于 doctor 修复线即告警
 
 - **原来的错误表现**：`desktop/sidecar/build.py` 用 CI 的 Python 3.12 冻结后端，PyInstaller

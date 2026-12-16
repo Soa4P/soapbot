@@ -81,6 +81,24 @@ def test_missing_csp_is_rejected(shell: Path) -> None:
     assert [f.code for f in findings] == ["csp.missing"]
 
 
+@pytest.mark.parametrize("scheme", ["data:", "blob:"])
+def test_script_src_scheme_sources_are_rejected(shell: Path, scheme: str) -> None:
+    """`script-src data:` / `blob:` execute script regardless of a nonce (CVE-2026-95626)."""
+    _rewrite_conf(
+        shell,
+        lambda conf: conf["app"]["security"].__setitem__(
+            "csp",
+            conf["app"]["security"]["csp"].replace(
+                "script-src 'self'", f"script-src 'self' {scheme}"
+            ),
+        ),
+    )
+
+    findings = check_desktop.check_csp()
+
+    assert any(not f.ok and f.code == "csp.script-scheme" for f in findings)
+
+
 def test_remote_script_is_rejected(shell: Path) -> None:
     page = shell / "ui" / "index.html"
     page.write_text(
