@@ -10,6 +10,21 @@
 
 ## [Unreleased]
 
+### 修复：协议一致性检查的 `--wait-event` / `--send-test` 从未被执行过
+
+- **原来的错误表现**：`events.message_delivery` 在循环里直接 `await ws.recv()`，只在两帧之间比较
+  截止时间。如果协议端一帧都不发，这次 recv 会一直挂着，直到外层每项检查固定的 30s 超时，
+  报告里只有一个空的 `TimeoutError`，看不到本检查「等待窗口内没有消息事件」的结论。
+  文档里写的 `--wait-event 30` 正好等于这 30s，所以就算协议端正常，也会在窗口结束前被外层超时截断。
+  这两条 opt-in 路径都没有测试，一次都没有执行过。
+- 现在每次 recv 都用剩余窗口作为上限，窗口到了就结束等待，并以本检查自己的消息判定失败；
+  `check()` 增加 `timeout` 参数，事件检查的外层上限改为 `wait_event + 10`。
+- `tests/test_protocol_conformance.py` 增加 4 项（6 → 10）：对参考端实跑 `--send-test` 与
+  `--wait-event` 并全部通过；畸形发送目标不发送即失败；静默端在等待窗口内以本检查自己的消息失败；
+  发送结果缺 `message_id` 会被抓出。`docs/verification-matrix.md` 的用例数同步更新。
+- 本机 3310 passed / 31 skipped。改动只在 `soapbot.protocol.conformance`（运维检查工具，不在
+  机器人运行时路径上）；要让服务器上的检查脚本生效，需要重新部署。
+
 ### 安全：备份恢复的来源校验改为默认拒绝（S-DEP-13 后续）
 
 - **原来的错误表现**：`_check_sidecar` 只在 `.sha256` 边车有 HMAC 行且校验不符时才拒绝。
