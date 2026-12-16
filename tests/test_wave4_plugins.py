@@ -98,6 +98,25 @@ async def spin_up(
     return server, runtime, manager
 
 
+async def tear_down(server, runtime) -> None:
+    """Shut down the way the app lifespan does: runtime first, then plugin workers.
+
+    ``BotRuntime.stop()`` does not own the plugin manager, so stopping only the
+    runtime left every isolated worker running past the end of the event loop.
+    Their pipe transports were then garbage-collected during some *later* test
+    ("unclosed transport" / "Event loop is closed"), and the failure was blamed on
+    whichever test happened to be running: 141 pipes from 47 workers per run.
+    """
+    try:
+        await runtime.stop()
+    finally:
+        try:
+            if runtime.plugins is not None:
+                await runtime.plugins.loader.unload_all()
+        finally:
+            await server.stop()
+
+
 async def send_cmd(server, text: str, user_id: str = "20001") -> None:
     await server.push_group_message(
         segments=[
@@ -136,8 +155,7 @@ async def test_plugin_command_works_end_to_end(
         assert mock_llm.calls == []
         assert manager is not None
     finally:
-        await runtime.stop()
-        await server.stop()
+        await tear_down(server, runtime)
 
 
 async def test_plugin_admin_command_denied_for_member(
@@ -161,8 +179,7 @@ async def test_plugin_admin_command_denied_for_member(
         assert "权限" in text
         assert mock_llm.calls == []
     finally:
-        await runtime.stop()
-        await server.stop()
+        await tear_down(server, runtime)
 
 
 async def test_plugin_admin_command_allowed_for_admin(
@@ -181,8 +198,7 @@ async def test_plugin_admin_command_allowed_for_admin(
         await wait_send(server)
         assert "管理员命令已执行" in server.last_sent_text()
     finally:
-        await runtime.stop()
-        await server.stop()
+        await tear_down(server, runtime)
 
 
 # --------------------------------------------------------------- hot reload
@@ -232,8 +248,7 @@ async def test_hot_reload_picks_up_new_command(
         await wait_send(server)
         assert server.last_sent_text().strip() == "hi"
     finally:
-        await runtime.stop()
-        await server.stop()
+        await tear_down(server, runtime)
 
 
 async def test_unload_removes_commands_completely(
@@ -260,8 +275,7 @@ async def test_unload_removes_commands_completely(
         await asyncio.sleep(0.35)
         assert server.last_sent_text().strip() != "任意内容"
     finally:
-        await runtime.stop()
-        await server.stop()
+        await tear_down(server, runtime)
 
 
 async def test_failed_reload_leaves_plugin_unloaded(
@@ -288,8 +302,7 @@ async def test_failed_reload_leaves_plugin_unloaded(
         assert "echo" not in manager.loader.loaded
         assert "echo" not in manager.loader.all_commands()
     finally:
-        await runtime.stop()
-        await server.stop()
+        await tear_down(server, runtime)
 
 
 # ------------------------------------------------------- security inheritance
@@ -323,8 +336,7 @@ async def test_plugin_command_respects_group_allowlist(
         assert server.sent_messages() == [], "plugin command ran in a blocked group"
         assert mock_llm.calls == []
     finally:
-        await runtime.stop()
-        await server.stop()
+        await tear_down(server, runtime)
 
 
 async def test_plugin_does_not_bypass_core_command(
