@@ -582,6 +582,12 @@ jobs:
           # can read it from the checkout's extraheader, and a read-only token is
           # still a credential worth not handing to attacker-controlled code.
           persist-credentials: false
+          # The panel/dist advisory step diffs against `github.event.before`. A depth-1
+          # clone does not contain that commit, so `git diff` died with "bad object"
+          # (exit 128) on every push and continue-on-error hid it: the check never ran.
+          # Fetching history here, while checkout still holds the token, keeps the token
+          # out of later steps; a later `git fetch` would have no credentials at all.
+          fetch-depth: 0
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
         with:
@@ -646,6 +652,13 @@ jobs:
           base="${{ github.event.before }}"
           if [ -z "$base" ] || [ "$base" = "0000000000000000000000000000000000000000" ]; then
             echo "no usable base commit; skipping"
+            exit 0
+          fi
+          # A force-push can leave the old head unreachable even with full history.
+          # That is a skip, not a finding — and it must not look like one: a git error
+          # here used to surface only as an unexplained exit 128.
+          if ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
+            echo "::notice::base commit $base is not in the clone (force-push?); skipping"
             exit 0
           fi
           changed=$(git diff --name-only "$base" "$GITHUB_SHA")
