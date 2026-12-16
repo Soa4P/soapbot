@@ -10,6 +10,80 @@
 
 ## [Unreleased]
 
+### 安全：桌面 CSP 门禁禁止 script-src 携带 data:/blob:
+
+- **原来的错误表现**：`scripts/check_desktop.py::check_csp` 把所有指令里的 `data:` 都当作
+  合法源（注释写的是「`'self'` 和 `data:` 都是可以的」）。当前配置是 `script-src 'self'`，
+  尚未暴露；但一旦有人把 `data:` 或 `blob:` 加进 `script-src`，门禁不会拦，而这两个 scheme
+  在 CSP Level 3 下即使存在 nonce 也会被执行（CVE-2026-95626 类）。
+- 新增 `csp.script-scheme` 检查：`script-src` 中出现 `data:` 或 `blob:` 即失败。
+  `img-src data:` 不受影响。
+- `tests/test_desktop_config.py` 新增 2 项参数化用例（`data:` / `blob:` 加入 `script-src`
+  均被拒）。`check_desktop.py` 对仓库配置仍全绿。
+
+### 新增：桌面后端打包时报告所带 SQLite 版本，低于 doctor 修复线即告警
+
+- **原来的错误表现**：`desktop/sidecar/build.py` 用 CI 的 Python 3.12 冻结后端，PyInstaller
+  打进去的是该解释器自带的 `_sqlite3` 与 SQLite 库（Windows 上为 3.49.1），低于 `doctor`
+  `db.sqlite_version` 的 3.54.0 修复线（CVE-2026-119374/119375/119372）。构建日志里看不到这个版本，
+  每个安装包装好后 `doctor` 都会报 WARN，但发布流程没有任何地方提示。
+- 现在构建在前置检查之后、冻结之前打印 `bundling SQLite <版本> from <解释器>`；低于修复线时写 stderr，
+  在 GitHub Actions 上另发 `::warning` 注解，显示在运行摘要里。只告警不拒绝：目前没有任何官方
+  CPython 达到 3.54.0（3.12 Windows 版 3.49.1，3.13/3.14 为 3.50.4），拒绝会阻断所有发布。
+  打包经哈希校验的 SQLite 留作单独 PR。
+- `SQLITE_FLOOR` 与 `security/posture.py` 的 `check_sqlite_version` 是同一条线：
+  `tests/test_sidecar_build.py` 增加 9 项（12 → 21），对 3.49.1 / 3.50.4 / 3.53.9 / 3.54.0 / 3.55.0 / 3.60.1
+  断言构建告警与 doctor 判定一致，另有 CI 注解、达标时静默、告警先于 PyInstaller 执行三项。
+
+### 修复：插件子进程退出后在事件循环内关闭管道 transport
+
+- **原来的错误表现**：回收子进程并不会关闭它的 transport。崩溃、超时、中止、重启、关停和
+  一次性调用路径都把 stdin/stdout/stderr 管道留给 `__del__`，常在事件循环关闭之后才触发
+  （`unclosed transport` / `Event loop is closed`），每次退出泄漏一个管道。
+- `plugins/isolation.py` 新增 `close_process_transport`：幂等关闭已退出子进程的 transport；
+  `IsolatedRunner` 一次性调用在 `finally` 中调用。`PluginWorker` 的重启、关停、崩溃回收、
+  `_abort` 四条路径都关闭旧进程的 transport。
+- `tests/test_wave4_plugins.py` 新增 `tear_down`，按 app lifespan 顺序先停 runtime 再
+  `unload_all` 插件 worker。原先只停 runtime，47 个 worker 活过测试，141 个管道在后续测试里
+  被 GC，警告误报到无关用例。
+- 验证：`tests/test_wave4_plugins.py` 与 `test_plugin_isolation*.py` 在
+  `-W error::ResourceWarning -W error::PytestUnraisableExceptionWarning` 下 41 通过 1 跳过。
+- 后续：一次性调用（`run_entry`）的 `finally` 补上「未回收就 kill + wait 1s」，崩溃/无输出
+  路径不再把仍在运行的子进程留给 GC（Python 3.14 下报 `subprocess N is still running`）。
+  测试侧清理未关闭句柄：`test_deletion_durability.py` 用 `contextlib.closing` 关闭 sqlite3
+  连接（`with sqlite3.connect(...)` 只提交不关闭）、`test_protocol_scan.py` 补 `server_close()`；
+  `docs/verification-matrix.md` 的 `test_sidecar_build.py` 计数同步为 21 项。
+
+### 修复：设置写入的布尔类型检查改为从模型类读取 `model_fields`
+
+- **原来的错误表现**：`api/settings.py` 在实例上访问 `settings.model_fields`，Pydantic 2.11 起
+  对此发出 `PydanticDeprecatedSince211`（V3 将移除），全量测试中 `test_settings_api` 的 6 个用例
+  各报一条。
+- 改为 `type(settings).model_fields[name].default`，语义不变。在
+  `-W error::pydantic.warnings.PydanticDeprecatedSince211` 下修改前 6 失败 / 14 通过，修改后 20 通过。
+
+### 依赖：webui 用 overrides 升级 js-beautify 链路的 glob/minimatch
+
+- **原来的错误表现**：glob/minimatch 仅经 `@vue/test-utils` → `js-beautify` 引入，`npm audit`
+  报 GHSA-qxr8-q827-836c、GHSA-c6wh-w8c3-cv3g、GHSA-g3hv-75wg-m249、GHSA-c859-jr93-m5j4（moderate）。
+- `webui/package.json` 的 `overrides` 只作用于 js-beautify 子树：glob → 14.0.9，minimatch → 11.0.13；
+  eslint 的 minimatch 不动，也不降级 `@vue/test-utils`。`npm audit` 0 漏洞，`npm run verify` 通过。
+
+### CI：每周审计加入 npm audit；面板 dist 检查真正生效
+
+- **原来的错误表现（审计）**：`audit.yml` 只跑 pip-audit，npm 公告回归不会被发现。新增
+  `npm-audit` job（matrix：webui、desktop），沿用 `ci.yml` 的 pinned actions，只读 lockfile、不安装依赖。
+- **原来的错误表现（dist 检查）**：depth-1 clone 不含 `github.event.before`，`git diff` 以 exit 128
+  失败并被 `continue-on-error` 掩盖，检查从未生效。checkout 改为 `fetch-depth: 0`；force-push 导致
+  基线不可达时输出 notice 并明确跳过。
+
+### 测试：会话结束时关闭 hang 看门狗的 dump 文件
+
+- **原来的错误表现**：`tests/conftest.py` 在导入时打开 `pytest-hang-dump.log`，没有任何钩子关闭它，
+  每次运行结束都在解释器退出阶段报 `ResourceWarning: unclosed file ... pytest-hang-dump.log`，
+  干扰泄漏检查。
+- 新增 `pytest_unconfigure`：先 `cancel_dump_traceback_later` 让 faulthandler 释放引用，再关闭文件。
+
 ### 修复：协议一致性检查的 `--wait-event` / `--send-test` 从未被执行过
 
 - **原来的错误表现**：`events.message_delivery` 在循环里直接 `await ws.recv()`，只在两帧之间比较

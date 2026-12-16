@@ -27,6 +27,7 @@ from __future__ import annotations
 import importlib.util
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
@@ -58,6 +59,43 @@ HIDDEN_IMPORTS = (
     "sqlalchemy.dialects.sqlite.pysqlite",
     "aiosqlite",
 )
+
+#: Same floor as ``check_sqlite_version`` in ``soapbot/security/posture.py``; a test keeps
+#: the two in step. PyInstaller bundles the ``_sqlite3`` extension and SQLite library of
+#: the interpreter running this script, so that version is what the frozen backend ships.
+#: A warning rather than a refusal: no stock CPython reaches the floor yet (3.12 on
+#: Windows ships 3.49.1, 3.13/3.14 ship 3.50.4), and refusing would block every release.
+SQLITE_FLOOR = (3, 54, 0)
+
+
+def sqlite_floor_warning(version: str) -> str | None:
+    """Say why ``version`` falls short of :data:`SQLITE_FLOOR`, or ``None`` if it clears it."""
+    floor = ".".join(str(piece) for piece in SQLITE_FLOOR)
+    try:
+        parts = tuple(int(piece) for piece in version.split(".")[:3])
+    except ValueError:
+        return f"cannot parse the bundled SQLite version {version!r} (doctor floor {floor})"
+    if len(parts) == 3 and parts >= SQLITE_FLOOR:
+        return None
+    return (
+        f"the frozen backend bundles SQLite {version}, below doctor's {floor} floor; "
+        "every install will report db.sqlite_version as WARN"
+    )
+
+
+def report_bundled_sqlite(version: str) -> None:
+    """Print the SQLite the bundle will carry, and flag it when it is below the floor.
+
+    On GitHub Actions the warning is also emitted as a workflow command, so it shows on
+    the run summary instead of only in a log line nobody scrolls to.
+    """
+    print(f"bundling SQLite {version} from {sys.executable}")
+    warning = sqlite_floor_warning(version)
+    if warning is None:
+        return
+    print(f"warning: {warning}", file=sys.stderr)
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        print(f"::warning title=Bundled SQLite below floor::{warning}")
 
 
 def command() -> list[str]:
@@ -128,6 +166,10 @@ def main() -> int:
             file=sys.stderr,
         )
         return 2
+
+    # After the cheap preconditions, before the minute-long freeze: the version printed
+    # here is the one every installer built from this run will carry.
+    report_bundled_sqlite(sqlite3.sqlite_version)
 
     DIST.mkdir(parents=True, exist_ok=True)
     completed = subprocess.run(command(), cwd=ROOT)

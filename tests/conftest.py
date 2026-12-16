@@ -57,6 +57,19 @@ if _HANG_LIMIT_SECONDS > 0:
         _DUMP_STREAM = open(_HANG_DUMP_PATH, "a", encoding="utf-8", buffering=1)  # noqa: SIM115
 
 
+def pytest_unconfigure(config):
+    """Close the watchdog's dump file when the session ends.
+
+    It is opened once at import and was otherwise left to interpreter shutdown, which
+    reports ``ResourceWarning: unclosed file ... pytest-hang-dump.log`` at the end of
+    every run and muddies the leak checks. Cancel the watchdog first so faulthandler
+    drops its reference before the file goes away.
+    """
+    if _DUMP_STREAM is not None:
+        faulthandler.cancel_dump_traceback_later()
+        _DUMP_STREAM.close()
+
+
 @pytest.fixture(autouse=True)
 def _no_test_may_hang():
     """Arm a hard deadline around every test, so a hang reports itself.

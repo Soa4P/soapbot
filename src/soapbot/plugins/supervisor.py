@@ -89,6 +89,7 @@ from soapbot.plugins.isolation import (
     PluginCrashedError,
     PluginTimeoutError,
     _kill_tree,
+    close_process_transport,
     kill_group_after_exit,
     plugin_scratch_dir,
     privilege_spawn_kwargs,
@@ -1431,6 +1432,8 @@ class PluginWorker:
             _kill_tree(old_proc)
             with contextlib.suppress(Exception):
                 await asyncio.wait_for(old_proc.wait(), timeout=1.0)
+        if old_proc is not None:
+            self._close_transport(old_proc)
         self._dead = False
         self._active = None
         self._mismatched_frames = 0
@@ -1771,6 +1774,7 @@ class PluginWorker:
             # child handles the shutdown frame, exits 0, and every helper it forked
             # keeps running because nothing signals the group after the leader is reaped.
             self._release_tree(proc.pid)
+            self._close_transport(proc)
             # Even a child that never delivers EOF must not leave the reader,
             # watcher and stderr tasks running after shutdown.
             await self._cancel_tasks()
@@ -1854,6 +1858,7 @@ class PluginWorker:
                         with contextlib.suppress(Exception):
                             await asyncio.wait_for(proc.wait(), timeout=1.0)
                             code = proc.returncode
+                        self._close_transport(proc)
                         self.last_error = f"crash:{code}"
                         # The stderr drain task is asynchronous and may still be behind
                         # the pipe's EOF, so give it a moment: the traceback explaining
@@ -1928,6 +1933,9 @@ class PluginWorker:
             finally:
                 self._active = None
 
+    # Shared with the one-shot path in isolation.py; see close_process_transport.
+    _close_transport = staticmethod(close_process_transport)
+
     async def _abort(self, reason: str) -> None:
         proc = self._proc
         if proc is None:
@@ -1943,6 +1951,7 @@ class PluginWorker:
         # ``_kill_tree`` only signals while the leader is alive; helpers forked before
         # the abort survive it (S-PLUG-02).
         self._release_tree(proc.pid)
+        self._close_transport(proc)
         if self._frames is not None:
             self._close_frames(self._frames)
 

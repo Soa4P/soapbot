@@ -69,6 +69,7 @@ async def test_an_http_server_is_not_called_onebot() -> None:
         results = await scan_ports([port])
     finally:
         httpd.shutdown()
+        httpd.server_close()
 
     assert results[0]["kind"] == "http"
 

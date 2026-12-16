@@ -353,8 +353,9 @@ def check_csp() -> list[Finding]:
             )
             continue
         values = match.group(1).split()
-        # `'self'` and `data:` are fine. A bare `*` or a scheme wildcard (`https:`) is not:
-        # both make the directive allow every origin.
+        # `'self'` is fine. A bare `*` or a scheme wildcard (`https:`) is not: both make the
+        # directive allow every origin. `data:` stays out of this wildcard check because it
+        # is legitimate in img-src; script-src is checked for it separately below.
         bad = [v for v in values if v == "*" or (v.endswith(":") and not v.startswith("data:"))]
         findings.append(
             Finding(
@@ -364,6 +365,21 @@ def check_csp() -> list[Finding]:
                 f"{directive} {' '.join(values)}",
             )
         )
+
+    script = re.search(r"script-src\s+([^;]+)", csp)
+    script_values = script.group(1).split() if script else []
+    # `data:` and `blob:` stay honoured in script-src even when a nonce is present
+    # (CSP Level 3), so a nonce gives zero protection there (CVE-2026-95626 class).
+    # `data:` is only acceptable in img-src, never for executable script.
+    script_schemes = [v for v in script_values if v.lower() in ("data:", "blob:")]
+    findings.append(
+        Finding(
+            not script_schemes,
+            "csp.script-scheme",
+            "script-src 不得包含 data:/blob:" if script_schemes else "script-src 不含 data:/blob:",
+            f"script-src {' '.join(script_values) or '(absent)'}",
+        )
+    )
 
     connect = re.search(r"connect-src\s+([^;]+)", csp)
     allowed = connect.group(1).split() if connect else []

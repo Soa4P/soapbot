@@ -276,6 +276,23 @@ def _kill_tree(proc: asyncio.subprocess.Process) -> None:
         proc.kill()
 
 
+def close_process_transport(proc: asyncio.subprocess.Process) -> None:
+    """Close a retired child's pipes while the event loop is still running.
+
+    Reaping a child does not close its transport. A child that died without its
+    stdin pipe seeing EOF leaves the transport for ``__del__`` to close later,
+    often after the loop has closed ("Event loop is closed"): one leaked pipe per
+    crash, abort, restart or one-shot call. ``asyncio.subprocess.Process`` has no
+    public close, so this uses ``_transport``; ``close()`` is idempotent and only
+    kills a child that is somehow still running.
+    """
+    transport = getattr(proc, "_transport", None)
+    if transport is None:
+        return
+    with contextlib.suppress(Exception):
+        transport.close()
+
+
 def kill_group_after_exit(pid: int) -> None:
     """SIGKILL the process group led by ``pid``, even after the leader was reaped.
 
@@ -795,6 +812,17 @@ class IsolatedRunner:
             ) from exc
         except OSError as exc:  # pragma: no cover - platform dependent
             raise IsolationError(f"plugin I/O failed: {type(exc).__name__}") from exc
+        finally:
+            # Every exit — reply, crash, timeout — must reap the child before dropping
+            # it. An unreaped child surfaces later as "subprocess N is still running"
+            # when the Popen is collected (attributed to whatever test runs then), and
+            # as an orphan in production. Then its pipes must not wait for garbage
+            # collection either.
+            if proc.returncode is None:
+                _kill_tree(proc)
+                with contextlib.suppress(Exception):
+                    await asyncio.wait_for(proc.wait(), timeout=1.0)
+            close_process_transport(proc)
 
         # The success path used to contain nothing that signalled the group: the child
         # answered, exited 0, and any helper it forked kept running — once per call, for
