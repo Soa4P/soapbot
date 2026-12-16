@@ -4368,6 +4368,12 @@
           "name": "UpdatePilot 1.4.15（release notes 预检失败按约定返回 None；mypy 清零）",
           "status": "done",
           "note": "2026-12-15：updatepilot PR #21（791ad1a）。github_latest_release_notes 约定失败返回 None，但未捕获主机名预检抛出的 RegistryError（RuntimeError 子类；DNS 失败/非公网地址），现补入 except；两处 _opener_for 调用前补 hostname 判空（github_action_latest 仍抛 RegistryError）。planner 调用方原已 except RegistryError 兜底，实际影响仅为 PR 正文缺 changelog 摘录，低危。mypy 7→0（versions.py 补 assert、egress.py 声明运行时属性类型，运行时行为不变）。新增 tests/test_release_notes_dns.py 3 项（真实预检，仅打桩 getaddrinfo）；updatepilot pytest 156 passed/1 skipped，CI 4/4 通过。遗留：__init__.__version__ 仍为 1.4.8（无引用，下次发 release 对齐）；updatepilot CI 不跑 mypy。主程序基线 3294/31 不变。"
+        },
+        {
+          "id": "a27-t31",
+          "name": "插件仓维护脚本两处行为缺陷；UpdatePilot CI 加 mypy、__version__ 对齐（收口 a27-t30 遗留）",
+          "status": "done",
+          "note": "2026-12-16：soapbot-plugins PR #34（44e4f1d）：smoke_validate.py 的 --host-import 原先只检查可导入、加载写死 soapbot.*，现按前缀 importlib 导入宿主模块，打印宿主名称/版本/路径，宿主导入失败 exit 2；fix_description.py 由先写后校验改为先过宿主 parse_manifest 再写盘，--dry-run 同校验；ruff F401/F841 清零（全规则仅剩原有的有意全捕获 BLE001）；CI 5 项通过、assets 跳过。updatepilot PR #22（c14e0bd）：CI 四种组合跑 mypy，dev extras 补 mypy 与 types-PyYAML（干净环境缺存根时报 2 错）。updatepilot PR #23（e36078e）：__version__ 改从 importlib.metadata 读取、未安装回退 0+unknown，新增 tests/test_version.py 2 项；本地装包跑测试被客户端安全规则拦截，未在本地执行，以 CI 4/4 为准。主程序无代码改动，基线 3294/31 不变，无需部署。"
         }
       ],
       "goal": "把用户拍板的两项增量落成可验收的交付物，而不是继续挂在待拍板清单里"
