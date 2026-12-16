@@ -293,7 +293,8 @@ async def write_settings(
         # that is unambiguously the intended shape, and it catches the common mistake
         # of sending "true" (a string) where a bool is expected — which pydantic would
         # otherwise accept and write back as a quoted value.
-        if isinstance(settings.model_fields[name].default, bool) and not isinstance(value, bool):
+        declared = type(settings).model_fields[name].default
+        if isinstance(declared, bool) and not isinstance(value, bool):
             raise HTTPException(status_code=400, detail=f"{name} must be a boolean")
         candidates[name] = value
         updates[env_key] = _format_value(value)
