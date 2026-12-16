@@ -10,6 +10,24 @@
 
 ## [Unreleased]
 
+### 修复：插件仓两个维护脚本的行为缺陷；UpdatePilot CI 加 mypy、`__version__` 与 pyproject 对齐
+
+- **soapbot-plugins（独立仓库）PR #34（`44e4f1d`）**：ruff 的 F401/F841 告警对应两处真实问题。
+  `scripts/smoke_validate.py` 的 `--host-import` 名不副实：导入结果没有被使用，加载插件的模块
+  写死为 `soapbot.*`。现在按这个前缀用 `importlib` 导入 `plugins.dispatch`、`plugins.loader`、
+  `plugins.supervisor` 与 `security.audit`，开跑前打印宿主的名称、版本与路径；宿主导入失败时
+  开跑前报一次并 exit 2（原先逐个插件报 `ModuleNotFoundError` 并 exit 1）。默认值仍为 soapbot，
+  CI 的 Smoke 步骤不传该参数，冒烟行为不变。`scripts/fix_description.py` 原先先写 manifest
+  再校验，校验失败时宿主不接受的内容已经落盘；现在先跑宿主的 `parse_manifest`，通过才写文件，
+  `--dry-run` 走同一校验。插件包、索引与签名均未改动。
+- **UpdatePilot（独立仓库）PR #22（`c14e0bd`）**：CI 在 ubuntu/windows × 3.10/3.12 四种组合上
+  运行 `mypy updatepilot`；dev extras 补 `mypy>=1.10` 与 `types-PyYAML>=6.0`（缺少存根时，
+  干净环境下 mypy 报 2 个错）。`constraints.txt` 只钉 action 运行时依赖，不动。
+- **UpdatePilot PR #23（`e36078e`）**：`__version__` 改为从 `importlib.metadata` 读取（原先停在
+  1.4.8，而发版只改 pyproject），未安装的源码树回退为 `0+unknown`；新增 `tests/test_version.py`
+  2 项，钉住与 pyproject 一致以及回退路径。这一项本地未跑测试，以 CI 4/4 通过为准。
+- 主程序代码与本机 3294 passed / 31 skipped 基线不变，无需重新部署。
+
 ### 修复：UpdatePilot 1.4.15（release notes 预检失败按约定返回 None）
 
 - **UpdatePilot（独立仓库）1.4.15**：`github_latest_release_notes` 约定失败只返回 None，
