@@ -54,6 +54,7 @@ readable, because the double-submit check needs the page to echo its value in a
 header. Two values, not one: echoing the session cookie itself would put the
 credential back into script-reachable space."""
 
+
 def _new_login_limiter() -> SlidingWindowLimiter:
     """Five attempts per five minutes per client address.
 
@@ -216,8 +217,45 @@ def _client_host(request: Request) -> str:
     return (client.host if client else "") or ""
 
 
+#: Headers a reverse proxy adds when it relays a request on someone else's behalf.
+#: Any one of them means the TCP peer is the proxy, not the party making the request.
+_FORWARDING_HEADERS = (
+    "forwarded",
+    "x-forwarded-for",
+    "x-forwarded-host",
+    "x-forwarded-proto",
+    "x-real-ip",
+)
+
+
+def _relayed_by_a_proxy(request: Request) -> bool:
+    """Whether a proxy relayed this request (follow-up to S-AUTH-10).
+
+    uvicorn only rewrites ``scope["client"]`` from ``X-Forwarded-For`` when the proxy
+    sets that header. A same-host nginx that omits it makes every public request look
+    like it came from 127.0.0.1, and the credential-less loopback path is then guarded
+    by the Host check alone: a check that a proxied domain passes by design, since the
+    domain has to be in ``SOAPBOT_TRUSTED_HOSTS``.
+
+    No legitimate local client sends these headers, so if any of them is present the
+    request came through a relay and has to bring a credential. A request stand-in with
+    no header mapping counts as not relayed, the same as before this check existed.
+    """
+    headers = getattr(request, "headers", None)
+    if headers is None:
+        return False
+    return any(headers.get(name) for name in _FORWARDING_HEADERS)
+
+
 def is_loopback(request: Request) -> bool:
-    return _client_host(request) in _LOOPBACK_HOSTS
+    """A local peer that is not relaying for someone else.
+
+    Both halves matter: the address says the socket is local, the absence of
+    forwarding headers says the caller is too.
+    """
+    if _client_host(request) not in _LOOPBACK_HOSTS:
+        return False
+    return not _relayed_by_a_proxy(request)
 
 
 #: Names that unambiguously mean "this machine" in a ``Host`` header. Deliberately not
