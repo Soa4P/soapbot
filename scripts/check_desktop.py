@@ -287,7 +287,6 @@ def _capability_payloads() -> tuple[list[dict], list[Path], str]:
     return payloads, files, ""
 
 
-
 @dataclass
 class Finding:
     ok: bool
@@ -348,7 +347,9 @@ def check_csp() -> list[Finding]:
         match = re.search(rf"{directive}\s+([^;]+)", csp)
         if not match:
             findings.append(
-                Finding(False, "csp.directive", f"CSP 缺少 {directive}", _line_of(_text(CONF), "csp"))
+                Finding(
+                    False, "csp.directive", f"CSP 缺少 {directive}", _line_of(_text(CONF), "csp")
+                )
             )
             continue
         values = match.group(1).split()
@@ -487,9 +488,7 @@ def check_updater() -> list[Finding]:
         and "update_status" in page
     )
     entry_ok = 'id="check-update"' in shell_page and "open_updater" in shell_script
-    timeouts_ok = (
-        ".timeout(" in main and ".connect_timeout(" in main and ".read_timeout(" in main
-    )
+    timeouts_ok = ".timeout(" in main and ".connect_timeout(" in main and ".read_timeout(" in main
     released_ok = "on_before_exit(move || stop_owned_backend(" in main
     fallback_ok = listener_result_is_checked(page)
     on_caller_thread = window_builder_calls_on_caller_thread(main)
@@ -532,7 +531,9 @@ def check_updater() -> list[Finding]:
             "updater.surface",
             "更新界面必须是独立窗口：主窗口停在面板上时没有壳页面的监听者，"
             "状态行画在那里等于没画；窗口还必须列入 capability、有页面监听状态事件",
-            _line_of(page, UPDATE_EVENT) if not surface_ok else f"窗口 {UPDATER_WINDOW}，页面 {UPDATER_PAGE}",
+            _line_of(page, UPDATE_EVENT)
+            if not surface_ok
+            else f"窗口 {UPDATER_WINDOW}，页面 {UPDATER_PAGE}",
         ),
         Finding(
             entry_ok,
@@ -830,9 +831,7 @@ def check_ipc_surface() -> Finding:
     if match is None:
         return Finding(False, "ipc.handler", "找不到 generate_handler! 注册表")
     registered = {
-        token.strip().rstrip(",")
-        for token in match.group(1).split()
-        if token.strip().rstrip(",")
+        token.strip().rstrip(",") for token in match.group(1).split() if token.strip().rstrip(",")
     }
     unknown = sorted(registered - IPC_COMMANDS)
     return Finding(
@@ -862,9 +861,7 @@ def check_ipc_windows() -> Finding:
     if match is None:
         return Finding(False, "ipc.windows", "找不到 generate_handler! 注册表")
     registered = sorted(
-        token.strip().rstrip(",")
-        for token in match.group(1).split()
-        if token.strip().rstrip(",")
+        token.strip().rstrip(",") for token in match.group(1).split() if token.strip().rstrip(",")
     )
     unguarded: list[str] = []
     for name in registered:
@@ -879,11 +876,7 @@ def check_ipc_windows() -> Finding:
     return Finding(
         ok,
         "ipc.windows",
-        (
-            f"命令没有声明调用窗口：{unguarded}"
-            if not ok
-            else "每个 IPC 命令都限定了调用窗口"
-        ),
+        (f"命令没有声明调用窗口：{unguarded}" if not ok else "每个 IPC 命令都限定了调用窗口"),
         "注册：" + ", ".join(registered),
     )
 
@@ -939,15 +932,14 @@ def check_remote_ipc_origins() -> Finding:
     payloads, files, error = _capability_payloads()
     if error:
         problems.append(error)
-    for payload, path in zip(payloads, files):
+    for payload, path in zip(payloads, files, strict=False):
         if "remote" in payload or "urls" in payload:
             problems.append(f"{_rel(path)} 含 remote/urls（远程 origin 授权）")
     return Finding(
         not problems,
         "ipc.remote_origins",
         "；".join(problems) if problems else "没有远程 IPC 授权（只有本地窗口）",
-        "capabilities："
-        + ", ".join(sorted({w for p in payloads for w in p.get("windows", [])})),
+        "capabilities：" + ", ".join(sorted({w for p in payloads for w in p.get("windows", [])})),
     )
 
 

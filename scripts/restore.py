@@ -35,8 +35,13 @@ def restore(
     data_dir: Path,
     config_dir: Path,
     with_config: bool = True,
+    allow_unverified: bool = False,
 ) -> dict:
     """Compatibility wrapper: the pre-convergence entry point, same arguments.
+
+    ``allow_unverified`` is passed through unchanged: it skips only the ``.sha256``/HMAC
+    sidecar layer. The manifest digests, traversal checks and ``PRAGMA integrity_check``
+    still run.
 
     Returns the old report shape (``files``/``schema_version``/``verified``), which is a
     subset of what the package returns — the extra keys are additive.
@@ -46,6 +51,7 @@ def restore(
         Path(data_dir),
         config_dir=Path(config_dir),
         with_config=with_config,
+        allow_unverified=allow_unverified,
     )
     return {
         "files": report["files"],
@@ -68,6 +74,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="只恢复数据库，不动配置文件（配置由部署系统管理时使用）",
     )
+    parser.add_argument(
+        "--allow-unverified",
+        action="store_true",
+        help="缺少 .sha256/HMAC 校验文件时仍然恢复（旧备份或主密钥已轮换时使用）；manifest 与完整性检查照常执行",
+    )
     args = parser.parse_args(argv)
 
     data_arg, config_arg = args.data_dir, args.config_dir
@@ -85,6 +96,7 @@ def main(argv: list[str] | None = None) -> int:
             Path(data_arg),
             config_dir=Path(config_arg),
             with_config=not args.no_config,
+            allow_unverified=args.allow_unverified,
         )
     except BackupError as exc:
         print(f"恢复失败：{exc}")
