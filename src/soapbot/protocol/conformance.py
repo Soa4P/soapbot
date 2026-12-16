@@ -119,10 +119,10 @@ async def run_conformance(
     """Run every check against ``url``. Never raises for a failed check."""
     report = ConformanceReport(url=url)
 
-    async def check(name: str, coro: Any) -> None:
+    async def check(name: str, coro: Any, *, timeout: float = 30) -> None:
         expected = EXPECTED.get(name, "")
         try:
-            detail = await asyncio.wait_for(coro, timeout=30)
+            detail = await asyncio.wait_for(coro, timeout=timeout)
             report.checks.append(Check(name, "pass", str(detail or ""), expected))
         except AssertionError as exc:
             report.checks.append(Check(name, "fail", str(exc), expected))
@@ -391,12 +391,18 @@ async def run_conformance(
         try:
             await ws.send(json.dumps(contract.build_hello()))
             contract.parse_hello_ok(contract.parse_frame(await ws.recv()))
-            deadline = asyncio.get_running_loop().time() + wait_event
-            while asyncio.get_running_loop().time() < deadline:
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + wait_event
+            while (remaining := deadline - loop.time()) > 0:
+                # Bounded by the deadline itself: an end that sends nothing must fail
+                # with this check's message, not hang until the outer check timeout.
                 try:
-                    frame = contract.parse_frame(await ws.recv())
+                    raw = await asyncio.wait_for(ws.recv(), timeout=remaining)
+                except TimeoutError:
+                    break
                 except ConnectionClosed as exc:
                     raise AssertionError(f"connection closed while waiting: {exc.code}") from exc
+                frame = contract.parse_frame(raw)
                 if frame.get("type") != "event" or frame.get("event") != "message":
                     continue
                 seq, message = contract.parse_message_event(frame)
@@ -439,7 +445,9 @@ async def run_conformance(
             )
         )
     if wait_event > 0:
-        await check("events.message_delivery", event_delivery())
+        # The operator's wait is the budget; the default 30s would cut a longer wait
+        # short (the documented ``--wait-event 30`` hit it exactly).
+        await check("events.message_delivery", event_delivery(), timeout=wait_event + 10)
     else:
         report.checks.append(
             Check(
