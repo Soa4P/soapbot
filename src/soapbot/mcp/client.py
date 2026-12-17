@@ -32,7 +32,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from soapbot import __version__
-from soapbot.core.proc_env import sanitize_env
+from soapbot.core.proc_env import close_process_transport, sanitize_env
 from soapbot.security.audit import get_audit_log
 from soapbot.security.injection import scrub_schema, scrub_tool_text
 
@@ -142,16 +142,21 @@ class McpClient:
 
     # ------------------------------------------------------------------ lifecycle
     async def _ensure_started(self) -> None:
-        if self._proc is not None and self._proc.returncode is None:
-            # A ``None`` return code does not prove the child is usable: asyncio only
-            # sets it once the watcher has reaped the process, so a child that died a
-            # moment ago still looks alive here. Writing to it then raises
-            # ``ConnectionResetError`` from the transport — not an ``McpError`` — and
-            # that used to escape every ``except McpError`` up the stack. The pipe is
-            # the honest liveness signal: if stdin is closed, restart.
-            if self._proc.stdin is not None and not self._proc.stdin.is_closing():
-                return
-            self._proc = None
+        old_proc = self._proc
+        # A ``None`` return code does not prove the child is usable: asyncio only sets it
+        # once the watcher has reaped the process, so a child that died a moment ago
+        # still looks alive here. Writing to it then raises ``ConnectionResetError`` from
+        # the transport — not an ``McpError`` — and that used to escape every
+        # ``except McpError`` up the stack. The pipe is the honest liveness signal: if
+        # stdin is closed, restart.
+        if (
+            old_proc is not None
+            and old_proc.returncode is None
+            and old_proc.stdin is not None
+            and not old_proc.stdin.is_closing()
+        ):
+            return
+        self._proc = None
 
         command = self.server.command
         if not command:
@@ -169,6 +174,11 @@ class McpClient:
         # stderr. The old reader is stopped first: it can otherwise append one more
         # chunk after the reset and reintroduce exactly the leak this prevents.
         await self._stop_stderr()
+        if old_proc is not None:
+            # A dropped reference is not cleanup: reap the dead child and close its
+            # pipes now, instead of leaving the transport to ``__del__`` (possibly on
+            # a closed loop) and a still-running server as an orphan.
+            await self._discard_process(old_proc)
         self._stderr_tail = b""
 
         # An MCP server is third-party code, so it gets the same allowlist a plugin
@@ -388,17 +398,21 @@ class McpClient:
         with contextlib.suppress(asyncio.CancelledError, Exception):
             await task
 
-    async def close(self) -> None:
-        proc, self._proc = self._proc, None
-        await self._stop_stderr()
-        if proc is None:
-            return
+    async def _discard_process(self, proc: asyncio.subprocess.Process) -> None:
+        """Terminate, reap and close a child we are dropping.
+
+        Used by :meth:`close` and by the restart paths that replace a dead or broken
+        server. Closing the transport is what keeps its pipes out of ``__del__``;
+        reaping is what keeps a still-running server from becoming an orphan.
+        """
         if proc.returncode is None:
-            proc.terminate()
+            with contextlib.suppress(ProcessLookupError, OSError):
+                proc.terminate()
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(proc.wait(), timeout=3.0)
             if proc.returncode is None:  # pragma: no cover - stubborn child
-                proc.kill()
+                with contextlib.suppress(ProcessLookupError, OSError):
+                    proc.kill()
                 with contextlib.suppress(asyncio.TimeoutError):
                     await asyncio.wait_for(proc.wait(), timeout=3.0)
         # Reap the pipes as well. Leaving them open makes CPython print "Exception
@@ -406,6 +420,14 @@ class McpClient:
         # a traceback on a clean shutdown, which reads like a crash in a deployment log.
         with contextlib.suppress(Exception):
             await proc.communicate()
+        close_process_transport(proc)
+
+    async def close(self) -> None:
+        proc, self._proc = self._proc, None
+        await self._stop_stderr()
+        if proc is None:
+            return
+        await self._discard_process(proc)
 
     # -------------------------------------------------------------------- protocol
     async def _send(self, payload: dict[str, Any]) -> None:
@@ -422,6 +444,8 @@ class McpClient:
             # must report "this server is down", not crash the endpoint.
             self.last_error = "connection lost"
             self._proc = None
+            await self._stop_stderr()
+            await self._discard_process(proc)
             raise McpError(f"server {self.server.name} is not running: {exc}") from exc
 
     async def _notify(self, method: str, params: dict[str, Any]) -> None:

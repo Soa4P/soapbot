@@ -10,6 +10,17 @@
 
 ## [Unreleased]
 
+### 修复：MCP 客户端在服务端失效/重启时回收旧子进程并关闭管道 transport
+
+- **原来的错误表现**：`mcp/client.py` 在发现 stdin 已关闭（`_ensure_started`）或写管道失败（`_send`）时，
+  只把 `self._proc = None`；旧子进程的管道 transport 留给 `__del__`（可能在事件循环关闭后触发），
+  仍在运行的服务进程也可能成为孤儿。`close()` 里的 terminate/wait/communicate 逻辑也没有复用到这些路径。
+- 把 `close_process_transport` 提到 `core/proc_env.py`（插件隔离与 MCP 共享）；`McpClient` 新增
+  `_discard_process`（terminate → 3s wait → 必要时 kill → `communicate()` 收管道 → 关闭 transport），
+  `close()`、`_ensure_started` 替换旧进程、`_send` 失败三条路径都走它。
+- `tests/test_mcp_wiring.py` 新增 1 项（16 → 17）：杀掉服务进程后下一次请求启动新进程，并断言旧
+  transport 已关闭；`docs/delivery-readiness-v2.md` 计数同步。在 `-W error::ResourceWarning` 下 17 passed。
+
 ### 安全：桌面 CSP 门禁禁止 script-src 携带 data:/blob:
 
 - **原来的错误表现**：`scripts/check_desktop.py::check_csp` 把所有指令里的 `data:` 都当作
