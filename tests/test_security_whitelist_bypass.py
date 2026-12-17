@@ -319,9 +319,10 @@ async def test_owner_can_read_knowledge(wired, provider_router, db, mock_llm) ->
         # Query a term that actually occurs in the document *body*: FTS5 indexes
         # content, not the document title.
         await push(server, "/kb 生产环境")
-        for _ in range(150):
-            if server.sent_messages():
-                break
+        # A slow shared Windows runner took longer than the old fixed 3 s window once
+        # (PR #248, then green on rerun); give the command response real headroom.
+        deadline = asyncio.get_running_loop().time() + 10.0
+        while not server.sent_messages() and asyncio.get_running_loop().time() < deadline:
             await asyncio.sleep(0.02)
 
         assert SECRET in server.last_sent_text()
