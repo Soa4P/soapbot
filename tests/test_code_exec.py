@@ -82,8 +82,15 @@ def test_a_missing_runtime_fails_closed(monkeypatch) -> None:
 
 
 def test_a_completed_run_returns_metadata_not_the_code(monkeypatch) -> None:
+    closed: list[bool] = []
+
+    class _Transport:
+        def close(self) -> None:
+            closed.append(True)
+
     class _Proc:
         returncode = 0
+        _transport = _Transport()
 
         async def communicate(self, payload: bytes):
             assert payload == b"input"
@@ -109,6 +116,7 @@ def test_a_completed_run_returns_metadata_not_the_code(monkeypatch) -> None:
     assert body["exit_code"] == 0
     assert body["stdout"] == "hello\n"
     assert body["truncated"] is False
+    assert closed == [True], "the finished container process must have its transport closed"
 
 
 def test_the_registry_filters_and_dispatches_builtins() -> None:

@@ -18,10 +18,14 @@ rather than decoration.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from fastapi.routing import APIRoute
 
 from soapbot.api import auth as auth_module
 from soapbot.app import create_app
+
+ROOT = Path(__file__).resolve().parents[1]
 
 #: Routes that are deliberately reachable without a credential, each with the reason a
 #: reader needs to judge whether it should still be there. Adding an entry is the point
@@ -119,6 +123,23 @@ def test_the_public_list_has_no_stale_entries() -> None:
     stale = sorted(key for key in PUBLIC if key not in existing)
 
     assert not stale, f"PUBLIC names routes that do not exist: {stale}"
+
+
+def test_no_security_code_reads_the_host_rebuilt_url() -> None:
+    """Auth/logging must use the raw ASGI scope path, not a URL rebuilt from Host.
+
+    ``request.url.path``/``hostname`` follow the unvalidated Host header (BadHost,
+    CVE-2026-48710); the router matches on ``scope["path"]``. Even for log fields the
+    two can disagree, so the codebase keeps zero reads of the rebuilt components.
+    """
+    needles = ("request.url.path", "request.url.hostname", "request.url.host")
+    hits: list[str] = []
+    for path in (ROOT / "src" / "soapbot").rglob("*.py"):
+        text = path.read_text(encoding="utf-8", errors="replace")
+        for needle in needles:
+            if needle in text:
+                hits.append(f"{path.relative_to(ROOT).as_posix()}: {needle}")
+    assert not hits, f"rebuilt request.url components used in security paths: {sorted(hits)}"
 
 
 def test_the_detector_separates_guarded_from_unguarded_routes() -> None:

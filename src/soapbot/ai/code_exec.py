@@ -24,6 +24,7 @@ import time
 import uuid
 from typing import Any, ClassVar
 
+from soapbot.core.proc_env import close_process_transport
 from soapbot.security.principal import Role
 
 logger = logging.getLogger(__name__)
@@ -167,6 +168,7 @@ class CodeRunTool:
                     proc.kill()
                 with contextlib.suppress(Exception):
                     await proc.wait()
+                close_process_transport(proc)
             # The container may outlive the client; kill it by name. Best effort:
             # --rm removes it if it did exit.
             with contextlib.suppress(Exception):
@@ -175,7 +177,10 @@ class CodeRunTool:
                     stdout=asyncio.subprocess.DEVNULL,
                     stderr=asyncio.subprocess.DEVNULL,
                 )
-                await asyncio.wait_for(kill.wait(), timeout=5)
+                try:
+                    await asyncio.wait_for(kill.wait(), timeout=5)
+                finally:
+                    close_process_transport(kill)
             return json.dumps(
                 {
                     "exit_code": None,
@@ -187,9 +192,16 @@ class CodeRunTool:
                 ensure_ascii=False,
             )
         finally:
-            if proc is not None and proc.returncode is None:
-                with contextlib.suppress(Exception):
-                    proc.kill()
+            if proc is not None:
+                try:
+                    if proc.returncode is None:
+                        with contextlib.suppress(Exception):
+                            proc.kill()
+                        with contextlib.suppress(Exception):
+                            await asyncio.wait_for(proc.wait(), timeout=5.0)
+                finally:
+                    # Every exit path must close the pipes while the loop is alive.
+                    close_process_transport(proc)
 
         duration_ms = int((time.monotonic() - started) * 1000)
         logger.info(
