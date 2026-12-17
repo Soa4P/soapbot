@@ -63,7 +63,12 @@ from typing import Any
 from soapbot.config import settings
 from soapbot.core.exec_paths import system_tool
 from soapbot.core.jsonguard import JsonTooDeepError, check_depth
-from soapbot.core.proc_env import SAFE_ENV_KEYS, SAFE_ENV_PREFIX, sanitize_env
+from soapbot.core.proc_env import (
+    SAFE_ENV_KEYS,
+    SAFE_ENV_PREFIX,
+    close_process_transport,
+    sanitize_env,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -274,23 +279,6 @@ def _kill_tree(proc: asyncio.subprocess.Process) -> None:
             os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
     with SuppressProcessLookup():
         proc.kill()
-
-
-def close_process_transport(proc: asyncio.subprocess.Process) -> None:
-    """Close a retired child's pipes while the event loop is still running.
-
-    Reaping a child does not close its transport. A child that died without its
-    stdin pipe seeing EOF leaves the transport for ``__del__`` to close later,
-    often after the loop has closed ("Event loop is closed"): one leaked pipe per
-    crash, abort, restart or one-shot call. ``asyncio.subprocess.Process`` has no
-    public close, so this uses ``_transport``; ``close()`` is idempotent and only
-    kills a child that is somehow still running.
-    """
-    transport = getattr(proc, "_transport", None)
-    if transport is None:
-        return
-    with contextlib.suppress(Exception):
-        transport.close()
 
 
 def kill_group_after_exit(pid: int) -> None:

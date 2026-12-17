@@ -15,6 +15,8 @@ again, and drift in this direction fails open rather than closed.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import os
 
 #: Environment variables a child may see: everything needed to start an interpreter and
@@ -78,3 +80,20 @@ def sanitize_env(
     if extra:
         env.update({str(k): str(v) for k, v in extra.items()})
     return env
+
+
+def close_process_transport(proc: asyncio.subprocess.Process) -> None:
+    """Close a retired child's pipes while the event loop is still running.
+
+    Reaping a child does not close its transport. A child that died without its
+    stdin pipe seeing EOF leaves the transport for ``__del__`` to close later,
+    often after the loop has closed ("Event loop is closed"): one leaked pipe per
+    crash, abort, restart or one-shot call. ``asyncio.subprocess.Process`` has no
+    public close, so this uses ``_transport``; ``close()`` is idempotent and only
+    kills a child that is somehow still running.
+    """
+    transport = getattr(proc, "_transport", None)
+    if transport is None:
+        return
+    with contextlib.suppress(Exception):
+        transport.close()

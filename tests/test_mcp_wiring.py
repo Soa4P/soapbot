@@ -165,6 +165,25 @@ async def test_a_restart_does_not_inherit_the_previous_stderr(tmp_path: Path) ->
     await client.close()
 
 
+async def test_a_dead_child_transport_is_closed_before_the_next_start(tmp_path: Path) -> None:
+    """Replacing a dead server must reap and close its pipes, not just drop the handle."""
+    client = McpClient(_server(tmp_path))
+    try:
+        await client.list_tools()
+        old = client._proc
+        assert old is not None
+        transport = old._transport
+        old.kill()
+        await old.wait()
+
+        await client.list_tools()
+
+        assert client._proc is not None and client._proc is not old
+        assert transport.is_closing(), "restart left the dead server's transport open"
+    finally:
+        await client.close()
+
+
 async def test_missing_executable_is_a_clear_error(tmp_path: Path) -> None:
     client = McpClient(McpServer(name="x", command=("definitely-not-a-binary",), timeout=5))
     with pytest.raises(Exception, match="not found on PATH"):
