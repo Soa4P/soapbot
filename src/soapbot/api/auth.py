@@ -217,6 +217,21 @@ def _client_host(request: Request) -> str:
     return (client.host if client else "") or ""
 
 
+def _request_path(request: Request) -> str:
+    """The path the router matched, straight from the ASGI scope.
+
+    A URL rebuilt from the unvalidated Host header can disagree with the routed path
+    (the BadHost shape, CVE-2026-48710). It is only a log field here and never an
+    authorization input, but even for logs the raw scope value is the one the router
+    actually saw. Requests built without a scope (unit-test doubles) yield an empty
+    field rather than falling back to the rebuilt form.
+    """
+    scope = getattr(request, "scope", None)
+    if isinstance(scope, dict):
+        return str(scope.get("path", "") or "")
+    return ""
+
+
 #: Headers a reverse proxy adds when it relays a request on someone else's behalf.
 #: Any one of them means the TCP peer is the proxy, not the party making the request.
 _FORWARDING_HEADERS = (
@@ -407,7 +422,7 @@ def enforce_trusted_origin(request: Request) -> None:
         logger.warning(
             "blocked cross-origin request origin=%s path=%s",
             request.headers.get("Origin"),
-            request.url.path,
+            _request_path(request),
         )
         raise HTTPException(status_code=403, detail="cross-site request refused")
 
@@ -449,7 +464,7 @@ def _reject_cross_site(request: Request) -> None:
         logger.warning(
             "blocked cross-site API call origin=%s path=%s",
             request.headers.get("Origin"),
-            request.url.path,
+            _request_path(request),
         )
         raise HTTPException(status_code=403, detail="cross-site request refused")
 
@@ -502,7 +517,7 @@ def authenticate(request: Request) -> dict[str, Any]:
             kind="authz",
             action="api_access",
             outcome="deny",
-            detail=f"unauthenticated from={_client_host(request)} path={request.url.path}",
+            detail=f"unauthenticated from={_client_host(request)} path={_request_path(request)}",
         )
         raise HTTPException(
             status_code=401,
@@ -520,7 +535,7 @@ def authenticate(request: Request) -> dict[str, Any]:
             kind="authz",
             action="loopback_host",
             outcome="deny",
-            detail=f"host={request.headers.get('host', '')[:80]} path={request.url.path}",
+            detail=f"host={request.headers.get('host', '')[:80]} path={_request_path(request)}",
         )
         raise HTTPException(
             status_code=403,
@@ -531,7 +546,7 @@ def authenticate(request: Request) -> dict[str, Any]:
             kind="authz",
             action="loopback_write",
             outcome="deny",
-            detail=f"method={request.method} path={request.url.path}",
+            detail=f"method={request.method} path={_request_path(request)}",
         )
         raise HTTPException(
             status_code=401,
@@ -617,7 +632,7 @@ def require_role(minimum, *, require_credential: bool = False):
                 action="role_gate",
                 outcome="deny",
                 role=role.value,
-                detail=f"requires={minimum.value} path={request.url.path}",
+                detail=f"requires={minimum.value} path={_request_path(request)}",
             )
             raise HTTPException(status_code=403, detail="insufficient role")
         return auth

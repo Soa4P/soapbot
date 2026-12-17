@@ -10,6 +10,18 @@
 
 ## [Unreleased]
 
+### 优化：认证日志改用 ASGI 原始路径；`code.run` 子进程统一关闭 transport
+
+- **原来的错误表现**：`api/auth.py` 的审计/告警日志字段用 `request.url.path`（由未校验 Host 重建，
+  BadHost 形状），与路由器实际匹配的路径可能不一致；`code.run` 的容器子进程及超时后的
+  `docker rm -f` 清理子进程没有显式关闭 transport，异常退出时可能留给 `__del__` 或在 `finally`
+  里只 kill 不回收。
+- `auth.py` 新增 `_request_path(request)`，从 `request.scope["path"]` 取原始路径供日志使用；
+  `tests/test_route_auth.py` 新增结构门禁：`src/soapbot` 中零 `request.url.path`/`hostname`/`host` 读取。
+- `code_exec.py` 的完成、超时、异常路径都调用 `core.proc_env.close_process_transport`，超时后的
+  `kill` 清理子进程等待并关闭 transport，`finally` 中未退出进程先 kill + wait(5s) 再关闭；
+  `tests/test_code_exec.py` 断言完成路径会关闭 transport。
+
 ### 修复：MCP 客户端在服务端失效/重启时回收旧子进程并关闭管道 transport
 
 - **原来的错误表现**：`mcp/client.py` 在发现 stdin 已关闭（`_ensure_started`）或写管道失败（`_send`）时，
