@@ -35,6 +35,12 @@ class _ChatScreenState extends State<ChatScreen> {
 
   final _scroll = ScrollController();
   final List<Message> _messages = [];
+
+  /// Talk bubbles whose POST answered without naming their archived row (a
+  /// refusal, or an older backend). The next in-order read replaces each with
+  /// the row it archived; a failed read is retried by reading again, never by
+  /// resending.
+  final List<Message> _settled = [];
   Timer? _timer;
   int _cursor = 0;
   bool _loading = true;
@@ -94,37 +100,114 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
+  bool _hasRow(int id) => _messages.any((m) => m.id == id);
+
+  /// Add one archived row in server-id order; pending bubbles (negative ids) stay
+  /// at the tail. False when the row is already shown: a note arrives as a receipt
+  /// and again on the poll, and it must render once.
+  bool _insertArchived(Message row) {
+    if (_hasRow(row.id)) return false;
+    var at = _messages.length;
+    while (at > 0 && _messages[at - 1].id > row.id) {
+      at -= 1;
+    }
+    _messages.insert(at, row);
+    return true;
+  }
+
+  /// [row] is the archive copy of a talk bubble whose POST already answered: drop
+  /// that bubble so the archived row is its only copy. Oldest first and by
+  /// content, so two sends of the same text each give way to their own row.
+  void _consumeSettled(Message row) {
+    if (row.role != 'user') return;
+    final content = row.content.trim();
+    final at = _settled.indexWhere((m) => m.content == content);
+    if (at < 0) return;
+    final id = _settled.removeAt(at).id;
+    _messages.removeWhere((m) => m.id == id);
+  }
+
+  /// The archived row for a talk bubble sent while the read stood at [readBefore].
+  ///
+  /// The server archives a turn before it answers the POST, so a read can deliver
+  /// that row first. A bubble settling after its own row is already on screen must
+  /// not be registered for a later swap, or both would stay.
+  Message? _archiveCopy(String content, int readBefore) {
+    for (final message in _messages) {
+      if (message.id > readBefore && message.role == 'user' && message.content.trim() == content) {
+        return message;
+      }
+    }
+    return null;
+  }
+
+  /// Apply rows from an in-order read (the poll, or the sync after a POST) and
+  /// return how many were new. Must run inside `setState`.
+  ///
+  /// Only this moves [_cursor]. A single receipt never does: it can be newer than
+  /// rows the read has not delivered yet, and a cursor jumped past them would hide
+  /// them until the screen was reopened.
+  int _applyRead(List<Message> rows) {
+    var added = 0;
+    for (final row in rows) {
+      // Already read: a poll that started earlier can answer after a newer one.
+      if (row.id <= 0 || row.id <= _cursor) continue;
+      _cursor = row.id;
+      _consumeSettled(row);
+      if (_insertArchived(row)) added += 1;
+    }
+    return added;
+  }
+
+  /// Read the tail once and apply it. Rethrows whatever the transport throws: what
+  /// a failed read means is the caller's to decide, because it never means the
+  /// send failed.
+  Future<int> _syncTail() async {
+    final page = await widget.api.messages(widget.session.sessionKey, afterId: _cursor);
+    var added = 0;
+    if (mounted) setState(() => added = _applyRead(page.messages));
+    return added;
+  }
+
   Future<void> _poll() async {
     if (_loading || _sending) return;
     try {
       final page = await widget.api.messages(widget.session.sessionKey, afterId: _cursor);
       if (!mounted || page.messages.isEmpty) return;
-      setState(() {
-        for (final row in page.messages) {
-          if (row.id > _cursor) {
-            _messages.add(row);
-            _cursor = row.id;
-          }
-        }
-      });
-      _scrollToEnd();
-    } on ApiException {
+      var added = 0;
+      setState(() => added = _applyRead(page.messages));
+      if (added > 0) _scrollToEnd();
+    } catch (_) {
       // A failed poll is not worth a banner: the next tick replays the same cursor.
+      // Raw transport errors are caught here too — a flaky link must not turn a
+      // two-second tick into an unhandled exception.
     }
   }
 
   Future<void> _loadEarlier() async {
     if (_loadingEarlier || _messages.isEmpty) return;
+    // The oldest archived row, not `_messages.first`: a pending bubble is negative
+    // and would be sent as a cursor.
+    Message? first;
+    for (final message in _messages) {
+      if (message.id > 0) {
+        first = message;
+        break;
+      }
+    }
+    if (first == null) return;
     setState(() => _loadingEarlier = true);
     final heightBefore = _scroll.hasClients ? _scroll.position.maxScrollExtent : 0.0;
     try {
       final page = await widget.api.messages(
         widget.session.sessionKey,
-        beforeId: _messages.first.id,
+        beforeId: first.id,
       );
       if (!mounted) return;
       setState(() {
-        _messages.insertAll(0, page.messages);
+        for (final row in page.messages) {
+          _insertArchived(row);
+        }
         _hasOlder = page.hasOlder;
       });
       if (!_scroll.hasClients) return;
@@ -159,33 +242,73 @@ class _ChatScreenState extends State<ChatScreen> {
       builder: (_) => const NoteSheet(),
     );
     if (text == null || !mounted) return;
+    await _saveNote(text);
+  }
+
+  Future<void> _saveNote(String text) async {
+    final readBefore = _cursor;
     setState(() => _saving = true);
     try {
       final note = await widget.api.note(widget.session.sessionKey, text);
       if (!mounted) return;
-      setState(() {
-        _messages.add(note);
-        if (note.id > _cursor) _cursor = note.id;
-      });
+      // The receipt is the archived row. The poll may have delivered it already,
+      // and it says nothing about what the poll has read: add it once, and never
+      // move the cursor by it.
+      setState(() => _insertArchived(note));
       _scrollToEnd();
-    } on ApiException catch (err) {
-      if (mounted) setState(() => _error = err.message);
+    } catch (err) {
+      if (!mounted) return;
+      setState(() => _error = err is ApiException ? err.message : err.toString());
+      await _restoreNote(text, readBefore);
     } finally {
       if (mounted) setState(() => _saving = false);
     }
   }
 
+  /// The sheet closed when the note was submitted, so a failed save has to put the
+  /// text back — otherwise the note is simply gone.
+  ///
+  /// The outcome may be unknown (a request can fail after the server archived it),
+  /// so the tail is read first: when a copy of the note is already in the archive,
+  /// resubmitting would double it, and nothing is reopened. Otherwise the sheet
+  /// reopens with the text, and saving from it retries the note.
+  Future<void> _restoreNote(String text, int readBefore) async {
+    bool isCopy(Message row) =>
+        row.id > readBefore && row.isNote && row.content.trim() == text;
+    var archived = false;
+    try {
+      final page = await widget.api.messages(widget.session.sessionKey, afterId: readBefore);
+      if (!mounted) return;
+      setState(() => _applyRead(page.messages));
+      archived = page.messages.any(isCopy) || _messages.any(isCopy);
+    } catch (_) {
+      // The archive cannot be checked: the note is offered again, not dropped.
+    }
+    if (!mounted) return;
+    if (archived) {
+      setState(() => _error = '');
+      return;
+    }
+    final retried = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      builder: (_) => NoteSheet(initialText: text),
+    );
+    if (retried == null || !mounted) return;
+    await _saveNote(retried);
+  }
+
   Future<void> _sendTalk() async {
     final text = _talkController.text.trim();
     if (text.isEmpty || _sending) return;
+    final readBefore = _cursor;
     setState(() {
       _sending = true;
       _error = '';
     });
     _talkController.clear();
-    // Optimistic bubble: shown immediately as `sending`, then replaced by the real
-    // server rows. On a refusal it becomes `rejected`; if the request never reached
-    // the server it stays as a visible failed bubble instead of vanishing.
+    // Optimistic bubble: shown immediately as `sending`. Once the POST answers it
+    // shows that outcome, and it leaves the list only when its archive row does.
     final pendingId = -DateTime.now().millisecondsSinceEpoch;
     final optimistic = Message(
       id: pendingId,
@@ -193,79 +316,34 @@ class _ChatScreenState extends State<ChatScreen> {
       role: 'user',
       content: text,
       createdAt: DateTime.now().millisecondsSinceEpoch / 1000,
-      userName: '',
       state: DeliveryState.sending,
     );
     setState(() => _messages.add(optimistic));
     _scrollToEnd();
+    // Phase 1 — the POST. Its outcome is recorded on its own, because phase 2 (the
+    // read that follows) must never be mistaken for it: a message that was accepted
+    // stays accepted when the read fails.
+    var result = const TalkResult(reply: '');
+    var refusal = '';
+    Object? failure;
     try {
-      final reply = await widget.api.talk(text);
-      // The pipeline archived both rows (the user message and the reply), so one
-      // forward sync replaces the poll tick with the real rows in real order.
-      final page = await widget.api.messages(widget.session.sessionKey, afterId: _cursor);
-      if (!mounted) return;
-      setState(() {
-        _messages.removeWhere((m) => m.id == pendingId);
-        for (final row in page.messages) {
-          if (row.id > _cursor) {
-            _messages.add(row);
-            _cursor = row.id;
-          }
-        }
-      });
-      if (reply.isEmpty && mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('机器人没有回复'), duration: Duration(seconds: 2)),
-        );
-      }
-      _scrollToEnd();
+      result = await widget.api.talk(text);
     } on ApiException catch (err) {
-      if (!mounted) return;
       if (err.status == 429) {
-        // The pipeline refused the message and the server archived a `rejected`
-        // row for it; pull it so the timeline shows the same state everywhere.
-        try {
-          final page = await widget.api.messages(widget.session.sessionKey, afterId: _cursor);
-          if (!mounted) return;
-          setState(() {
-            _messages.removeWhere((m) => m.id == pendingId);
-            for (final row in page.messages) {
-              if (row.id > _cursor) {
-                _messages.add(row);
-                _cursor = row.id;
-              }
-            }
-          });
-        } on ApiException {
-          // degraded: the server row arrives on the next poll; keep the bubble.
-        }
-        _scrollToEnd();
+        refusal = err.message;
       } else {
-        // Network/5xx: nothing reached the server, so no server row will arrive.
-        // Mark the bubble failed instead of silently deleting it.
-        setState(() {
-          final index = _messages.indexWhere((m) => m.id == pendingId);
-          if (index >= 0) {
-            _messages[index] = Message(
-              id: pendingId,
-              sessionKey: optimistic.sessionKey,
-              role: 'user',
-              content: text,
-              createdAt: optimistic.createdAt,
-              state: DeliveryState.sendFailed,
-              reason: 'network',
-            );
-          }
-        });
+        failure = err;
       }
-      if (mounted) setState(() => _error = err.message);
     } catch (err) {
-      // Raw transport failure (socket, timeout): the request never reached the
-      // server, so the same visible outcome as a 5xx — a failed bubble, not silence.
-      if (!mounted) return;
-      final index = _messages.indexWhere((m) => m.id == pendingId);
-      if (index >= 0) {
-        setState(() {
+      failure = err;
+    }
+    if (!mounted) return;
+    if (failure != null) {
+      // Nothing reached the pipeline (network/5xx before it ran): no server row
+      // will arrive, so the bubble stays — visibly failed, not gone.
+      setState(() {
+        final index = _messages.indexWhere((m) => m.id == pendingId);
+        if (index >= 0) {
           _messages[index] = Message(
             id: pendingId,
             sessionKey: optimistic.sessionKey,
@@ -275,9 +353,57 @@ class _ChatScreenState extends State<ChatScreen> {
             state: DeliveryState.sendFailed,
             reason: 'network',
           );
-        });
+        }
+        _error = failure is ApiException ? failure.message : failure.toString();
+        _sending = false;
+      });
+      return;
+    }
+    // The POST answered, so the archive holds a row for this bubble. The receipt
+    // names it; failing that, the poll may have delivered it already (a poll that
+    // started before the send can answer after it). Either way the bubble gives
+    // way to that row now. The row does not move the cursor — rows the poll has
+    // not delivered yet may sit before it.
+    setState(() {
+      final receipt = result.message;
+      final archived = receipt != null && receipt.id > 0
+          ? receipt
+          : _archiveCopy(text, readBefore);
+      if (archived != null) {
+        _messages.removeWhere((m) => m.id == pendingId);
+        _insertArchived(archived);
+      } else {
+        // Nothing names the row yet: keep the bubble showing the outcome until the
+        // poll delivers it. A failed read is retried by reading again — resending
+        // would archive the text twice.
+        _settled.add(optimistic);
+        final index = _messages.indexWhere((m) => m.id == pendingId);
+        if (index >= 0) {
+          _messages[index] = Message(
+            id: pendingId,
+            sessionKey: optimistic.sessionKey,
+            role: 'user',
+            content: text,
+            createdAt: optimistic.createdAt,
+            state: refusal.isEmpty ? DeliveryState.ok : DeliveryState.rejected,
+            reason: refusal,
+          );
+        }
       }
-      setState(() => _error = err.toString());
+      if (refusal.isNotEmpty) _error = refusal;
+    });
+    if (refusal.isEmpty && result.reply.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('机器人没有回复'), duration: Duration(seconds: 2)),
+      );
+    }
+    // Phase 2 — the read. A failure here is not a failure of the send: the bubble
+    // keeps its outcome and the poll retries the read.
+    try {
+      final added = await _syncTail();
+      if (mounted && added > 0) _scrollToEnd();
+    } catch (_) {
+      // degraded: the next poll replays from the same cursor.
     } finally {
       if (mounted) setState(() => _sending = false);
     }

@@ -280,10 +280,17 @@ async def send_message(
             except Exception as exc:
                 logger.warning("failed to archive rejected talk message: %s", exc)
         raise HTTPException(status_code=429, detail=reason)
+    # The receipt for the client's optimistic bubble: the row the pipeline archived
+    # for this turn, shaped like a forward-read row. A client swaps its bubble for
+    # this row by server id at once instead of guessing which rows a later sync
+    # brought for it. ``None`` when the turn was not archived (collection off, or
+    # the write failed): the client then keeps its bubble until a sync delivers
+    # the row.
     return {
         "session_key": session_key,
         "reply": ctx.model_reply,
         "trace_id": event.trace_id,
+        "message": await _memory(request).find_message(session_key, event.message_id),
     }
 
 

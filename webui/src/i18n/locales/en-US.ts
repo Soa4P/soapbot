@@ -1269,6 +1269,7 @@ export default {
   'chat.talk.sending': 'Sending…',
   'chat.talk.notice': 'This is a conversation with the bot; replies stay in this session.',
   'chat.talk.refused': 'The bot did not reply',
+  'chat.note.unsaved': 'Note not saved: {text}',
   'accounts.list': 'Archive accounts',
   'accounts.username': 'Username',
   'accounts.role.title': 'Role',

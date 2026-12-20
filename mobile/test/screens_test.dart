@@ -76,8 +76,10 @@ void main() {
         if (request.method == 'POST') captured = request;
         return {'reply': 'pong', 'session_key': 'web:private:account-3'};
       });
-      final reply = await api.talk('ping');
-      expect(reply, 'pong');
+      final result = await api.talk('ping');
+      expect(result.reply, 'pong');
+      // No receipt in this answer: the turn was not archived (or an older backend).
+      expect(result.message, isNull);
       expect(captured!.url.path, '/api/chat/messages');
       expect(captured!.body, contains('ping'));
       expect(captured!.body, isNot(contains('session_key')));
@@ -217,19 +219,22 @@ void main() {
             return http.Response(jsonEncode({'talk': true}), 200, headers: headers);
           }
           if (request.url.path == '/api/chat/messages' && request.method == 'GET') {
-            // The forward sync after the 429 returns the server's rejected row.
+            // An empty first screen; the forward sync after the 429 returns the
+            // server's rejected row, archived after the read position.
+            final latest = request.url.queryParameters['latest'] == 'true';
             return http.Response(
               jsonEncode({
                 'messages': [
-                  {
-                    'id': 10,
-                    'session_key': 'web:private:account-3',
-                    'role': 'user',
-                    'content': '被拒的话',
-                    'created_at': 0,
-                    'state': 'rejected',
-                    'reason': 'abuse_rate_limited',
-                  }
+                  if (!latest)
+                    {
+                      'id': 10,
+                      'session_key': 'web:private:account-3',
+                      'role': 'user',
+                      'content': '被拒的话',
+                      'created_at': 0,
+                      'state': 'rejected',
+                      'reason': 'abuse_rate_limited',
+                    },
                 ],
               }),
               200,

@@ -1,0 +1,607 @@
+/**
+ * ChatView under out-of-order async work (audit round 6, W01–W05 and the talk path).
+ *
+ * Every case here is one request answering *after* the user moved on, or two
+ * sources — a single receipt and the in-order read — bringing the same or
+ * overlapping rows. The component is mounted against a mocked `chatApi` and a
+ * scripted EventSource; responses are held back with deferred promises, so the
+ * order they land in is the test's to choose, not the network's.
+ */
+import { flushPromises, mount } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { defineComponent, h, KeepAlive, ref } from 'vue'
+
+import type { ChatMessage, ChatMessagePage } from '@/api/client'
+
+const replace = vi.fn()
+
+/** The account's talk session; it is first in the list, so bootstrap opens it. */
+const A = 'web:private:account-3'
+/** An ordinary archive session: the note composer. */
+const B = 'qq:group:1'
+
+const chatApi = vi.hoisted(() => ({
+  surfaces: vi.fn(async () => ({ web: true, app: false, desktop: false, talk: true })),
+  me: vi.fn(async () => ({ id: 3, username: 'bob', role: 'member', sessions: [] })),
+  sessions: vi.fn(async () => ({
+    sessions: [
+      { session_key: 'web:private:account-3', message_count: 1, last_at: 0 },
+      { session_key: 'qq:group:1', message_count: 1, last_at: 0 },
+    ],
+    scope: 'member',
+  })),
+  messages: vi.fn(),
+  talk: vi.fn(),
+  note: vi.fn(),
+  streamUrl: vi.fn(() => '/api/chat/stream'),
+}))
+
+vi.mock('vue-router', () => ({
+  useRouter: () => ({ replace, push: vi.fn() }),
+}))
+
+vi.mock('@/api/client', () => ({
+  ApiError: class ApiError extends Error {
+    constructor(
+      public status: number,
+      message = 'api',
+    ) {
+      super(message)
+    }
+  },
+  chatApi,
+}))
+
+import ChatView from './ChatView.vue'
+
+/** The server stream, as a script: tests push archived rows in the order they choose. */
+class FakeEventSource {
+  static all: FakeEventSource[] = []
+  onmessage: ((event: { data: string }) => void) | null = null
+  onerror: (() => void) | null = null
+  onopen: (() => void) | null = null
+  closed = false
+
+  constructor() {
+    FakeEventSource.all.push(this)
+  }
+
+  close(): void {
+    this.closed = true
+  }
+
+  push(row: ChatMessage): void {
+    this.onmessage?.({ data: JSON.stringify(row) })
+  }
+
+  static live(): FakeEventSource[] {
+    return FakeEventSource.all.filter((stream) => !stream.closed)
+  }
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (reason: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
+const row = (
+  id: number,
+  key: string,
+  content: string,
+  role = 'user',
+  extra: Partial<ChatMessage> = {},
+): ChatMessage => ({ id, session_key: key, role, content, created_at: 0, ...extra })
+
+const page = (key: string, messages: ChatMessage[], hasOlder = false): ChatMessagePage => ({
+  session_key: key,
+  messages,
+  has_older: hasOlder,
+})
+
+async function mountView() {
+  const wrapper = mount(ChatView, { attachTo: document.body })
+  await flushPromises()
+  return wrapper
+}
+
+type View = Awaited<ReturnType<typeof mountView>>
+
+const bodies = (wrapper: View) => wrapper.findAll('.bubble__body').map((node) => node.text())
+const sessionRows = (wrapper: View) => wrapper.findAll('.sessions__row')
+const textarea = (wrapper: View) => wrapper.find('textarea')
+const mutedTags = (wrapper: View) =>
+  wrapper.findAll('.bubble__tag--muted').map((node) => node.text())
+const rejectedTags = (wrapper: View) =>
+  wrapper.findAll('.bubble__tag--rejected').map((node) => node.text())
+
+async function submit(wrapper: View, text: string): Promise<void> {
+  await textarea(wrapper).setValue(text)
+  await wrapper.find('form').trigger('submit')
+  await flushPromises()
+}
+
+/** The one stream still serving the open session. */
+function liveStream(): FakeEventSource {
+  const live = FakeEventSource.live()
+  expect(live).toHaveLength(1)
+  return live[0]!
+}
+
+describe('ChatView session switching (W01)', () => {
+  beforeEach(() => {
+    vi.stubGlobal('EventSource', FakeEventSource)
+    FakeEventSource.all.length = 0
+    localStorage.clear()
+    window.matchMedia = window.matchMedia || (() => ({ matches: false }) as MediaQueryList)
+    Element.prototype.scrollTo = Element.prototype.scrollTo || (() => {})
+    chatApi.messages.mockReset()
+    // A opens on its own row; "load earlier" answers with one older row; the forward
+    // read is empty until a test scripts it.
+    chatApi.messages.mockImplementation(
+      async (key: string, opts: { latest?: boolean; beforeId?: number; afterId?: number } = {}) => {
+        if (opts.latest) return page(key, [row(key === A ? 10 : 20, key, `${key} base`)])
+        if (opts.beforeId !== undefined) {
+          return page(key, [row(opts.beforeId - 1, key, `${key} history`)], true)
+        }
+        return { session_key: key, messages: [], next_after_id: opts.afterId ?? 0 }
+      },
+    )
+    chatApi.talk.mockReset()
+    chatApi.note.mockReset()
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.useRealTimers()
+  })
+
+  it('W01: a page that lands after the user left its session does not overwrite the open one', async () => {
+    const wrapper = await mountView()
+    const lateB = deferred<ChatMessagePage>()
+    chatApi.messages.mockImplementationOnce(() => lateB.promise)
+    await sessionRows(wrapper)[1]!.trigger('click')
+    await flushPromises()
+
+    chatApi.messages.mockResolvedValueOnce(page(A, [row(11, A, 'A new')]))
+    await sessionRows(wrapper)[0]!.trigger('click')
+    await flushPromises()
+    expect(bodies(wrapper)).toEqual(['A new'])
+
+    lateB.resolve(page(B, [row(101, B, 'B late')]))
+    await flushPromises()
+    expect(bodies(wrapper)).toEqual(['A new'])
+    expect(wrapper.find('.chat__who h2').text()).toBe('Conversation with the bot')
+    wrapper.unmount()
+  })
+
+  it('W01: an earlier page for a session just left is not prepended to the open one', async () => {
+    chatApi.messages.mockResolvedValueOnce(page(A, [row(10, A, 'A base')], true))
+    const wrapper = await mountView()
+    const earlier = deferred<ChatMessagePage>()
+    chatApi.messages.mockImplementationOnce(() => earlier.promise)
+    await wrapper.find('.chat__earlier').trigger('click')
+    await flushPromises()
+
+    chatApi.messages.mockResolvedValueOnce(page(B, [row(100, B, 'B new')]))
+    await sessionRows(wrapper)[1]!.trigger('click')
+    await flushPromises()
+    earlier.resolve(page(A, [row(9, A, 'A history')]))
+    await flushPromises()
+
+    expect(bodies(wrapper)).toEqual(['B new'])
+    wrapper.unmount()
+  })
+
+  it('W01: reopening a session wins over its own first open, even when that lands last', async () => {
+    // A → B → A. The first screen of A fails, the user hits retry, and that retry
+    // turns out to be the slowest request of all: it lands after B and after the
+    // second open of A. A stale page must not replace what is open now.
+    chatApi.messages.mockRejectedValueOnce(new Error('boom'))
+    const wrapper = await mountView()
+    expect(wrapper.find('.chat__retry').exists()).toBe(true)
+
+    const firstA = deferred<ChatMessagePage>()
+    chatApi.messages.mockImplementationOnce(() => firstA.promise)
+    await wrapper.find('.chat__retry').trigger('click')
+    await flushPromises()
+
+    chatApi.messages.mockResolvedValueOnce(page(B, [row(100, B, 'B page')]))
+    await sessionRows(wrapper)[1]!.trigger('click')
+    await flushPromises()
+    expect(bodies(wrapper)).toEqual(['B page'])
+
+    chatApi.messages.mockResolvedValueOnce(page(A, [row(12, A, 'A second')]))
+    await sessionRows(wrapper)[0]!.trigger('click')
+    await flushPromises()
+
+    firstA.resolve(page(A, [row(10, A, 'A first')]))
+    await flushPromises()
+    expect(bodies(wrapper)).toEqual(['A second'])
+    expect(wrapper.find('.chat__retry').exists()).toBe(false)
+    wrapper.unmount()
+  })
+})
+
+describe('ChatView notes: receipts versus the read (W02–W04)', () => {
+  beforeEach(() => {
+    vi.stubGlobal('EventSource', FakeEventSource)
+    FakeEventSource.all.length = 0
+    localStorage.clear()
+    window.matchMedia = window.matchMedia || (() => ({ matches: false }) as MediaQueryList)
+    Element.prototype.scrollTo = Element.prototype.scrollTo || (() => {})
+    chatApi.messages.mockReset()
+    chatApi.messages.mockImplementation(
+      async (key: string, opts: { latest?: boolean; beforeId?: number; afterId?: number } = {}) => {
+        if (opts.latest) return page(key, [row(key === A ? 10 : 20, key, `${key} base`)])
+        if (opts.beforeId !== undefined) return page(key, [], true)
+        return { session_key: key, messages: [], next_after_id: opts.afterId ?? 0 }
+      },
+    )
+    chatApi.talk.mockReset()
+    chatApi.note.mockReset()
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.useRealTimers()
+  })
+
+  /** Open B, the note session, on its base row. */
+  async function openNotes(): Promise<View> {
+    const wrapper = await mountView()
+    chatApi.messages.mockResolvedValueOnce(page(B, [row(20, B, 'B base')]))
+    await sessionRows(wrapper)[1]!.trigger('click')
+    await flushPromises()
+    expect(bodies(wrapper)).toEqual(['B base'])
+    return wrapper
+  }
+
+  it('W03: a receipt for another session does not hide what the open one delivers next', async () => {
+    const wrapper = await openNotes()
+    const receipt = deferred<{ note: ChatMessage; delivered: boolean }>()
+    chatApi.note.mockReturnValueOnce(receipt.promise)
+    await textarea(wrapper).setValue('note in B')
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+
+    // Back to A while B's note is still in flight: A is read up to its row 10.
+    chatApi.messages.mockResolvedValueOnce(page(A, [row(10, A, 'A base')]))
+    await sessionRows(wrapper)[0]!.trigger('click')
+    await flushPromises()
+    expect(bodies(wrapper)).toEqual(['A base'])
+
+    // B's receipt names row 40 — ids are global, so it is far ahead of A's rows.
+    receipt.resolve({ note: row(40, B, 'note in B', 'note'), delivered: false })
+    await flushPromises()
+    liveStream().push(row(30, A, 'A thirty'))
+    await flushPromises()
+
+    expect(bodies(wrapper)).toEqual(['A base', 'A thirty'])
+    wrapper.unmount()
+  })
+
+  it('W04: a note the stream already delivered is not shown twice by its receipt', async () => {
+    const wrapper = await openNotes()
+    const receipt = deferred<{ note: ChatMessage; delivered: boolean }>()
+    chatApi.note.mockReturnValueOnce(receipt.promise)
+    await textarea(wrapper).setValue('memo')
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+
+    liveStream().push(row(21, B, 'memo', 'note'))
+    await flushPromises()
+    receipt.resolve({ note: row(21, B, 'memo', 'note'), delivered: false })
+    await flushPromises()
+
+    expect(bodies(wrapper)).toEqual(['B base', 'memo'])
+    wrapper.unmount()
+  })
+
+  it('W04: a receipt ahead of the read does not hide the rows in between', async () => {
+    const wrapper = await openNotes()
+    const receipt = deferred<{ note: ChatMessage; delivered: boolean }>()
+    chatApi.note.mockReturnValueOnce(receipt.promise)
+    await textarea(wrapper).setValue('later')
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+    receipt.resolve({ note: row(22, B, 'later', 'note'), delivered: false })
+    await flushPromises()
+
+    // The stream replays from the read position: 21 first, then 22 again.
+    const stream = liveStream()
+    stream.push(row(21, B, 'middle'))
+    stream.push(row(22, B, 'later', 'note'))
+    await flushPromises()
+
+    expect(bodies(wrapper)).toEqual(['B base', 'middle', 'later'])
+    wrapper.unmount()
+  })
+
+  it('W02: a failed note goes back into the composer that was cleared for it', async () => {
+    const wrapper = await openNotes()
+    chatApi.note.mockRejectedValueOnce(new TypeError('network down'))
+
+    await submit(wrapper, 'retry-text')
+
+    expect((textarea(wrapper).element as HTMLTextAreaElement).value).toBe('retry-text')
+    expect(bodies(wrapper)).toEqual(['B base'])
+    expect(wrapper.find('.chat__unsaved').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('W02: a note that fails after the user switched sessions is kept as the draft of that session', async () => {
+    const wrapper = await openNotes()
+    const receipt = deferred<{ note: ChatMessage; delivered: boolean }>()
+    chatApi.note.mockReturnValueOnce(receipt.promise)
+    await textarea(wrapper).setValue('for b')
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+
+    chatApi.messages.mockResolvedValueOnce(page(A, [row(10, A, 'A base')]))
+    await sessionRows(wrapper)[0]!.trigger('click')
+    await flushPromises()
+    receipt.reject(new TypeError('network down'))
+    await flushPromises()
+
+    // A's composer is untouched; B's draft holds the note.
+    expect((textarea(wrapper).element as HTMLTextAreaElement).value).toBe('')
+    expect(localStorage.getItem('soapbot.draft.3.qq:group:1')).toBe('for b')
+
+    chatApi.messages.mockResolvedValueOnce(page(B, [row(20, B, 'B base')]))
+    await sessionRows(wrapper)[1]!.trigger('click')
+    await flushPromises()
+    expect((textarea(wrapper).element as HTMLTextAreaElement).value).toBe('for b')
+    wrapper.unmount()
+  })
+
+  it('W02: a note that reached the archive despite the failed request is not offered again', async () => {
+    const wrapper = await openNotes()
+    chatApi.note.mockRejectedValueOnce(new TypeError('network down'))
+    // The check after the failure finds the note already archived.
+    chatApi.messages.mockResolvedValueOnce(page(B, [row(21, B, 'maybe', 'note')]))
+
+    await submit(wrapper, 'maybe')
+
+    expect((textarea(wrapper).element as HTMLTextAreaElement).value).toBe('')
+    expect(bodies(wrapper)).toEqual(['B base', 'maybe'])
+    wrapper.unmount()
+  })
+
+  it('W02: a failed note stays reachable as a retry entry when the composer is taken', async () => {
+    const wrapper = await openNotes()
+    const receipt = deferred<{ note: ChatMessage; delivered: boolean }>()
+    chatApi.note.mockReturnValueOnce(receipt.promise)
+    await textarea(wrapper).setValue('first')
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+    // The user has moved on to the next note while the first one was in flight.
+    await textarea(wrapper).setValue('second')
+    receipt.reject(new TypeError('network down'))
+    await flushPromises()
+
+    expect((textarea(wrapper).element as HTMLTextAreaElement).value).toBe('second')
+    expect(wrapper.find('.chat__unsaved').text()).toContain('first')
+
+    chatApi.note.mockResolvedValueOnce({
+      note: row(21, B, 'first', 'note'),
+      delivered: false,
+    })
+    await wrapper.find('.chat__unsaved .chat__retry').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('.chat__unsaved').exists()).toBe(false)
+    expect(bodies(wrapper)).toEqual(['B base', 'first'])
+    expect((textarea(wrapper).element as HTMLTextAreaElement).value).toBe('second')
+    wrapper.unmount()
+  })
+})
+
+describe('ChatView talk: the POST answer is not the sync result (M01/W04)', () => {
+  beforeEach(() => {
+    vi.stubGlobal('EventSource', FakeEventSource)
+    FakeEventSource.all.length = 0
+    localStorage.clear()
+    window.matchMedia = window.matchMedia || (() => ({ matches: false }) as MediaQueryList)
+    Element.prototype.scrollTo = Element.prototype.scrollTo || (() => {})
+    // A is open on its base row; forward reads are empty until a test scripts them.
+    chatApi.messages.mockReset()
+    chatApi.messages.mockImplementation(
+      async (key: string, opts: { latest?: boolean; beforeId?: number; afterId?: number } = {}) => {
+        if (opts.latest) return page(key, [row(10, key, 'A base')])
+        return { session_key: key, messages: [], next_after_id: opts.afterId ?? 0 }
+      },
+    )
+    chatApi.talk.mockReset()
+    chatApi.note.mockReset()
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.useRealTimers()
+  })
+
+  /** The mocked `ApiError`, read through the same module path the component uses. */
+  async function apiError(status: number, message: string): Promise<Error & { status: number }> {
+    const ctor = (await import('@/api/client')).ApiError as unknown as new (
+      status: number,
+      detail: string,
+    ) => Error & { status: number }
+    return new ctor(status, message)
+  }
+
+  it('an accepted message is not marked failed when the tail read fails, and shows once after', async () => {
+    const wrapper = await mountView()
+    chatApi.talk.mockResolvedValueOnce({ session_key: A, reply: 'pong', trace_id: 't' })
+    chatApi.messages.mockRejectedValueOnce(new TypeError('network down'))
+
+    await submit(wrapper, 'hello')
+
+    // The POST was accepted: the read failing is not the message failing.
+    expect(bodies(wrapper)).toEqual(['A base', 'hello'])
+    expect(mutedTags(wrapper)).not.toContain('Send failed')
+
+    const stream = liveStream()
+    stream.push(row(11, A, 'hello'))
+    stream.push(row(12, A, 'pong', 'assistant'))
+    await flushPromises()
+    expect(bodies(wrapper)).toEqual(['A base', 'hello', 'pong'])
+    expect(mutedTags(wrapper)).not.toContain('Not sent')
+    wrapper.unmount()
+  })
+
+  it('a refusal keeps its reason on the bubble until the archived rejected row replaces it', async () => {
+    const wrapper = await mountView()
+    chatApi.talk.mockRejectedValueOnce(await apiError(429, 'abuse_rate_limited'))
+    chatApi.messages.mockRejectedValueOnce(new TypeError('network down'))
+
+    await submit(wrapper, 'nope')
+
+    expect(bodies(wrapper)).toEqual(['A base', 'nope'])
+    expect(rejectedTags(wrapper)).toEqual(['Rejected (abuse_rate_limited)'])
+
+    liveStream().push(row(11, A, 'nope', 'user', { state: 'rejected', reason: 'abuse_rate_limited' }))
+    await flushPromises()
+    expect(bodies(wrapper)).toEqual(['A base', 'nope'])
+    expect(rejectedTags(wrapper)).toEqual(['Rejected (abuse_rate_limited)'])
+    wrapper.unmount()
+  })
+
+  it('an accepted message the stream delivered before the response shows once', async () => {
+    const wrapper = await mountView()
+    const response = deferred<{ session_key: string; reply: string; trace_id: string }>()
+    chatApi.talk.mockReturnValueOnce(response.promise)
+    await textarea(wrapper).setValue('slow')
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+
+    // The pipeline took longer than a stream tick, and this backend sends no
+    // receipt: both rows land before the POST answers.
+    const stream = liveStream()
+    stream.push(row(11, A, 'slow'))
+    stream.push(row(12, A, 'late reply', 'assistant'))
+    await flushPromises()
+    response.resolve({ session_key: A, reply: 'late reply', trace_id: 't' })
+    await flushPromises()
+
+    expect(bodies(wrapper)).toEqual(['A base', 'slow', 'late reply'])
+    expect(mutedTags(wrapper)).not.toContain('Not sent')
+    wrapper.unmount()
+  })
+
+  it('a refusal whose rejected row the stream delivered before the 429 shows once', async () => {
+    const wrapper = await mountView()
+    const response = deferred<{ session_key: string; reply: string; trace_id: string }>()
+    chatApi.talk.mockReturnValueOnce(response.promise)
+    await textarea(wrapper).setValue('nope')
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+
+    // The server archives the rejected row before it raises the 429, so the
+    // stream can win the race against the response.
+    liveStream().push(
+      row(11, A, 'nope', 'user', { state: 'rejected', reason: 'abuse_rate_limited' }),
+    )
+    await flushPromises()
+    response.reject(await apiError(429, 'abuse_rate_limited'))
+    await flushPromises()
+
+    expect(bodies(wrapper)).toEqual(['A base', 'nope'])
+    expect(rejectedTags(wrapper)).toEqual(['Rejected (abuse_rate_limited)'])
+    wrapper.unmount()
+  })
+
+  it('two sends of the same text each give way to their own archived row', async () => {
+    const wrapper = await mountView()
+    chatApi.talk.mockResolvedValue({ session_key: A, reply: 'ok', trace_id: 't' })
+    await submit(wrapper, 'same')
+    await submit(wrapper, 'same')
+    expect(bodies(wrapper)).toEqual(['A base', 'same', 'same'])
+
+    const stream = liveStream()
+    stream.push(row(11, A, 'same'))
+    await flushPromises()
+    expect(bodies(wrapper)).toEqual(['A base', 'same', 'same'])
+    stream.push(row(12, A, 'same'))
+    await flushPromises()
+    expect(bodies(wrapper)).toEqual(['A base', 'same', 'same'])
+    expect(mutedTags(wrapper)).not.toContain('Not sent')
+    wrapper.unmount()
+  })
+
+  it('the receipt swaps the bubble for its archived row without moving the read position', async () => {
+    const wrapper = await mountView()
+    chatApi.talk.mockResolvedValueOnce({
+      session_key: A,
+      reply: 'ok',
+      trace_id: 't',
+      message: row(12, A, 'hi'),
+    })
+
+    await submit(wrapper, 'hi')
+
+    // The receipt is server row 12; the read is still at 10, so row 11 is still owed.
+    expect(bodies(wrapper)).toEqual(['A base', 'hi'])
+    expect(mutedTags(wrapper)).not.toContain('Not sent')
+
+    const stream = liveStream()
+    stream.push(row(11, A, 'other'))
+    stream.push(row(12, A, 'hi'))
+    await flushPromises()
+    expect(bodies(wrapper)).toEqual(['A base', 'other', 'hi'])
+    wrapper.unmount()
+  })
+})
+
+describe('ChatView lifecycle under KeepAlive (W05)', () => {
+  beforeEach(() => {
+    vi.stubGlobal('EventSource', FakeEventSource)
+    FakeEventSource.all.length = 0
+    localStorage.clear()
+    window.matchMedia = window.matchMedia || (() => ({ matches: false }) as MediaQueryList)
+    Element.prototype.scrollTo = Element.prototype.scrollTo || (() => {})
+    chatApi.messages.mockReset()
+    chatApi.messages.mockImplementation(async (key: string) => page(key, [row(10, key, 'base')]))
+    chatApi.talk.mockReset()
+    chatApi.note.mockReset()
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.useRealTimers()
+  })
+
+  it('polls once per window, and not at all while deactivated or after unmount', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const shown = ref(true)
+    // The shell's own shape: the view lives inside <KeepAlive> and is toggled, not
+    // remounted, when the user navigates away.
+    const Host = defineComponent({
+      setup: () => () => h(KeepAlive, null, shown.value ? [h(ChatView)] : []),
+    })
+    const wrapper = mount(Host, { attachTo: document.body })
+    await flushPromises()
+
+    const polls = () => chatApi.sessions.mock.calls.length
+    expect(polls()).toBe(1)
+    await vi.advanceTimersByTimeAsync(30_500)
+    await flushPromises()
+    expect(polls()).toBe(2)
+
+    shown.value = false
+    await flushPromises()
+    expect(FakeEventSource.live()).toHaveLength(0)
+    await vi.advanceTimersByTimeAsync(30_500)
+    await flushPromises()
+    expect(polls()).toBe(2)
+
+    wrapper.unmount()
+    await vi.advanceTimersByTimeAsync(30_500)
+    await flushPromises()
+    expect(polls()).toBe(2)
+  })
+})

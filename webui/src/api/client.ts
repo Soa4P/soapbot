@@ -1156,9 +1156,16 @@ export const chatApi = {
   },
   /** Converse with the bot. The server derives the session (web:private:account-<id>)
    * from the authenticated account, so no key is sent — a client-named key would be a
-   * forgery primitive. */
+   * forgery primitive. `message` is the receipt: the row the pipeline archived for
+   * this turn, in the same shape as the rows of a forward read (null when the turn
+   * was not archived; absent from an older backend). */
   talk: (content: string) =>
-    request<{ session_key: string; reply: string; trace_id: string }>('/api/chat/messages', {
+    request<{
+      session_key: string
+      reply: string
+      trace_id: string
+      message?: ChatMessage | null
+    }>('/api/chat/messages', {
       method: 'POST',
       body: JSON.stringify({ content }),
     }),
