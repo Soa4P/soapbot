@@ -4,7 +4,7 @@
 > 它记录的是「内核扎实但仓库为零提交」那一刻的状态，删掉会让之后的人无法判断
 > 哪些问题是曾经存在过的。
 
-**当前状态**：可 clone、可安装、可运行、可升级；本机（Windows）`3330 passed, 31 skipped`；
+**当前状态**：可 clone、可安装、可运行、可升级；本机（Windows）`3337 passed, 31 skipped`；
 CI 各平台的 skip 数不同（平台专用用例），总数以本机为准，job 日志里是各平台自己的数字；CI 六个
 必需检查全绿（`backend` 两个平台、`frontend`、`desktop`、`package`、`review`），另有两个
 按需 job：`desktop-bundle`（`workflow_dispatch`）出 Windows 安装包；**发布不在 CI**——更新签名私钥不进 CI，发版在本机签名后手工 `gh release create`（见 `docs/desktop-signing.md` §六）。
@@ -156,9 +156,9 @@ DNS 解析走 `loop.getaddrinfo`，不是同步的 `socket.getaddrinfo`：后者
    新行，属于静默损坏；
 3. **每一步与它的版本号在同一事务内**，中途失败则该步整体回滚、下次重跑，而不是被跳过。
 
-`MIGRATIONS` 现在有 v2..v5 四步（`memory/migrations.py`：消息查找索引、场景层、记忆分层、
-产物索引），`SCHEMA_VERSION = 5`。`tests/test_migrations.py` 用 7 项覆盖「按序执行、
-恰好一次、缺步报错、库比程序新时拒绝」。
+`MIGRATIONS` 现在有 v2..v8 七步（`memory/migrations.py`：消息查找索引、场景层、记忆分层、
+产物索引、消息状态、轨迹日志、消息 client_id），`SCHEMA_VERSION = 8`。`tests/test_migrations.py` 用 9 项覆盖「按序执行、
+恰好一次、缺步报错、库比程序新时拒绝」与 v6→v7 / v7→v8 的真实迁移结果。
 
 ### 7. 系统设置页（第 12 页）
 
@@ -250,7 +250,7 @@ DNS 解析走 `loop.getaddrinfo`，不是同步的 `socket.getaddrinfo`：后者
    上游模型端点。流式链路是用本地 fake provider 打通的（见
    [`verification-matrix.md`](verification-matrix.md)），**不是真实云端**。拿到主机地址与凭据后，
    `doctor --probe` 可以直接回答「通不通」。
-4. ~~第二个迁移版本~~：已完成。`MIGRATIONS` 有 v2..v5 四步，`SCHEMA_VERSION = 5`，
+4. ~~第二个迁移版本~~：已完成。`MIGRATIONS` 有 v2..v8 七步，`SCHEMA_VERSION = 8`，
    `soapbot migrate` 可手动执行（`--status` / `--dry-run` 只读）。剩余的是「在真实老库上
    演练一次」，见 [`UPDATING.md`](../UPDATING.md)。
 
@@ -259,7 +259,7 @@ DNS 解析走 `loop.getaddrinfo`，不是同步的 `socket.getaddrinfo`：后者
 ## 五、如何自行验证
 
 ```bash
-python -m pytest -q                 # 本机 Windows：3330 passed, 31 skipped（CI 数字随平台 skip 不同）
+python -m pytest -q                 # 本机 Windows：3337 passed, 31 skipped（CI 数字随平台 skip 不同）
 python -m ruff check src tests
 python scripts/check_deploy.py      # 静态检查，0 阻断
 python scripts/check_contrast.py    # 配色对比度

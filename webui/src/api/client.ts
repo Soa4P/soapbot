@@ -1097,6 +1097,9 @@ export interface ChatMessage {
   state?: 'ok' | 'send_failed' | 'rejected' | string
   /** Short stable reason token for rejected rows (never prose). */
   reason?: string
+  /** Client-generated send id (web talk, schema v8), echoed by the server so a bubble
+   * whose POST answer was lost can find its archive row without matching on text. */
+  client_id?: string
 }
 
 export interface ChatMessagePage {
@@ -1159,7 +1162,7 @@ export const chatApi = {
    * forgery primitive. `message` is the receipt: the row the pipeline archived for
    * this turn, in the same shape as the rows of a forward read (null when the turn
    * was not archived; absent from an older backend). */
-  talk: (content: string) =>
+  talk: (content: string, clientId = '') =>
     request<{
       session_key: string
       reply: string
@@ -1167,7 +1170,7 @@ export const chatApi = {
       message?: ChatMessage | null
     }>('/api/chat/messages', {
       method: 'POST',
-      body: JSON.stringify({ content }),
+      body: JSON.stringify(clientId ? { content, client_id: clientId } : { content }),
     }),
   note: (sessionKey: string, content: string) =>
     request<{ note: ChatMessage; delivered: boolean }>('/api/chat/notes', {

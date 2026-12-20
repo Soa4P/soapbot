@@ -47,7 +47,7 @@ from sqlalchemy.pool import NullPool
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 #: How long SQLite waits for a competing writer before giving up, in seconds.
 #:
@@ -98,6 +98,10 @@ class MessageRow(Base):
     content: Mapped[str] = mapped_column(Text, default="")
     image_desc: Mapped[str] = mapped_column(Text, default="")
     message_id: Mapped[str] = mapped_column(String(64), default="")
+    #: Client-generated id for an optimistic web-talk bubble (schema v8). The row echoes
+    #: it so a send whose POST answer was lost finds its archive copy without matching
+    #: on text — two sends of the same text are two messages. NULL on legacy/QQ rows.
+    client_id: Mapped[str | None] = mapped_column(String(64), default=None)
     # Deliberately not indexed: no DB query filters on it (traces live in an in-memory
     # ring, ``core/trace.py``). An index here would cost a write on every archived
     # message and never be read.

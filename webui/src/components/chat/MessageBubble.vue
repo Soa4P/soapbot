@@ -15,6 +15,9 @@ const stateBadge = computed(() => {
     const reason = props.message.reason ? ` (${props.message.reason})` : ''
     return { cls: 'bubble__tag--rejected', text: t('chat.badge.rejected', { reason }) }
   }
+  if (props.message.state === 'unconfirmed') {
+    return { cls: 'bubble__tag--muted', text: t('chat.badge.unconfirmed') }
+  }
   if (props.message.state === 'send_failed') {
     return { cls: 'bubble__tag--muted', text: t('chat.badge.sendFailed') }
   }
