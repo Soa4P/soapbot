@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, onActivated, onDeactivated, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onDeactivated, onMounted, ref } from 'vue'
 
 import { api, type MessageTrace, type PipelineTopology, type TraceHistoryRow, type TraceSummary } from '@/api/client'
 import EmptyState from '@/components/EmptyState.vue'
 import StageGraph from '@/components/StageGraph.vue'
 import { t } from '@/i18n'
 import { clock, num } from '@/lib/format'
+import { onReactivated } from '@/lib/keepAlive'
 import { refreshWouldDisrupt } from '@/lib/polling'
 import { useAuthStore } from '@/stores/auth'
 
@@ -110,23 +111,34 @@ function select(trace: MessageTrace): void {
  * tabs used to mean five times the queries for nobody's benefit. */
 const LIVE_INTERVAL_MS = 15_000
 
+function liveTick(): void {
+  // Same rule as the other pages: skip while hidden, scrolling, or typing. This list
+  // is the one people actually read row by row, so a refresh that reorders it under
+  // the cursor is the worst case.
+  if (refreshWouldDisrupt()) {
+    livePaused.value = true
+    return
+  }
+  livePaused.value = false
+  void loadTraces()
+}
+
+function startLive(): void {
+  if (timer !== undefined) return
+  timer = window.setInterval(liveTick, LIVE_INTERVAL_MS)
+}
+
+function stopLive(): void {
+  if (timer !== undefined) window.clearInterval(timer)
+  timer = undefined
+}
+
 function toggleLive(): void {
   live.value = !live.value
   if (live.value) {
-    timer = window.setInterval(() => {
-      // Same rule as the other pages: skip while hidden, scrolling, or typing. This list
-      // is the one people actually read row by row, so a refresh that reorders it under
-      // the cursor is the worst case.
-      if (refreshWouldDisrupt()) {
-        livePaused.value = true
-        return
-      }
-      livePaused.value = false
-      void loadTraces()
-    }, LIVE_INTERVAL_MS)
-  } else if (timer) {
-    window.clearInterval(timer)
-    timer = undefined
+    startLive()
+  } else {
+    stopLive()
     livePaused.value = false
   }
 }
@@ -255,17 +267,19 @@ onMounted(() => {
   void loadTraces(false)
 })
 
-onDeactivated(() => {
-  if (timer) window.clearInterval(timer)
+// KeepAlive: leaving the page only deactivates it. The live timer stops here and
+// resumes on return — through the same `liveTick`, so the hidden-tab and typing rules
+// hold after a return as they do on the first visit.
+onDeactivated(stopLive)
+
+onReactivated(() => {
+  if (live.value) startLive()
+  // The list stood still while the page was away. The selection is kept and re-read by
+  // id, which is what a live tick does.
+  void loadTraces()
 })
 
-onActivated(() => {
-  // 回到追踪页：轮询在 deactivated 时已停，live 开着就按原样恢复
-  if (live.value) {
-    timer = window.setInterval(() => void loadTraces(false), LIVE_INTERVAL_MS)
-  }
-  void loadTraces(false)
-})
+onBeforeUnmount(stopLive)
 </script>
 
 <template>

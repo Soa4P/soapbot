@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
@@ -119,6 +120,13 @@ class ApiException implements Exception {
   String toString() => message;
 }
 
+/// 服务端是否明确表示这个会话（凭据）不能再用了。
+///
+/// 只有 401 算数。403 是「已认证但这个账号没有权限」（例如成员读所有者的审批流），
+/// 不是会话失效；把它当成失效去清掉安全存储，等于一次权限拒绝就把用户登出。超时、
+/// 连接被拒、代理返回的错误页同样不算。
+bool sessionRejected(Object error) => error is ApiException && error.status == 401;
+
 /// A history page plus whether even older messages exist.
 ///
 /// `has_older` comes from a server-side existence probe, not from `length == limit`,
@@ -178,32 +186,81 @@ class ChatApi {
         'Content-Type': 'application/json',
         'Accept': 'application/json',
         if (_token != null) 'Authorization': 'Bearer ${_token!}',
-        if (_token == null && _cookie != null) 'Cookie': _cookie!,
+        if (_token == null && _cookie != null) 'Cookie': _cookieHeader,
         if (_token == null &&
             _csrf != null &&
             _mutating.contains(method.toUpperCase()))
           'X-CSRF-Token': _csrf!,
       };
 
+  /// Cookie 模式下要回传的整段 `Cookie` 头。
+  ///
+  /// 服务端的 double-submit 比的是「请求带来的 csrf Cookie」和「X-CSRF-Token 头」。
+  /// 只带会话 Cookie 时前者恒为空，变更请求一律 403——在 app 里注册的账号拿不到
+  /// Bearer（见 [register]），曾经就卡在这条路径上。
+  String get _cookieHeader {
+    final session = _cookie!;
+    final csrf = _csrf;
+    if (csrf == null || csrf.isEmpty) return session;
+    return '$session; soapbot_csrf=$csrf';
+  }
+
+  /// How long an ordinary request may take. A request that neither answers nor fails
+  /// must not hold the caller — the launch screen waits on one, and so does
+  /// pull-to-refresh.
+  static const _timeout = Duration(seconds: 15);
+
+  /// Talk runs a model turn, which can include tool calls and take much longer than
+  /// the panel's other requests; the shared default would report a slow answer as a
+  /// network failure.
+  static const _talkTimeout = Duration(seconds: 180);
+
   Future<Map<String, dynamic>> _send(
     String method,
     String path, {
     Map<String, dynamic>? body,
+    Duration? timeout,
   }) async {
     final uri = Uri.parse('$baseUrl$path');
     final request = http.Request(method, uri)..headers.addAll(_headersFor(method));
     if (body != null) request.body = jsonEncode(body);
-    final streamed = await _client.send(request);
-    final response = await http.Response.fromStream(streamed);
-    _rememberCookie(response);
-    final decoded = response.body.isEmpty ? <String, dynamic>{} : jsonDecode(response.body);
-    if (response.statusCode >= 400) {
-      final detail = decoded is Map && decoded['detail'] is String
-          ? decoded['detail'] as String
-          : 'HTTP ${response.statusCode}';
-      throw ApiException(response.statusCode, detail);
+    final http.Response response;
+    try {
+      // One deadline for the whole exchange (send + body), not one per stage.
+      response = await _exchange(request).timeout(timeout ?? _timeout);
+    } on TimeoutException {
+      throw ApiException(0, '请求超时，请检查网络后重试');
     }
-    return decoded is Map<String, dynamic> ? decoded : <String, dynamic>{};
+    _rememberCookie(response);
+    // The status decides before anything is decoded. A proxy or a captive portal
+    // answers with an HTML page; parsing that first turned a plain 502 into a
+    // FormatException, which no `on ApiException` handler catches — and which the
+    // launch path then treated as a dead session.
+    if (response.statusCode >= 400) {
+      throw ApiException(response.statusCode, _detailOf(response));
+    }
+    return _jsonObject(response.body);
+  }
+
+  Future<http.Response> _exchange(http.Request request) async {
+    final streamed = await _client.send(request);
+    return http.Response.fromStream(streamed);
+  }
+
+  /// `detail` when the server sent its usual error shape; the status alone otherwise.
+  static String _detailOf(http.Response response) {
+    final detail = _jsonObject(response.body)['detail'];
+    return detail is String && detail.isNotEmpty ? detail : 'HTTP ${response.statusCode}';
+  }
+
+  static Map<String, dynamic> _jsonObject(String body) {
+    if (body.isEmpty) return <String, dynamic>{};
+    try {
+      final decoded = jsonDecode(body);
+      return decoded is Map<String, dynamic> ? decoded : <String, dynamic>{};
+    } on FormatException {
+      return <String, dynamic>{};
+    }
   }
 
   void _rememberCookie(http.Response response) {
@@ -226,9 +283,16 @@ class ChatApi {
     return Account.fromJson(body['account'] as Map<String, dynamic>);
   }
 
+  /// 注册和登录走同一条签发路径（服务端两边都下发 `access_token`）。
+  ///
+  /// 这里曾经把 token 丢掉：在 app 里注册的账号之后只能走 Cookie 模式，而 Cookie
+  /// 模式的变更请求全被 CSRF 拦下——批准/驳回、备注、对话、退出登录无一可用，重启
+  /// app 也一样（存下的 token 是空的）。
   Future<Account> register(String invite, String username, String password) async {
     final body = await _send('POST', '/api/accounts/register',
         body: {'invite': invite, 'username': username, 'password': password});
+    final token = body['access_token'];
+    if (token is String && token.isNotEmpty) _token = token;
     return Account.fromJson(body['account'] as Map<String, dynamic>);
   }
 
@@ -287,7 +351,8 @@ class ChatApi {
   /// Converse with the bot. The server derives the session from the authenticated
   /// account, so no key is sent — a client-named key would be a forgery primitive.
   Future<TalkResult> talk(String content) async {
-    final body = await _send('POST', '/api/chat/messages', body: {'content': content});
+    final body = await _send('POST', '/api/chat/messages',
+        body: {'content': content}, timeout: _talkTimeout);
     final raw = body['message'];
     return TalkResult(
       reply: body['reply'] as String? ?? '',

@@ -100,7 +100,7 @@ void main() {
         return {'talk': false};
       });
       await tester.pumpWidget(MaterialApp(
-        home: SessionsScreen(api: api, accountId: 1, onSignOut: () {}),
+        home: SessionsScreen(api: api, accountId: 1, canApprove: true, onSignOut: () {}),
       ));
       await tester.pumpAndSettle();
       expect(find.text('群 1'), findsOneWidget);
@@ -112,7 +112,7 @@ void main() {
             'scope': 'member',
           });
       await tester.pumpWidget(MaterialApp(
-        home: SessionsScreen(api: api, accountId: 1, onSignOut: () {}),
+        home: SessionsScreen(api: api, accountId: 1, canApprove: true, onSignOut: () {}),
       ));
       await tester.pumpAndSettle();
       expect(find.text('还没有被授权的会话'), findsOneWidget);

@@ -23,6 +23,7 @@ const canSubmit = computed(() => {
 })
 
 function switchMode(next: 'login' | 'register'): void {
+  if (busy.value) return
   mode.value = next
   error.value = ''
 }
@@ -37,6 +38,12 @@ async function submit(): Promise<void> {
     } else {
       await chatApi.register(invite.value.trim(), username.value.trim(), password.value)
     }
+    // The page is kept alive by the shell, so its fields outlive the visit. The password
+    // and the one-use invite have done their job; left in place they were waiting — one
+    // "show password" click away — the next time this page was shown.
+    password.value = ''
+    invite.value = ''
+    showPassword.value = false
     const next = typeof route.query.next === 'string' ? route.query.next : '/chat'
     await router.replace(next)
   } catch (err) {
@@ -63,6 +70,7 @@ async function submit(): Promise<void> {
           role="tab"
           :aria-selected="mode === 'login'"
           :class="{ 'is-active': mode === 'login' }"
+          :disabled="busy"
           @click="switchMode('login')"
         >
           {{ t('chat.login.submit') }}
@@ -72,6 +80,7 @@ async function submit(): Promise<void> {
           role="tab"
           :aria-selected="mode === 'register'"
           :class="{ 'is-active': mode === 'register' }"
+          :disabled="busy"
           @click="switchMode('register')"
         >
           {{ t('chat.login.toRegister') }}

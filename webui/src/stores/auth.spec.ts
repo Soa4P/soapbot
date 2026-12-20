@@ -44,6 +44,16 @@ function status(overrides: Partial<AuthStatus> = {}): AuthStatus {
   }
 }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (reason: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
 describe('auth store 401 handling', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
@@ -121,6 +131,67 @@ describe('auth store 401 handling', () => {
 
     // The guard is re-entrancy, not a permanent lock: a later 401 must still recover.
     expect(mocked.authStatus).toHaveBeenCalledTimes(2)
+  })
+
+  it('a 401 while a sign-in is in flight leaves the sign-in alone', async () => {
+    const store = useAuthStore()
+    const signIn = deferred()
+    mocked.login.mockImplementation(() => signIn.promise)
+    mocked.authStatus.mockResolvedValue(status())
+    store.openDialog()
+
+    // A sign-in is in flight when some other request answers 401. The handler used to
+    // start a status request against the session from before the sign-in and open the
+    // dialog over it.
+    const loggingIn = store.login('token')
+    await store.handleUnauthorized()
+    expect(mocked.authStatus).not.toHaveBeenCalled()
+    expect(store.dialogOpen).toBe(true)
+
+    signIn.resolve({})
+    expect(await loggingIn).toBe(true)
+    expect(store.authenticated).toBe(true)
+    expect(store.dialogOpen).toBe(false)
+  })
+
+  it('a status answer from before a newer refresh does not overwrite it', async () => {
+    const store = useAuthStore()
+    const older = deferred()
+    const newer = deferred()
+    mocked.authStatus
+      .mockImplementationOnce(() => older.promise)
+      .mockImplementationOnce(() => newer.promise)
+
+    // Two status requests overlap; the older one answers last with the signed-out view.
+    const first = store.refresh()
+    const second = store.refresh()
+    newer.resolve(status({ role: 'member' }))
+    await second
+    expect(store.role).toBe('member')
+
+    older.resolve(status({ mode: 'none', subject: '', role: 'anonymous' }))
+    await first
+
+    expect(store.role).toBe('member')
+    expect(store.authenticated).toBe(true)
+  })
+
+  it('a sign-in cancelled while in flight does not leave its error for the next dialog', async () => {
+    const store = useAuthStore()
+    const answer = deferred()
+    mocked.login.mockImplementation(() => answer.promise)
+    store.openDialog()
+
+    const attempt = store.login('wrong-token')
+    store.closeDialog()
+    answer.reject(new ApiError(401, 'invalid bootstrap token'))
+    expect(await attempt).toBe(false)
+
+    store.openDialog()
+
+    // Nothing is on screen that asked for the reason; the next dialog used to open
+    // showing an "invalid token" error for an attempt that had been abandoned.
+    expect(store.error).toBe('')
   })
 })
 

@@ -173,8 +173,9 @@ onBeforeUnmount(() => {
              twelve views so a new page cannot ship without that sentence existing. -->
         <PageIntro />
         <!-- KeepAlive: 十五个面板页切换时不再整页重挂载——状态与滚动位置保留，
-             useAsync 的缓存让回访页面零请求渲染。带连接/定时器的三个视图
-             （Chat/Logs/Pipeline）已各自配对 onActivated/onDeactivated。 -->
+             useAsync 的缓存让回访页面零请求渲染。离开页面只触发 deactivated，所以
+             带定时器的页面一律用 usePolling / onReactivated 配对停与续；
+             polling.spec.ts 的结构门禁盯住自己 setInterval 的视图。 -->
         <RouterView v-slot="{ Component }">
           <KeepAlive>
             <component :is="Component" />

@@ -49,7 +49,12 @@ const grantMessage = ref('')
 const grantError = ref('')
 const grantBusy = ref(false)
 
-const statusBusyId = ref(0)
+/**
+ * Rows with a status change in flight. A set, not one id: with one id, clicking
+ * Disable on a second row re-enabled the first row's button while its request was
+ * still running, and the first request's completion re-enabled the second's.
+ */
+const statusBusy = ref(new Set<number>())
 const statusError = ref('')
 
 // QQ binding (unified chat): the owner draws the identity link between a QQ number
@@ -61,32 +66,58 @@ const bindingBusyId = ref(0)
 const bindingError = ref('')
 const bindingMessage = ref('')
 
+/** Which editing session is open. Bumped by open, cancel and submit alike. */
+let bindingSession = 0
+
+/**
+ * Called whenever the editor moves on from what a running request was submitted from.
+ * The request finishes on its own; only its button state belongs to the old session.
+ */
+function moveBindingSession(): number {
+  bindingSession += 1
+  bindingBusyId.value = 0
+  return bindingSession
+}
+
 function startBinding(row: AccountRow): void {
+  moveBindingSession()
   bindingEditId.value = row.id
   bindingValue.value = row.qq_user_id ?? ''
   bindingError.value = ''
   bindingMessage.value = ''
 }
 
+function cancelBinding(): void {
+  moveBindingSession()
+  bindingEditId.value = 0
+}
+
 async function submitBinding(row: AccountRow): Promise<void> {
   const value = bindingValue.value.trim()
+  // The submit makes this session the current one: an older request settling now must
+  // not close it or report under it.
+  const session = moveBindingSession()
   bindingBusyId.value = row.id
   bindingError.value = ''
   bindingMessage.value = ''
   try {
     if (value) {
       await api.bindQqUser(row.id, value)
-      bindingMessage.value = t('accounts.binding.ok')
     } else {
       await api.unbindQqUser(row.id)
-      bindingMessage.value = t('accounts.binding.removed')
     }
-    bindingEditId.value = 0
+    // The operator cancelled this editor and opened another row's while the request
+    // ran. That row's typing is theirs to keep; this one's outcome is still worth saying
+    // — and the write did happen, so the list is reloaded either way.
+    bindingMessage.value = t(value ? 'accounts.binding.ok' : 'accounts.binding.removed')
     await accounts.reload()
+    if (session !== bindingSession) return
+    bindingEditId.value = 0
   } catch (err) {
+    if (session !== bindingSession) return
     bindingError.value = err instanceof Error ? err.message : t('accounts.binding.error')
   } finally {
-    bindingBusyId.value = 0
+    if (session === bindingSession) bindingBusyId.value = 0
   }
 }
 
@@ -104,8 +135,6 @@ function selectForTalk(row: AccountRow): void {
 async function submitInvite(): Promise<void> {
   inviteBusy.value = true
   inviteError.value = ''
-  inviteResult.value = ''
-  inviteCopied.value = false
   try {
     const keys = inviteSessionKeys.value
       .split(/[\n,]/)
@@ -117,6 +146,10 @@ async function submitInvite(): Promise<void> {
       max_uses: inviteMaxUses.value,
       session_keys: keys,
     })
+    // Only a new code replaces the old one. Clearing first threw away a code that had
+    // not been copied yet whenever the next request failed — and a lost code cannot be
+    // shown again, only voided.
+    inviteCopied.value = false
     inviteResult.value = result.invite
   } catch (err) {
     inviteError.value = err instanceof Error ? err.message : t('accounts.invite.error')
@@ -147,7 +180,7 @@ async function submitGrant(): Promise<void> {
 
 async function toggleStatus(row: AccountRow): Promise<void> {
   const next = row.status === 'active' ? 'disabled' : 'active'
-  statusBusyId.value = row.id
+  statusBusy.value.add(row.id)
   statusError.value = ''
   try {
     await api.setAccountStatus(row.id, next)
@@ -156,7 +189,7 @@ async function toggleStatus(row: AccountRow): Promise<void> {
     // The backend refuses to disable the last active owner; surface that reason.
     statusError.value = err instanceof Error ? err.message : t('accounts.status.error')
   } finally {
-    statusBusyId.value = 0
+    statusBusy.value.delete(row.id)
   }
 }
 </script>
@@ -197,6 +230,8 @@ async function toggleStatus(row: AccountRow): Promise<void> {
               </td>
               <td>
                 <div v-if="bindingEditId === row.id" class="accounts__actions">
+                  <!-- Disabled while its own save runs: the value was captured when Save
+                       was pressed, so typing after it would be silently dropped. -->
                   <input
                     v-model="bindingValue"
                     class="field mono"
@@ -205,11 +240,12 @@ async function toggleStatus(row: AccountRow): Promise<void> {
                     style="max-width: 14ch"
                     :placeholder="t('accounts.binding.placeholder')"
                     :aria-label="t('accounts.binding.title')"
+                    :disabled="bindingBusyId === row.id"
                   />
                   <button type="button" class="btn" :disabled="bindingBusyId === row.id" @click="submitBinding(row)">
                     {{ t('accounts.binding.save') }}
                   </button>
-                  <button type="button" class="btn" @click="bindingEditId = 0">
+                  <button type="button" class="btn" @click="cancelBinding">
                     {{ t('common.cancel') }}
                   </button>
                 </div>
@@ -226,7 +262,7 @@ async function toggleStatus(row: AccountRow): Promise<void> {
                   <button
                     type="button"
                     class="btn"
-                    :disabled="statusBusyId === row.id"
+                    :disabled="statusBusy.has(row.id)"
                     @click="toggleStatus(row)"
                   >
                     {{

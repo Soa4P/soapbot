@@ -1,4 +1,4 @@
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { onActivated, onBeforeUnmount, onDeactivated, onMounted, ref } from 'vue'
 
 /**
  * Interval refresh that gets out of the way.
@@ -13,8 +13,16 @@ import { onBeforeUnmount, onMounted, ref } from 'vue'
  *  - the person is scrolling (the list would jump under their finger),
  *  - focus is in a field (a re-render can drop the caret).
  *
+/**
  * ``paused`` is exposed so the page can say *why* the numbers are standing still
  * instead of looking frozen.
+ *
+ * Every panel page lives inside ``<KeepAlive>`` (``AppShell``), so leaving a page
+ * only *deactivates* it. Both hooks here therefore stop on ``onDeactivated`` and
+ * resume on ``onActivated``: a poll that only stopped on unmount kept running —
+ * in every open tab, for a page nobody was looking at — for as long as the panel
+ * stayed open. A view that needs its own timer owes the same pairing, which
+ * ``polling.spec.ts`` enforces.
  */
 /** Set while a scroll is in progress, cleared shortly after it stops. */
 let scrolling = false
@@ -66,13 +74,35 @@ export function usePolling(run: () => void | Promise<void>, intervalMs: number) 
     void run()
   }
 
-  onMounted(() => {
+  function start(): void {
+    // Idempotent: under KeepAlive `onActivated` also runs right after `onMounted`.
+    if (timer !== undefined) return
     timer = window.setInterval(tick, intervalMs)
+  }
+
+  function stop(): void {
+    if (timer !== undefined) window.clearInterval(timer)
+    timer = undefined
+  }
+
+  onMounted(() => {
+    start()
     window.addEventListener('scroll', onAnyScroll, { passive: true, capture: true })
   })
 
+  onDeactivated(stop)
+
+  onActivated(() => {
+    // First mount: `onMounted` has already started the timer.
+    if (timer !== undefined) return
+    start()
+    // Coming back to the page: the numbers have stood still since it was left,
+    // so refresh now instead of at the next whole interval.
+    tick()
+  })
+
   onBeforeUnmount(() => {
-    if (timer) window.clearInterval(timer)
+    stop()
     window.removeEventListener('scroll', onAnyScroll, { capture: true })
   })
 
@@ -84,21 +114,33 @@ export function usePolling(run: () => void | Promise<void>, intervalMs: number) 
  *
  * `Date.now()` inside a computed is not reactive: the value is computed once and then
  * frozen, which produces a timestamp that says "3s ago" forever. One shared timer per
- * page is cheaper than one per label, and it stops with the component.
+ * page is cheaper than one per label, and it stops with the component — and, like
+ * `usePolling`, with the page being deactivated.
  */
 export function useNow(intervalMs = 1000) {
   const now = ref(Date.now())
   let timer: number | undefined
 
-  onMounted(() => {
+  function start(): void {
+    if (timer !== undefined) return
     timer = window.setInterval(() => {
       now.value = Date.now()
     }, intervalMs)
-  })
+  }
 
-  onBeforeUnmount(() => {
-    if (timer) window.clearInterval(timer)
+  function stop(): void {
+    if (timer !== undefined) window.clearInterval(timer)
+    timer = undefined
+  }
+
+  onMounted(start)
+  onDeactivated(stop)
+  onActivated(() => {
+    if (timer !== undefined) return
+    now.value = Date.now()
+    start()
   })
+  onBeforeUnmount(stop)
 
   return now
 }

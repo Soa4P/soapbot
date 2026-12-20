@@ -280,7 +280,15 @@ const counters = computed(() => [
       </button>
     </div>
     <div class="panel__body flush">
-      <div v-if="mcp.data.value && !mcp.data.value.configured" class="empty">
+      <!-- "Not configured" is a claim about the file; a request that failed or has not
+           answered yet says that instead. -->
+      <div v-if="mcp.error.value" class="error-banner">
+        {{ mcp.error.value }}
+      </div>
+      <div v-else-if="mcp.loading.value && !mcp.data.value" class="empty">
+        {{ t('common.loading') }}
+      </div>
+      <div v-else-if="mcp.data.value && !mcp.data.value.configured" class="empty">
         {{ t('runtime.mcpUnconfigured') }}
         <div class="mono" style="margin-top: 6px">config/mcp.yaml</div>
       </div>

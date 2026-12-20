@@ -9,6 +9,7 @@ publishes exactly one event, with the same payload the panel sees.
 from __future__ import annotations
 
 import asyncio
+import time
 
 import pytest
 
@@ -17,11 +18,13 @@ from soapbot.budget.events import (
     APPROVAL_BUS,
     APPROVED,
     DENIED,
+    EXPIRED,
     NOTIFY_TIMEOUT,
     REQUESTED,
     ApprovalBus,
     ApprovalEvent,
 )
+from soapbot.budget.models import RequestNotPendingError
 from soapbot.budget.policy import BudgetPolicy
 from soapbot.budget.store import BudgetStore
 from soapbot.core.message import IncomingMessage, MessageScene, MessageSegment, Sender
@@ -235,3 +238,106 @@ async def test_a_local_bus_can_be_used_without_the_global_singleton() -> None:
     bus.subscribe(capture)
     assert await bus.publish(_event()) == 1
     assert seen == [1]
+
+
+# ------------------------------------------------------------------ expiry
+
+
+def _capture() -> list[ApprovalEvent]:
+    seen: list[ApprovalEvent] = []
+
+    async def handler(event):
+        seen.append(event)
+
+    APPROVAL_BUS.subscribe(handler)
+    return seen
+
+
+async def test_global_sweep_publishes_expired_for_every_request_it_expires(cmds) -> None:
+    """A timed-out request must not stay "waiting" on the panel and the phone feed.
+
+    The sweep changed the row and nothing told the approval channels, so the feed
+    kept replaying `requested` with live approve buttons until someone tapped one and
+    got a 409.
+    """
+    _commands, store = cmds
+    seen = _capture()
+    now = time.time()
+    scope = _ctx().event.session_key
+    first, _ = await store.create(
+        session_key=scope, requester_id="u1", amount_minor=1250, purpose="book", now=now
+    )
+    second, _ = await store.create(
+        session_key=scope, requester_id="u2", amount_minor=500, purpose="tea", now=now
+    )
+
+    count = await store.sweep_expired(now=now + 10 * 24 * 3600)
+
+    assert count == 2
+    assert [e.kind for e in seen] == [EXPIRED, EXPIRED]
+    assert [e.request_id for e in seen] == [first.id, second.id]
+    assert seen[0].amount_minor == 1250
+    assert seen[0].purpose == "book"
+    assert seen[0].session_key == scope
+    assert seen[0].actor_id == "system"
+    assert "过期" in seen[0].note
+
+    # A second sweep finds nothing pending: no duplicate announcement.
+    assert await store.sweep_expired(now=now + 10 * 24 * 3600) == 0
+    assert len(seen) == 2
+
+
+async def test_a_balance_read_that_sweeps_publishes_the_expiry(cmds) -> None:
+    _commands, store = cmds
+    seen = _capture()
+    now = time.time()
+    scope = _ctx().event.session_key
+    req, _ = await store.create(
+        session_key=scope, requester_id="u1", amount_minor=4000, purpose="lunch", now=now
+    )
+
+    snapshot = await store.snapshot(session_key=scope, period=req.period, now=now + 10 * 24 * 3600)
+
+    assert snapshot.reserved_minor == 0
+    assert [(e.kind, e.request_id) for e in seen] == [(EXPIRED, req.id)]
+
+
+async def test_a_new_request_that_sweeps_first_publishes_the_expiry(cmds) -> None:
+    _commands, store = cmds
+    seen = _capture()
+    scope = _ctx().event.session_key
+    # Early in the current month, so `now + 10 days` is still that month: the sweep in
+    # create() only covers the new request's period, and a month boundary between the
+    # two instants would leave the stale row in the previous period.
+    now = time.mktime(time.strptime(time.strftime("%Y-%m-01"), "%Y-%m-%d")) + 60
+    stale, _ = await store.create(
+        session_key=scope, requester_id="u1", amount_minor=4000, purpose="old", now=now
+    )
+
+    created, made = await store.create(
+        session_key=scope, requester_id="u2", amount_minor=500, purpose="new", now=now + 10 * 24 * 3600
+    )
+
+    assert made is True
+    assert created.id != stale.id
+    assert [(e.kind, e.request_id) for e in seen] == [(EXPIRED, stale.id)]
+
+
+async def test_approving_an_expired_request_publishes_the_expiry_and_still_refuses(cmds) -> None:
+    _commands, store = cmds
+    seen = _capture()
+    now = time.time()
+    scope = _ctx().event.session_key
+    req, _ = await store.create(
+        session_key=scope, requester_id="u1", amount_minor=1000, purpose="book", now=now
+    )
+
+    with pytest.raises(RequestNotPendingError, match="过期"):
+        await store.approve(
+            req.id, session_key=scope, approver_id="boss", now=now + 10 * 24 * 3600
+        )
+
+    assert [(e.kind, e.request_id) for e in seen] == [(EXPIRED, req.id)]
+    # And the sweep afterwards does not announce it a second time.
+    assert await store.sweep_expired(now=now + 10 * 24 * 3600) == 0
+    assert len(seen) == 1

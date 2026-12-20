@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onActivated, onDeactivated, ref, watch } from 'vue'
 
 import { t } from '@/i18n'
 import { useFocusTrap } from '@/lib/useFocusTrap'
@@ -24,6 +24,14 @@ const props = withDefaults(
     /** True when the action cannot be undone; rendered as a separate warning line. */
     irreversible?: boolean
     busy?: boolean
+    /**
+     * Why the confirmed action did not happen.
+     *
+     * A dialog that closes before it knows the outcome makes a failed delete look
+     * finished. Callers keep it open on failure and pass the reason here, because the
+     * page's own error banner sits behind the overlay while the dialog is up.
+     */
+    error?: string
   }>(),
   {
     confirmLabel: '',
@@ -31,6 +39,7 @@ const props = withDefaults(
     tone: 'default',
     irreversible: false,
     busy: false,
+    error: '',
   },
 )
 
@@ -65,16 +74,40 @@ watch(
   { immediate: true },
 )
 
-useFocusTrap(panel, isOpen, {
+/**
+ * False while KeepAlive has the page that owns this dialog deactivated.
+ *
+ * The dialog lives in `document.body` (the Teleport below), and deactivating a page
+ * moves only the page's own DOM aside: an open dialog stayed on top of whichever page
+ * came next, still armed for the previous page's action, and still holding focus. So
+ * the overlay and the trap are taken down here, whatever the owner does; and the owner
+ * is told through the same `cancel` a click on Cancel produces, so its own "a dialog
+ * is open" state is reset too.
+ */
+const pageShown = ref(true)
+const trapping = computed(() => isOpen.value && pageShown.value)
+
+useFocusTrap(panel, trapping, {
   // Cancel is the default target: pressing Enter on a destructive dialog should not
   // be the fastest path to deleting something.
   onEscape: () => emit('cancel'),
+})
+
+onDeactivated(() => {
+  pageShown.value = false
+  // A request already in flight is not cancelled by leaving the page: the owner keeps
+  // its dialog open (and will show the failure in it), only the overlay goes away.
+  if (isOpen.value && !props.busy) emit('cancel')
+})
+
+onActivated(() => {
+  pageShown.value = true
 })
 </script>
 
 <template>
   <Teleport to="body">
-    <div v-if="open" class="overlay" @click.self="emit('cancel')">
+    <div v-if="open && pageShown" class="overlay" @click.self="emit('cancel')">
       <div
         ref="panel"
         class="dialog"
@@ -91,6 +124,7 @@ useFocusTrap(panel, isOpen, {
           <p v-if="irreversible" class="warn-banner" style="margin: 0">
             {{ t('common.irreversible') }}
           </p>
+          <p v-if="error" class="error-banner" role="alert" style="margin: 0">{{ error }}</p>
         </div>
         <div class="dialog__foot">
           <button class="btn ghost" type="button" :disabled="busy" @click="emit('cancel')">

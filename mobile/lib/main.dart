@@ -40,14 +40,30 @@ class _SoapbotArchiveAppState extends State<SoapbotArchiveApp> {
   Future<void> _restore() async {
     try {
       final cookie = await _storage.read(key: _cookieKey);
-      if (cookie != null && cookie.isNotEmpty) {
+      final token = await _storage.read(key: _tokenKey);
+      // Either carrier is enough: a session is a cookie and/or a bearer token, and the
+      // register path now stores the token like login does.
+      if ((cookie != null && cookie.isNotEmpty) || (token != null && token.isNotEmpty)) {
         _api.restoreCookie(cookie);
         _api.restoreCsrf(await _storage.read(key: _csrfKey));
-        _api.restoreToken(await _storage.read(key: _tokenKey));
+        _api.restoreToken(token);
         final account = await _api.me();
         if (mounted) setState(() => _account = account);
       }
-    } catch (_) {
+    } catch (error) {
+      // Only the server saying so ends the session. Every other failure — a timeout,
+      // a connection refused during a restart, a proxy's error page — used to delete
+      // the stored session too, so opening the app on a flaky network signed the
+      // operator out for good. The copies stay; the next launch verifies them again.
+      if (!sessionRejected(error)) {
+        // The stored copies stay, but the in-memory client must not keep using them:
+        // the login form is showing, and a sign-in that does not return a new token
+        // would otherwise carry the old one into storage.
+        _api.restoreCookie(null);
+        _api.restoreCsrf(null);
+        _api.restoreToken(null);
+        return;
+      }
       await _storage.delete(key: _cookieKey);
       await _storage.delete(key: _csrfKey);
       // A rejected /me means the session is dead; the Bearer token is dead with it
@@ -55,6 +71,7 @@ class _SoapbotArchiveAppState extends State<SoapbotArchiveApp> {
       // a credential that is already invalid, and any backup of the phone kept it.
       await _storage.delete(key: _tokenKey);
       _api.restoreCookie(null);
+      _api.restoreCsrf(null);
       _api.restoreToken(null);
     } finally {
       if (mounted) setState(() => _restoring = false);
@@ -107,7 +124,15 @@ class _SoapbotArchiveAppState extends State<SoapbotArchiveApp> {
           ? const Scaffold(body: Center(child: CircularProgressIndicator()))
           : _account == null
               ? LoginScreen(api: _api, onSignedIn: _signedIn)
-              : SessionsScreen(api: _api, accountId: _account!.id, onSignOut: _signOut),
+              : SessionsScreen(
+                  api: _api,
+                  accountId: _account!.id,
+                  // The approval feed is an owner-only read (the server answers 403 to
+                  // anyone else). A member who is offered the button gets a screen that
+                  // polls a refusal every five seconds.
+                  canApprove: _account!.role == 'owner',
+                  onSignOut: _signOut,
+                ),
     );
   }
 }

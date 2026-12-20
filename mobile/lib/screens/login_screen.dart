@@ -31,6 +31,10 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
   Future<void> _submit() async {
+    // The keyboard's "submit" and the button both reach here. The button is disabled
+    // while busy; the keyboard was not — Enter twice on a slow network sent two
+    // sign-ins (and, on the register tab, a second attempt on a one-use invite).
+    if (_busy) return;
     final username = _username.text.trim();
     if (username.length < 3 || _password.text.length < 8) {
       setState(() => _error = '用户名至少 3 位，密码至少 8 位');
@@ -40,18 +44,22 @@ class _LoginScreenState extends State<LoginScreen> {
       _busy = true;
       _error = '';
     });
+    var signedIn = false;
     try {
       final account = _register
           ? await widget.api.register(_invite.text.trim(), username, _password.text)
           : await widget.api.login(username, _password.text);
       if (!mounted) return;
       widget.onSignedIn(account);
+      // Left busy on purpose: `onSignedIn` stores the session before this screen is
+      // replaced, and re-enabling here reopened the form for that whole window.
+      signedIn = true;
     } on ApiException catch (err) {
-      setState(() => _error = err.message);
+      if (mounted) setState(() => _error = err.message);
     } catch (err) {
-      setState(() => _error = '$err');
+      if (mounted) setState(() => _error = '$err');
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted && !signedIn) setState(() => _busy = false);
     }
   }
 
@@ -87,10 +95,14 @@ class _LoginScreenState extends State<LoginScreen> {
                       ButtonSegment(value: true, label: Text('邀请注册')),
                     ],
                     selected: {_register},
-                    onSelectionChanged: (value) => setState(() {
-                      _register = value.first;
-                      _error = '';
-                    }),
+                    // Not while a sign-in is in flight: the request was sent as one
+                    // mode and its failure would be shown under the other.
+                    onSelectionChanged: _busy
+                        ? null
+                        : (value) => setState(() {
+                              _register = value.first;
+                              _error = '';
+                            }),
                   ),
                   const SizedBox(height: 16),
                   TextField(

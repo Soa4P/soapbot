@@ -36,17 +36,34 @@ const info = ref<AvatarInfo | null>(null)
 const error = ref('')
 const loading = ref(false)
 
+/** Which persona the component is currently asking about. A slower answer for the
+ * previous persona must not land under the new one: `assetUrl` would then build the
+ * new persona's path from the old persona's preview. */
+let request = 0
+
 async function load(): Promise<void> {
-  if (!props.personaId) return
+  // Taken before the early return: an empty id must still invalidate a request for the
+  // previous persona, or its answer would land under "no persona" and build a preview
+  // path from the old persona's file name.
+  const mine = ++request
+  if (!props.personaId) {
+    info.value = null
+    error.value = ''
+    loading.value = false
+    return
+  }
   loading.value = true
   error.value = ''
   try {
-    info.value = await api.personaAvatar(props.personaId)
+    const result = await api.personaAvatar(props.personaId)
+    if (mine !== request) return
+    info.value = result
   } catch (err) {
+    if (mine !== request) return
     error.value = (err as Error).message
     info.value = null
   } finally {
-    loading.value = false
+    if (mine === request) loading.value = false
   }
 }
 

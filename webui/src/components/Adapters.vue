@@ -55,7 +55,7 @@ function failure(key: string, error: unknown) {
   message(t(key, { reason: (error as Error).message }))
 }
 
-async function load() {
+async function load(): Promise<boolean> {
   busy.value = true
   try {
     const body = await api.configAdapters()
@@ -75,9 +75,16 @@ async function load() {
     }))
     loaded.value = true
     diff.value = ''
+    // Every row is a new object now, so a probe still in flight for an old one would
+    // land on the row that took its place; the results go with the rows they describe.
+    probes.value = {}
+    probing.value = {}
+    probeErrors.value = {}
     message('')
+    return true
   } catch (error) {
     failure('adapters.loadFailed', error)
+    return false
   } finally {
     busy.value = false
   }
@@ -129,12 +136,14 @@ async function write() {
       base_hash: baseHash.value,
       approved_hash: newHash.value,
     })
-    message(
-      body.written
-        ? t('adapters.written')
-        : t('adapters.notWritten', { reason: body.reason ?? t('adapters.noChanges') }),
-    )
-    await load()
+    // `load` ends by clearing the status line. The outcome of the write is what the
+    // operator is waiting to hear, so it goes back on top of the reloaded form; a failed
+    // reload leaves its own message, which is the more urgent of the two.
+    const note = body.written
+      ? t('adapters.written')
+      : t('adapters.notWritten', { reason: body.reason ?? t('adapters.noChanges') })
+    const reloaded = await load()
+    if (reloaded) message(note)
   } catch (error) {
     failure('adapters.writeFailed', error)
   } finally {
@@ -161,22 +170,23 @@ async function testAdapter(draft: Draft, index: number): Promise<void> {
   probing.value = { ...probing.value, [index]: true }
   probeErrors.value = { ...probeErrors.value, [index]: '' }
   probes.value = { ...probes.value, [index]: null }
+  // Rows are keyed by position and `load` replaces them all: an answer that arrives
+  // after that belongs to the row that asked, not to the one now at that position.
+  const mine = (): boolean => drafts.value[index] === draft
   try {
-    probes.value = {
-      ...probes.value,
-      [index]: await api.configAdaptersTest({
-        kind: draft.kind.trim() || 'onebot11',
-        mode: draft.mode,
-        ws_url: draft.mode === 'forward' ? draft.ws_url.trim() : '',
-        host: draft.mode === 'reverse' ? draft.host.trim() : '',
-        port: draft.mode === 'reverse' ? Number(draft.port) || null : null,
-        access_token: draft.access_token.trim(),
-      }),
-    }
+    const result = await api.configAdaptersTest({
+      kind: draft.kind.trim() || 'onebot11',
+      mode: draft.mode,
+      ws_url: draft.mode === 'forward' ? draft.ws_url.trim() : '',
+      host: draft.mode === 'reverse' ? draft.host.trim() : '',
+      port: draft.mode === 'reverse' ? Number(draft.port) || null : null,
+      access_token: draft.access_token.trim(),
+    })
+    if (mine()) probes.value = { ...probes.value, [index]: result }
   } catch (error) {
-    probeErrors.value = { ...probeErrors.value, [index]: (error as Error).message }
+    if (mine()) probeErrors.value = { ...probeErrors.value, [index]: (error as Error).message }
   } finally {
-    probing.value = { ...probing.value, [index]: false }
+    if (mine()) probing.value = { ...probing.value, [index]: false }
   }
 }
 

@@ -40,6 +40,7 @@ from dataclasses import dataclass
 from sqlalchemy import func, select, text, update
 from sqlalchemy.exc import IntegrityError
 
+from soapbot.budget.events import APPROVAL_BUS, EXPIRED, ApprovalEvent
 from soapbot.budget.models import (
     COMMITTED_STATES,
     RESERVING_STATES,
@@ -92,6 +93,30 @@ def _row_to_request(row: SpendRequestRow) -> SpendRequest:
         decision_note=row.decision_note,
         idempotency_key=row.idempotency_key or "",
         trace_id=row.trace_id,
+    )
+
+
+class _ExpiredDuringApproveError(Exception):
+    """Internal: ``approve`` found the request timed out and expired it."""
+
+    def __init__(self, request: SpendRequest) -> None:
+        self.request = request
+
+
+def _expired_event(req: SpendRequest) -> ApprovalEvent:
+    """What every approval channel is told when a pending request times out."""
+    return ApprovalEvent(
+        kind=EXPIRED,
+        request_id=req.id,
+        session_key=req.session_key,
+        amount_minor=req.amount_minor,
+        currency=req.currency,
+        purpose=req.purpose,
+        requester_id=req.requester_id,
+        requester_name=req.requester_name,
+        actor_id="system",
+        note="超时未处理，自动过期",
+        created_at=time.time(),
     )
 
 
@@ -198,9 +223,14 @@ class BudgetStore:
 
         # Something is stale: sweep and read the balance in one serialised write
         # transaction, so the reported balance never includes an already-expired row.
+        expired: list[SpendRequest] = []
         async with self.db.write() as session:
-            await self._sweep_expired_in(session, session_key=session_key, period=period, now=ts)
+            expired = await self._sweep_expired_in(
+                session, session_key=session_key, period=period, now=ts
+            )
             totals = await self._totals(session, session_key=session_key, period=period)
+        # Outside the write lock on purpose: a notification channel may take seconds.
+        await self._announce_expired(expired)
         return self._make_snapshot(session_key=session_key, period=period, totals=totals)
 
     async def get(self, request_id: int, *, session_key: str) -> SpendRequest:
@@ -302,6 +332,28 @@ class BudgetStore:
         period = self.policy.period_key(now=ts)
         key = (idempotency_key or "").strip()[:64] or None
 
+        # An idempotent replay is not a new decision and changes nothing: answer it
+        # before any sweep, so a double-tapped command cannot announce expiries either.
+        if key:
+            async with self.db.session_factory()() as session:
+                existing = await session.scalar(
+                    select(SpendRequestRow).where(
+                        SpendRequestRow.session_key == session_key,
+                        SpendRequestRow.idempotency_key == key,
+                    )
+                )
+                if existing is not None:
+                    return _row_to_request(existing), False
+
+        # Stale reservations are released first, in their own unit of work: their
+        # expiry is announced outside the write lock, and the insert below still
+        # checks the cap atomically against whatever the ledger holds by then.
+        async with self.db.write() as session:
+            expired = await self._sweep_expired_in(
+                session, session_key=session_key, period=period, now=ts
+            )
+        await self._announce_expired(expired)
+
         async with self.db.write() as session:
             if key:
                 existing = await session.scalar(
@@ -314,9 +366,6 @@ class BudgetStore:
                     # A retry, not a new decision. Returning the original keeps a
                     # double-tapped command from reserving twice.
                     return _row_to_request(existing), False
-
-            await self._sweep_expired_in(session, session_key=session_key, period=period, now=ts)
-            await session.commit()
 
             # The cap check and the insert are ONE statement, on purpose.
             #
@@ -462,50 +511,67 @@ class BudgetStore:
         ts = time.time() if now is None else now
         allow_self = self.policy.require_distinct_approver if allow_self is None else allow_self
 
-        async with self.db.write() as session:
-            row = await session.get(SpendRequestRow, request_id)
-            if row is None or row.session_key != session_key:
-                raise RequestNotFoundError(f"没有编号为 {request_id} 的申请")
+        try:
+            async with self.db.write() as session:
+                row = await session.get(SpendRequestRow, request_id)
+                if row is None or row.session_key != session_key:
+                    raise RequestNotFoundError(f"没有编号为 {request_id} 的申请")
 
-            previous = SpendStatus(row.status)
-            if previous.is_terminal:
-                raise RequestNotPendingError(
-                    f"申请 #{request_id} 已经是「{_status_word(previous)}」，不能重复审批"
+                previous = SpendStatus(row.status)
+                if previous.is_terminal:
+                    raise RequestNotPendingError(
+                        f"申请 #{request_id} 已经是「{_status_word(previous)}」，不能重复审批"
+                    )
+
+                if allow_self and row.requester_id == approver_id:
+                    raise SelfApprovalError("不能审批自己发起的申请，需要另一个人确认")
+
+                if row.expires_at and ts > row.expires_at:
+                    await self._expire_row(session, row, now=ts)
+                    # Built before the commit: the ORM row expires on commit. Raised
+                    # out of the block so the announcement happens without the lock.
+                    expired = _row_to_request(row)
+                    await session.commit()
+                    raise _ExpiredDuringApproveError(expired)
+
+                committed, reserved, _ = await self._totals(
+                    session, session_key=session_key, period=row.period
                 )
+                # ``reserved`` includes this request, so compare without double-counting.
+                other_reserved = max(0, reserved - row.amount_minor)
+                if committed + other_reserved + row.amount_minor > self.policy.period_cap_minor:
+                    raise BudgetExceededError(
+                        f"批准后本周期将超出额度上限 {self.policy.period_cap_minor / 100:.2f}"
+                    )
 
-            if allow_self and row.requester_id == approver_id:
-                raise SelfApprovalError("不能审批自己发起的申请，需要另一个人确认")
-
-            if row.expires_at and ts > row.expires_at:
-                await self._expire_row(session, row, now=ts)
+                row.status = str(SpendStatus.APPROVED)
+                row.decided_at = ts
+                row.decided_by = approver_id
+                row.decision_note = sanitize_purpose(note, limit=200)
                 await session.commit()
-                raise RequestNotPendingError(
-                    f"申请 #{request_id} 已于 {_fmt_ts(row.expires_at)} 过期"
+                await session.refresh(row)
+                outcome = ApprovalOutcome(
+                    request=_row_to_request(row),
+                    previous=previous,
+                    committed_minor=committed + row.amount_minor,
+                    reserved_minor=other_reserved,
+                    cap_minor=self.policy.period_cap_minor,
                 )
-
-            committed, reserved, _ = await self._totals(
-                session, session_key=session_key, period=row.period
+        except _ExpiredDuringApproveError as exc:
+            # The operator tried to decide a request that had already timed out. It is
+            # expired in the ledger now; every channel showing it as pending has to
+            # hear so, exactly as they would have at the sweep.
+            await self._announce_expired([exc.request])
+            self.audit.record(
+                kind="budget",
+                action="expire",
+                outcome="allow",
+                detail=f"request={request_id} trigger=approve",
+                plugin=None,
             )
-            # ``reserved`` includes this request, so compare without double-counting.
-            other_reserved = max(0, reserved - row.amount_minor)
-            if committed + other_reserved + row.amount_minor > self.policy.period_cap_minor:
-                raise BudgetExceededError(
-                    f"批准后本周期将超出额度上限 {self.policy.period_cap_minor / 100:.2f}"
-                )
-
-            row.status = str(SpendStatus.APPROVED)
-            row.decided_at = ts
-            row.decided_by = approver_id
-            row.decision_note = sanitize_purpose(note, limit=200)
-            await session.commit()
-            await session.refresh(row)
-            outcome = ApprovalOutcome(
-                request=_row_to_request(row),
-                previous=previous,
-                committed_minor=committed + row.amount_minor,
-                reserved_minor=other_reserved,
-                cap_minor=self.policy.period_cap_minor,
-            )
+            raise RequestNotPendingError(
+                f"申请 #{request_id} 已于 {_fmt_ts(exc.request.expires_at)} 过期"
+            ) from None
 
         self.audit.record(
             kind="budget",
@@ -626,6 +692,20 @@ class BudgetStore:
         return outcome
 
     # ---------------------------------------------------------------- expiry
+    async def _announce_expired(self, expired: list[SpendRequest]) -> None:
+        """Tell the approval channels that these requests timed out.
+
+        Expiry is a state change the panel and the phone feed act on: while nothing
+        announced it, a timed-out request stayed on those screens as "waiting" with
+        live approve buttons, and every reopen replayed it from the feed. Best-effort
+        like every other announcement — the ledger has already committed.
+        """
+        for req in expired:
+            try:
+                await APPROVAL_BUS.publish(_expired_event(req))
+            except Exception as exc:  # pragma: no cover - the bus isolates channels
+                logger.warning("budget expiry publish failed err=%s", type(exc).__name__)
+
     async def _expire_row(self, session, row: SpendRequestRow, *, now: float) -> None:
         row.status = str(SpendStatus.EXPIRED)
         row.decided_at = now
@@ -634,13 +714,32 @@ class BudgetStore:
 
     async def _sweep_expired_in(
         self, session, *, session_key: str, period: str, now: float | None = None
-    ) -> int:
-        """Expire stale pending rows for one scope+period. Returns how many.
+    ) -> list[SpendRequest]:
+        """Expire stale pending rows for one scope+period; return which ones.
 
         Bulk ``UPDATE`` rather than row-by-row: a scope with many stale requests
-        should not turn a balance query into N statements.
+        should not turn a balance query into N statements. The rows about to expire
+        are read in the same transaction so the caller can announce them after the
+        commit — the UPDATE's ``rowcount`` alone cannot name them.
         """
         ts = time.time() if now is None else now
+        rows = (
+            await session.execute(
+                select(SpendRequestRow)
+                .where(
+                    SpendRequestRow.session_key == session_key,
+                    SpendRequestRow.period == period,
+                    SpendRequestRow.status == str(SpendStatus.PENDING),
+                    SpendRequestRow.expires_at > 0,
+                    SpendRequestRow.expires_at < ts,
+                )
+                .order_by(SpendRequestRow.id)
+            )
+        ).scalars().all()
+        if not rows:
+            return []
+        # Built before the UPDATE and the commit: the ORM rows refresh on both.
+        expired = [_row_to_request(row) for row in rows]
         result = await session.execute(
             update(SpendRequestRow)
             .where(
@@ -660,7 +759,9 @@ class BudgetStore:
         count = int(result.rowcount or 0)
         if count:
             logger.info("expired %d stale spend request(s) in %s/%s", count, session_key, period)
-        return count
+        # The write lock serialises this transaction, so the rows selected are exactly
+        # the rows the UPDATE touched; every one of them is announced.
+        return expired if count == len(expired) else expired[:count]
 
     async def sweep_expired(self, *, now: float | None = None) -> int:
         """Expire stale requests across **all** scopes.
@@ -671,6 +772,18 @@ class BudgetStore:
         """
         ts = time.time() if now is None else now
         async with self.db.write() as session:
+            rows = (
+                await session.execute(
+                    select(SpendRequestRow)
+                    .where(
+                        SpendRequestRow.status == str(SpendStatus.PENDING),
+                        SpendRequestRow.expires_at > 0,
+                        SpendRequestRow.expires_at < ts,
+                    )
+                    .order_by(SpendRequestRow.id)
+                )
+            ).scalars().all()
+            expired = [_row_to_request(row) for row in rows]
             result = await session.execute(
                 update(SpendRequestRow)
                 .where(
@@ -685,7 +798,9 @@ class BudgetStore:
                     decision_note="超时未处理，自动过期",
                 )
             )
-            count = int(result.rowcount or 0)
+            # `rowcount` exists on the CursorResult SQLAlchemy returns for DML, but the
+            # async stub types it as a plain Result; the same read as memory/store.py.
+            count = int(getattr(result, "rowcount", 0) or 0)
             await session.commit()
         if count:
             logger.info("expired %d stale spend request(s) globally", count)
@@ -696,6 +811,8 @@ class BudgetStore:
                 detail=f"count={count}",
                 plugin=None,
             )
+        # Outside the write lock: a channel can take up to NOTIFY_TIMEOUT.
+        await self._announce_expired(expired if count == len(expired) else expired[:count])
         return count
 
 

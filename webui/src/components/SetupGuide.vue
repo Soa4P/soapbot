@@ -162,10 +162,20 @@ const failed = computed(() => items.value.filter((item) => !item.ok).length)
 const passed = computed(() => items.value.length - failed.value)
 
 /**
+ * Whether all three answers are in. A checklist built from requests that have not
+ * answered — or that failed — reads "1/5" with "no provider", "not online" and "config
+ * directory not writable", and sends the operator to fix things that may be fine. The
+ * overview renders those failures itself; this card waits for facts.
+ */
+const answered = computed(
+  () => Boolean(runtime.data.value && providers.data.value && info.data.value),
+)
+
+/**
  * Hidden when everything passes — the card has done its job, and leaving five green rows
  * at the top of the page forever trains people to stop reading it.
  */
-const visible = computed(() => !dismissed.value && failed.value > 0)
+const visible = computed(() => !dismissed.value && answered.value && failed.value > 0)
 </script>
 
 <template>

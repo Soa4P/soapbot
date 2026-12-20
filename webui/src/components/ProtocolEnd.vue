@@ -16,18 +16,17 @@
  * spinner that keeps saying "starting" for three minutes is honest about it.
  */
 import qrcode from 'qrcode-generator'
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 
 import { api, type NapcatStatus } from '@/api/client'
 import { t } from '@/i18n'
 import { copyText } from '@/lib/clipboard'
-import { refreshWouldDisrupt } from '@/lib/polling'
+import { usePolling } from '@/lib/polling'
 
 const state = ref<NapcatStatus | null>(null)
 const error = ref('')
 const qrSvg = ref('')
 const busy = ref(false)
-let timer: number | undefined
 
 /** QR state is visible on purpose. A picture that silently goes stale while the caption
  * promises "it refreshes automatically" is exactly the failure this component had: the
@@ -108,7 +107,12 @@ async function fetchQr(): Promise<void> {
   }
 }
 
+/** Refreshes under way, so the poll can stand back while one is running: the status
+ * call probes Docker and the WebUI, and two at once is twice the hammering. */
+let refreshing = 0
+
 async function refresh(): Promise<void> {
+  refreshing += 1
   try {
     state.value = await api.napcatStatus()
     error.value = ''
@@ -120,6 +124,7 @@ async function refresh(): Promise<void> {
       qrSvg.value = ''
       qrError.value = ''
       qrFetchedAt.value = 0
+      qrNextAttemptAt.value = 0
       return
     }
     if (qrFetchedAt.value) {
@@ -134,6 +139,8 @@ async function refresh(): Promise<void> {
     }
   } catch (err) {
     error.value = (err as Error).message
+  } finally {
+    refreshing -= 1
   }
 }
 
@@ -266,21 +273,17 @@ const statusText = computed(() => {
   return t('napcat.absent')
 })
 
-onMounted(async () => {
-  await refresh()
-  // One second would hammer docker on a laptop; three keeps the QR step responsive.
-  // The QR step is exactly where someone is typing a token into another window, so the
-  // shared "would this be disruptive" rule applies here too — a refresh mid-typing used
-  // to repaint the card and drop the caret.
-  timer = window.setInterval(() => {
-    if (refreshWouldDisrupt()) return
-    void refresh()
-  }, 3000)
-})
+onMounted(() => void refresh())
 
-onBeforeUnmount(() => {
-  if (timer) window.clearInterval(timer)
-})
+// Three seconds, not one: one would hammer docker on a laptop; three keeps the QR step
+// responsive. The QR step is exactly where someone is typing a token into another window,
+// so the shared "would this be disruptive" rule applies here too — a refresh mid-typing
+// used to repaint the card and drop the caret. `usePolling` applies it, skips a hidden
+// tab, and stops while KeepAlive has the Config page deactivated. The interval used to
+// be cleared only on unmount, which under KeepAlive never comes: after one visit to the
+// page, Docker and the NapCat WebUI were probed every three seconds for as long as the
+// panel stayed open. A tick never starts a second refresh beside one already running.
+usePolling(() => (refreshing ? undefined : refresh()), 3000)
 </script>
 
 <template>
