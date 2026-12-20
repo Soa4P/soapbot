@@ -14,11 +14,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import random
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
+from secrets import SystemRandom
 from typing import Any, TypeVar
 
 import httpx
@@ -37,6 +37,9 @@ T = TypeVar("T")
 #: treat as credential stuffing. What *is* worth retrying is the transient set:
 #: timeouts (408), rate limits (429), and the 5xx family that means "not now".
 RETRYABLE_STATUS = frozenset({408, 409, 425, 429, 500, 502, 503, 504})
+#: Retry backoff jitter; SystemRandom rather than the module PRNG so all randomness in
+#: the package is one kind a static gate does not have to second-guess.
+_JITTER = SystemRandom()
 
 
 class ProviderError(RuntimeError):
@@ -154,7 +157,7 @@ async def retry_async(
                 delay = min(hinted, max_delay)
             else:
                 delay = min(max_delay, base_delay * (2**attempt))
-                delay = random.uniform(0, delay)
+                delay = _JITTER.uniform(0, delay)
             logger.warning(
                 "%s attempt %s/%s failed (%s); retrying in %.2fs",
                 what,

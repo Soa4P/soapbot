@@ -22,9 +22,11 @@ touches docker, the network or the filesystem. Exit codes: 0 healthy, 1 warning,
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import time
@@ -98,6 +100,26 @@ def parse_compose(text: str) -> tuple[str, str]:
     return "", ""
 
 
+def _loopback_host(hostname: str) -> bool:
+    """The name is a loopback one *and* every address it resolves to is loopback."""
+    if hostname not in {"127.0.0.1", "localhost", "::1"}:
+        return False
+    try:
+        infos = socket.getaddrinfo(hostname, None, type=socket.SOCK_STREAM)
+    except OSError:
+        return False
+    if not infos:
+        return False
+    for info in infos:
+        raw = str(info[4][0]).split("%", 1)[0]
+        try:
+            if not ipaddress.ip_address(raw).is_loopback:
+                return False
+        except ValueError:
+            return False
+    return True
+
+
 def _local_probe_url(url: str) -> bool:
     """The guard watches a local service; it is not a general-purpose fetcher."""
     parts = urllib.parse.urlsplit(url)
@@ -105,14 +127,17 @@ def _local_probe_url(url: str) -> bool:
         return False
     if parts.username or parts.password:
         return False
-    return (parts.hostname or "").lower() in {"127.0.0.1", "localhost", "::1"}
+    return _loopback_host((parts.hostname or "").lower())
 
 
 def probe_health(url: str = HEALTH_URL, timeout: float = 5.0) -> str:
     if not _local_probe_url(url):
         return "unreachable"
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as response:
+        # No proxy: an HTTP_PROXY in the environment must not carry a loopback health
+        # probe to some other host (and the probe is only ever allowed to reach loopback).
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(url, timeout=timeout) as response:
             body = response.read(512).decode("utf-8", "replace")
             return "ok" if response.status == 200 and '"status":"ok"' in body.replace(" ", "") else "degraded"
     except (urllib.error.URLError, OSError, ValueError):

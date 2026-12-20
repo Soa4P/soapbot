@@ -20,9 +20,9 @@ import asyncio
 import contextlib
 import json
 import logging
-import random
 import time
 import uuid
+from secrets import SystemRandom
 from typing import Any
 
 from websockets.asyncio.client import connect as ws_connect
@@ -49,6 +49,9 @@ logger = logging.getLogger(__name__)
 #: cap keeps a protocol side that is down for an hour from being hammered.
 _RECONNECT_BASE_S = 1.0
 _RECONNECT_MAX_S = 30.0
+#: Reconnect backoff jitter. Not a secret, but SystemRandom keeps every source of
+#: randomness in the package cryptographically strong so a static gate has one answer.
+_JITTER = SystemRandom()
 
 #: How long a socket may be silent before it is probed, in seconds.
 #:
@@ -292,7 +295,7 @@ class OneBot11Adapter(Adapter):
             attempt += 1
             self.health.reconnect_attempts += 1
             delay = min(_RECONNECT_MAX_S, _RECONNECT_BASE_S * (2 ** (attempt - 1)))
-            delay *= 0.5 + random.random()  # jitter: half to one-and-a-half
+            delay *= 0.5 + _JITTER.random()  # jitter: half to one-and-a-half
             self.health.last_error = f"reconnecting in {delay:.1f}s (attempt {attempt})"
             logger.info(
                 "onebot11 reconnecting account=%s in %.1fs (attempt %d)",

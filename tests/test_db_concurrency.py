@@ -42,8 +42,8 @@ async def test_every_new_connection_has_the_busy_timeout(tmp_path) -> None:
             result = await conn.execute(text("PRAGMA busy_timeout"))
             return int(result.scalar_one())
 
-    assert await read_timeout() > 0
-    assert await read_timeout() > 0
+    assert await read_timeout() == 5000
+    assert await read_timeout() == 5000
     await db.engine.dispose()
 
 

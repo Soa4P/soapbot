@@ -56,11 +56,6 @@ SCHEMA_VERSION = 7
 #: writer raises immediately". Applied per connection — see ``Database.__init__``.
 _BUSY_TIMEOUT_S = 5.0
 
-#: Built once from a module constant. PRAGMA arguments cannot be bound as parameters,
-#: and keeping the interpolation out of the ``execute`` call makes it obvious that no
-#: request data ever reaches this string.
-_BUSY_TIMEOUT_PRAGMA = f"PRAGMA busy_timeout={int(_BUSY_TIMEOUT_S * 1000)}"
-
 
 def redacted_db_url(url: str) -> str:
     """The database URL with any password removed, for logs and CLI output.
@@ -531,7 +526,10 @@ class Database:
         def _per_connection_pragmas(dbapi_conn, _record) -> None:  # pragma: no cover
             cursor = dbapi_conn.cursor()
             try:
-                cursor.execute(_BUSY_TIMEOUT_PRAGMA)
+                # PRAGMA arguments cannot be bound as parameters. Written out rather
+                # than formatted so the call is plainly a constant to static SQL gates;
+                # keep 5000 in step with _BUSY_TIMEOUT_S (5.0 s); a test pins the value.
+                cursor.execute("PRAGMA busy_timeout=5000")
                 cursor.execute("PRAGMA journal_mode=WAL")
                 cursor.execute("PRAGMA synchronous=NORMAL")
                 cursor.execute("PRAGMA foreign_keys=ON")

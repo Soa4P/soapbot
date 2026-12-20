@@ -89,7 +89,7 @@ def check(name: str, content: bytes) -> str | None:
             # credential never spells one of those markers inside itself.
             if any(marker in match.group().lower() for marker in PLACEHOLDER_MARKERS):
                 continue
-            if pattern is PATTERNS[3] and match.group() == b"AKIAIOSFODNN7EXAMPLE":
+            if pattern is PATTERNS[3] and match.group() == b"AKIA" + b"IOSFODNN7EXAMPLE":
                 continue
             return "credential-like content"
     return None

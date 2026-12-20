@@ -301,12 +301,19 @@ def _extract(archive: zipfile.ZipFile, staging: Path, root_prefix: str) -> None:
         if not parts:
             continue
         dest = staging.joinpath(*parts)
-        # Re-checked after stripping the prefix: a prefix match on strings once let
-        # "pkg/../outside" through, and joinpath resolves that happily.
-        if staging.resolve() not in dest.resolve().parents:
+        # Resolve once and use the *resolved* path for both the containment check and the
+        # open: checking one spelling and writing another is what a symlink or `..` swap
+        # needs. ``relative_to`` raises ValueError for anything outside the staging root.
+        root = staging.resolve()
+        try:
+            target = dest.resolve()
+            target.relative_to(root)
+        except ValueError as exc:
+            raise InstallError(f"path escapes the plugin directory: {info.filename}") from exc
+        if target == root:
             raise InstallError(f"path escapes the plugin directory: {info.filename}")
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        with archive.open(info) as src, open(dest, "wb") as out:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with archive.open(info) as src, target.open("wb") as out:
             while chunk := src.read(64 * 1024):
                 written += len(chunk)
                 if written > MAX_UNCOMPRESSED_BYTES:
