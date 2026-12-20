@@ -1245,6 +1245,7 @@ export default {
   'chat.badge.note': 'Note only',
   'chat.badge.notSent': 'Not sent',
   'chat.badge.sendFailed': 'Send failed',
+  'chat.badge.unconfirmed': 'Result unconfirmed',
   'chat.badge.rejected': 'Rejected{reason}',
   'chat.badge.image': 'External image',
   'chat.info.title': 'Session info',

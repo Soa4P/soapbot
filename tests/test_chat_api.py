@@ -319,6 +319,43 @@ async def test_latest_returns_the_newest_page_ascending(env) -> None:
     assert body["has_older"] is True
 
 
+async def test_history_pages_carry_the_delivery_state(env) -> None:
+    """A reopened session must still show which of its rows were refused or failed.
+
+    The first screen and "load earlier" read these pages, not the forward cursor:
+    a page without the delivery fields turned a rejected row into a normal one
+    the moment the session was reopened.
+    """
+    for role, content, state, reason in (
+        ("user", "refused", "rejected", "abuse_rate_limited"),
+        ("assistant", "never sent", "send_failed", ""),
+    ):
+        await env.memory.archive_message(
+            session_key="qq:group:1",
+            role=role,
+            content=content,
+            adapter="web",
+            state=state,
+            reason=reason,
+            client_id="c-page-1" if role == "user" else "",
+        )
+    newer = await env.memory.archive_message(
+        session_key="qq:group:1", role="user", content="newer", adapter="web"
+    )
+    for params in ({"latest": "true"}, {"before_id": newer}):
+        response = await env.client.get(
+            "/api/chat/messages", params={"session_key": "qq:group:1", **params}
+        )
+        assert response.status_code == 200, params
+        rows = {row["content"]: row for row in response.json()["messages"]}
+        assert rows["refused"]["state"] == "rejected"
+        assert rows["refused"]["reason"] == "abuse_rate_limited"
+        assert rows["refused"]["client_id"] == "c-page-1"
+        assert rows["never sent"]["state"] == "send_failed"
+        if "newer" in rows:
+            assert rows["newer"]["state"] == "ok"
+
+
 async def test_latest_on_a_short_session_reports_no_older(env) -> None:
     """A page ending exactly at the first message must not leave a dead load button."""
     await _seed("qq:group:1", 2, env.memory)

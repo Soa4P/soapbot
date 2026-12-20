@@ -49,12 +49,46 @@ let viewSeq = 0
 /** True while KeepAlive has this view deactivated, or after unmount: no SSE. */
 let streamHeld = false
 
+/** Set on unmount alone: a late result must not write a draft after sign-out. */
+let unmounted = false
+
 /**
- * Talk bubbles whose POST answered without naming their archived row (a
- * refusal, or an older backend). The in-order read replaces each with the row
- * it archived; a failed read is retried by reading again, never by resending.
+ * Talk bubbles not yet matched to their archived row, whether the POST answered
+ * without naming it or its outcome was lost entirely. The in-order read replaces
+ * each with the row it archived: by `client_id` when the row carries one, by text
+ * only for an answered send against a legacy row (text alone cannot tell two sends
+ * of the same words apart).
  */
-const settledTalk: { id: number; content: string }[] = []
+const settledTalk: { id: number; client_id: string; content: string; confirmed: boolean }[] = []
+
+/**
+ * How long an unconfirmed send waits for its archive row before it is shown as
+ * failed, and how many further waits a failed check may take.
+ *
+ * "Unconfirmed" exists for the send whose answer was lost after the server
+ * archived it. It must not become a state a message stays in forever: when the
+ * request never arrived, no row is ever going to clear it. The server archives
+ * the user row before it asks the model anything, so a tail read that succeeds
+ * after the grace and still holds no row for the send means it was not delivered.
+ */
+const UNCONFIRMED_GRACE_MS = 60_000
+const UNCONFIRMED_RECHECKS = 2
+
+/** Grace timers of unconfirmed sends, by bubble id. A bubble that settles cancels its own. */
+const unconfirmedTimers = new Map<number, ReturnType<typeof setTimeout>>()
+
+function clearUnconfirmedTimers(): void {
+  for (const timer of unconfirmedTimers.values()) clearTimeout(timer)
+  unconfirmedTimers.clear()
+}
+
+/** Stable id for one talk send, echoed by the server on the archived row. */
+function newClientId(): string {
+  const c = globalThis.crypto as Crypto | undefined
+  if (c && typeof c.randomUUID === 'function') return `c-${c.randomUUID()}`
+  // degraded: a browser without randomUUID still gets a collision-resistant-enough id.
+  return `c-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+}
 
 /** Notes whose save failed while their draft slot was taken: one retry entry each. */
 const unsavedNotes = ref<{ key: string; text: string }[]>([])
@@ -171,28 +205,47 @@ function hasRow(id: number): boolean {
  * Add one archived row, keeping the list in server-id order; pending bubbles
  * (negative ids) stay at the tail. False when the row is already shown — the
  * same note arrives as a receipt and again on the stream, and it must render once.
+ *
+ * The tail is the pending region: an archived row only ever goes into the archived
+ * prefix. Walking back from `list.length` used to stop at the first negative id and
+ * leave the new row *after* the bubble, so an older row arriving while a send was in
+ * flight rendered out of order ([10, -1, 11] instead of [10, 11, -1]).
  */
 function insertArchived(row: ChatMessage): boolean {
   if (hasRow(row.id)) return false
   const list = messages.value
-  let at = list.length
+  const firstPending = list.findIndex((item) => item.id < 0)
+  const end = firstPending < 0 ? list.length : firstPending
+  let at = end
   while (at > 0 && list[at - 1]!.id > row.id) at -= 1
   list.splice(at, 0, row)
   return true
 }
 
 /**
- * `row` is the archive copy of a talk bubble whose POST already answered: drop
- * that bubble so the archived row is its only copy. Oldest first and by content,
- * so two sends of the same text each give way to their own row.
+ * `row` is the archive copy of a talk bubble that is still showing locally: drop
+ * that bubble so the archived row is its only copy. A row that names a client id
+ * matches only that bubble (two sends of the same text are two messages); a legacy
+ * row without one is paired by content, oldest first, and only with a bubble whose
+ * POST had answered — an unconfirmed send must never be claimed by text.
  */
 function consumeSettled(row: ChatMessage): void {
   if (row.role !== 'user') return
-  const content = row.content.trim()
-  const at = settledTalk.findIndex((entry) => entry.content === content)
+  let at = -1
+  if (row.client_id) {
+    at = settledTalk.findIndex((entry) => entry.client_id === row.client_id)
+  } else {
+    const content = row.content.trim()
+    at = settledTalk.findIndex((entry) => entry.confirmed && entry.content === content)
+  }
   if (at < 0) return
   const [entry] = settledTalk.splice(at, 1)
   messages.value = messages.value.filter((item) => item.id !== entry!.id)
+  const timer = unconfirmedTimers.get(entry!.id)
+  if (timer !== undefined) {
+    clearTimeout(timer)
+    unconfirmedTimers.delete(entry!.id)
+  }
 }
 
 /**
@@ -203,9 +256,23 @@ function consumeSettled(row: ChatMessage): void {
  * archived ahead of its 429 makes it the certain one. A bubble settling after
  * its own row is already on screen must not be registered for a later swap.
  */
-function archiveCopy(content: string, readBefore: number): ChatMessage | undefined {
+function archiveCopy(
+  content: string,
+  readBefore: number,
+  clientId: string,
+): ChatMessage | undefined {
+  const exact = messages.value.find(
+    (row) => row.id > 0 && row.role === 'user' && row.client_id === clientId,
+  )
+  if (exact) return exact
+  // Legacy rows (or an older backend) carry no client id: content pairing only
+  // among rows that have none, so two same-text sends cannot claim each other's row.
   return messages.value.find(
-    (row) => row.id > readBefore && row.role === 'user' && row.content.trim() === content,
+    (row) =>
+      row.id > readBefore &&
+      row.role === 'user' &&
+      !row.client_id &&
+      row.content.trim() === content,
   )
 }
 
@@ -279,11 +346,13 @@ async function openSession(key: string): Promise<void> {
   const seq = ++viewSeq
   messages.value = []
   settledTalk.length = 0
+  clearUnconfirmedTimers()
   cursor.value = 0
   hasOlder.value = false
   loadingEarlier.value = false
   loadingMessages.value = true
   error.value = ''
+  noteError.value = ''
   unread.value = 0
   closeStream()
   try {
@@ -345,8 +414,20 @@ async function syncTail(key: string, seq: number): Promise<void> {
 }
 
 /** Record the POST's answer on a talk bubble: the archive now holds a row for it. */
-function settleTalk(optimistic: ChatMessage, state: 'ok' | 'rejected', reason?: string): void {
-  settledTalk.push({ id: optimistic.id, content: optimistic.content })
+function settleTalk(
+  optimistic: ChatMessage,
+  state: 'ok' | 'rejected' | 'unconfirmed',
+  reason?: string,
+  confirmed = true,
+): void {
+  if (!settledTalk.some((entry) => entry.id === optimistic.id)) {
+    settledTalk.push({
+      id: optimistic.id,
+      client_id: optimistic.client_id ?? '',
+      content: optimistic.content,
+      confirmed,
+    })
+  }
   const local = messages.value.find((row) => row.id === optimistic.id)
   if (local) {
     local.state = state
@@ -354,11 +435,108 @@ function settleTalk(optimistic: ChatMessage, state: 'ok' | 'rejected', reason?: 
   }
 }
 
+/** Whether the bubble `id` is still on screen, waiting for its archive row. */
+function isUnconfirmed(id: number): boolean {
+  const local = messages.value.find((row) => row.id === id)
+  return local !== undefined && local.state === 'unconfirmed'
+}
+
+/**
+ * End an unconfirmed send's wait once the grace has passed: read the tail, and
+ * if the archive still holds nothing for the send, show it as an ordinary
+ * failure (the text stays on the bubble to copy). The settled entry stays
+ * behind on purpose — should the row land even later, it still replaces the
+ * bubble instead of joining it.
+ */
+function armUnconfirmedExpiry(key: string, seq: number, id: number, attempt = 0): void {
+  const previous = unconfirmedTimers.get(id)
+  if (previous !== undefined) clearTimeout(previous)
+  const timer = setTimeout(() => {
+    unconfirmedTimers.delete(id)
+    void expireUnconfirmed(key, seq, id, attempt)
+  }, UNCONFIRMED_GRACE_MS)
+  unconfirmedTimers.set(id, timer)
+}
+
+async function expireUnconfirmed(
+  key: string,
+  seq: number,
+  id: number,
+  attempt: number,
+): Promise<void> {
+  // Gone already: its row arrived, or the session was reopened without it.
+  if (!isCurrent(seq, key) || !isUnconfirmed(id)) return
+  let checked = true
+  try {
+    await syncTail(key, seq)
+  } catch {
+    checked = false
+  }
+  if (!isCurrent(seq, key) || !isUnconfirmed(id)) return
+  if (!checked && attempt < UNCONFIRMED_RECHECKS) {
+    // The archive could not be read: wait another grace before settling for
+    // "failed" without the check.
+    armUnconfirmedExpiry(key, seq, id, attempt + 1)
+    return
+  }
+  const local = messages.value.find((row) => row.id === id)
+  if (!local) return
+  local.state = 'send_failed'
+  local.reason = 'unconfirmed'
+}
+
+/**
+ * Grace timers do not survive a KeepAlive pause (the view clears them on the
+ * way out), so a send still unconfirmed when the user returns gets a fresh one.
+ */
+function armUnconfirmedExpiries(): void {
+  const key = activeKey.value
+  if (!key) return
+  for (const entry of settledTalk) {
+    if (entry.confirmed || unconfirmedTimers.has(entry.id)) continue
+    if (isUnconfirmed(entry.id)) armUnconfirmedExpiry(key, viewSeq, entry.id)
+  }
+}
+
+/**
+ * A talk send failed after the user left its session: its bubble went with that
+ * view, so the text now survives only in the session's draft. The outcome may
+ * still be unknown — a dropped answer can hide an archived send — so the tail is
+ * read first: with the row already in the archive, a draft would only invite a
+ * second copy. A definite refusal needs no read: nothing was archived.
+ */
+async function keepUndeliveredTalk(
+  key: string,
+  readBefore: number,
+  clientId: string,
+  text: string,
+  definite: boolean,
+): Promise<void> {
+  if (!definite) {
+    try {
+      const tail = await chatApi.messages(key, { afterId: readBefore, limit: 100 })
+      const archived = tail.messages.some(
+        (row) => row.id > 0 && row.role === 'user' && row.client_id === clientId,
+      )
+      if (archived) return
+    } catch {
+      // degraded: the archive cannot be checked; keeping the text beats losing it.
+    }
+  }
+  if (key === activeKey.value) {
+    // A → B → A: the session was reopened meanwhile, so this is a new view of it.
+    if (draft.value === '') draft.value = text
+    return
+  }
+  if (loadDraft(key) === '') saveDraft(key, text)
+}
+
 async function sendTalk(text: string): Promise<void> {
   const key = talkKey.value
   if (!key) return
   const seq = viewSeq
   const readBefore = cursor.value
+  const clientId = newClientId()
   saving.value = true
   noteError.value = ''
   const optimistic: ChatMessage = {
@@ -370,6 +548,7 @@ async function sendTalk(text: string): Promise<void> {
     user_name: me.value?.username ?? '',
     created_at: Date.now() / 1000,
     state: 'ok',
+    client_id: clientId,
   }
   messages.value.push(optimistic)
   await scrollToBottom(true)
@@ -377,7 +556,7 @@ async function sendTalk(text: string): Promise<void> {
     let result: { reply: string; message?: ChatMessage | null }
     let refusal = ''
     try {
-      result = await chatApi.talk(text)
+      result = await chatApi.talk(text, clientId)
     } catch (err) {
       if (!(err instanceof ApiError) || err.status !== 429) throw err
       refusal = err.message || t('chat.talk.refused')
@@ -390,7 +569,7 @@ async function sendTalk(text: string): Promise<void> {
     // rows the read has not delivered yet may sit before it.
     const receipt = result.message
     const archived =
-      receipt && receipt.id > 0 ? receipt : archiveCopy(optimistic.content, readBefore)
+      receipt && receipt.id > 0 ? receipt : archiveCopy(optimistic.content, readBefore, clientId)
     if (archived) {
       messages.value = messages.value.filter((row) => row.id !== optimistic.id)
       insertArchived(archived)
@@ -413,27 +592,66 @@ async function sendTalk(text: string): Promise<void> {
       await router.replace({ path: '/chat/login', query: { next: '/chat' } })
       return
     }
-    // Network/5xx: the request never reached the server, so there is no server row.
-    // Keep the bubble but mark it failed instead of silently deleting it. Mutate the
-    // row *through the reactive list* — the raw `optimistic` object is no longer the
-    // reference Vue tracks once it was pushed.
-    const local = messages.value.find((row) => row.id === optimistic.id)
-    if (local) {
-      local.state = 'send_failed'
-      local.reason = 'network'
+    // 4xx (validation, talk disabled) is a definite refusal before the pipeline ran;
+    // a timeout, dropped connection or 5xx may have happened after the server
+    // archived the row. Those two cases must not be shown the same way. 408 is a
+    // timeout reported by an intermediary: it belongs with the second.
+    const definite =
+      err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 408
+    if (!isCurrent(seq, key)) {
+      // The user left this session while the request was in flight: its outcome
+      // belongs to that session's view, never to the one open now. The text goes
+      // back into that session's draft rather than being dropped — unless the
+      // archive already took it.
+      if (!unmounted) await keepUndeliveredTalk(key, readBefore, clientId, text, definite)
+      return
     }
-    noteError.value = err instanceof Error ? err.message : t('chat.talk.refused')
+    const alreadyArchived = messages.value.find(
+      (row) => row.id > 0 && row.role === 'user' && row.client_id === clientId,
+    )
+    if (alreadyArchived) {
+      // The stream or an earlier read delivered the archive row: this bubble is its
+      // placeholder, so it goes instead of sitting beside it as a second copy.
+      messages.value = messages.value.filter((row) => row.id !== optimistic.id)
+    } else if (definite) {
+      // Mutate the row *through the reactive list* — the raw `optimistic` object is
+      // no longer the reference Vue tracks once it was pushed.
+      const local = messages.value.find((row) => row.id === optimistic.id)
+      if (local) {
+        local.state = 'send_failed'
+        local.reason = 'network'
+      }
+      noteError.value = err instanceof Error ? err.message : t('chat.talk.refused')
+    } else {
+      // Outcome unknown: the server may already have archived the row before the
+      // answer was lost. Keep the bubble as "unconfirmed" and let the archive row
+      // (matched by client_id) clear it — marking it failed invited a resend that
+      // archived the text twice. Check the tail now; the stream/poll retries later,
+      // and the grace timer ends the wait if no row ever comes.
+      settleTalk(optimistic, 'unconfirmed', undefined, false)
+      armUnconfirmedExpiry(key, seq, optimistic.id)
+      try {
+        await syncTail(key, seq)
+      } catch {
+        // degraded: the stream replays from the same cursor.
+      }
+    }
   } finally {
     saving.value = false
   }
 }
 
+/** Invalidates an in-flight session-list response when the view stops polling. */
+let sessionsRequest = 0
+
 async function refreshSessions(): Promise<void> {
   if (loadingSessions.value) return
+  const request = ++sessionsRequest
   try {
     const result = await chatApi.sessions()
-    // A reply that lands after the view stopped polling belongs to nobody's screen.
-    if (sessionsTimer === null) return
+    // A response from an earlier activation — or an older tick of this one — belongs
+    // to a view that is no longer current; a newer refresh has already won.
+    if (request !== sessionsRequest) return
     sessions.value = result.sessions
     scope.value = result.scope
   } catch {
@@ -596,6 +814,10 @@ function startPolling(): void {
 function stopPolling(): void {
   if (sessionsTimer !== null) clearInterval(sessionsTimer)
   sessionsTimer = null
+  // A list request still in flight belongs to the activation that is ending.
+  sessionsRequest += 1
+  // Grace timers too: a deactivated view has no stream to check the tail against.
+  clearUnconfirmedTimers()
 }
 
 onMounted(() => {
@@ -607,6 +829,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   streamHeld = true
+  unmounted = true
   stopPolling()
   closeStream()
 })
@@ -625,6 +848,7 @@ onActivated(() => {
   if (activeKey.value) {
     void refreshSessions()
     openStream()
+    armUnconfirmedExpiries()
   }
 })
 </script>
@@ -736,7 +960,7 @@ onActivated(() => {
             v-for="row in messages"
             :key="row.id"
             :message="row"
-            :pending="row.id < 0"
+            :pending="row.id < 0 && row.state !== 'unconfirmed'"
           />
           <p v-if="unread > 0" class="chat__unread" aria-live="polite">
             {{ t('chat.newMessages') }} · {{ unread }}

@@ -52,9 +52,10 @@ class SessionRow {
   bool isWebTalk(String accountId) => sessionKey == 'web:private:account-$accountId';
 }
 
-/// Delivery state of one archived message (schema v6). `sending` never comes from
-/// the server: it is the optimistic state a client shows before the request settles.
-enum DeliveryState { ok, sendFailed, rejected, sending }
+/// Delivery state of one archived message (schema v6). `sending` / `unconfirmed`
+/// never come from the server: they are the optimistic states a client shows before
+/// a request settles (or while its outcome is unknown after a lost answer).
+enum DeliveryState { ok, sendFailed, rejected, sending, unconfirmed }
 
 DeliveryState? parseDeliveryState(String? raw) {
   switch (raw) {
@@ -80,6 +81,7 @@ class Message {
     this.imageDesc,
     this.state,
     this.reason = '',
+    this.clientId = '',
   });
 
   final int id;
@@ -92,6 +94,8 @@ class Message {
   final DeliveryState? state;
   /// Short stable token for `rejected` rows — never prose, never the message body.
   final String reason;
+  /// Client-generated send id (web talk, schema v8), echoed on the archived row.
+  final String clientId;
 
   bool get isNote => role == 'note';
 
@@ -105,6 +109,7 @@ class Message {
         imageDesc: json['image_desc'] as String?,
         state: parseDeliveryState(json['state'] as String?),
         reason: json['reason'] as String? ?? '',
+        clientId: json['client_id'] as String? ?? '',
       );
 }
 
@@ -350,9 +355,18 @@ class ChatApi {
 
   /// Converse with the bot. The server derives the session from the authenticated
   /// account, so no key is sent — a client-named key would be a forgery primitive.
-  Future<TalkResult> talk(String content) async {
-    final body = await _send('POST', '/api/chat/messages',
-        body: {'content': content}, timeout: _talkTimeout);
+  /// [clientId] is echoed on the archived row so a lost POST answer can still find
+  /// its row without matching on text.
+  Future<TalkResult> talk(String content, {String clientId = ''}) async {
+    final body = await _send(
+      'POST',
+      '/api/chat/messages',
+      body: {
+        'content': content,
+        if (clientId.isNotEmpty) 'client_id': clientId,
+      },
+      timeout: _talkTimeout,
+    );
     final raw = body['message'];
     return TalkResult(
       reply: body['reply'] as String? ?? '',

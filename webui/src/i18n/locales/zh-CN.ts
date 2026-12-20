@@ -1238,6 +1238,7 @@ export default {
   'chat.badge.note': '仅记录',
   'chat.badge.notSent': '未发送',
   'chat.badge.sendFailed': '发送失败',
+  'chat.badge.unconfirmed': '结果待确认',
   'chat.badge.rejected': '被拒绝{reason}',
   'chat.badge.image': '外部图片',
   'chat.info.title': '会话信息',
