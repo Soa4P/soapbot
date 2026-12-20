@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h, KeepAlive, ref } from 'vue'
 
 import type { ChatMessage, ChatMessagePage } from '@/api/client'
+import { mountKept } from '@/test/keepAliveShell'
 
 const replace = vi.fn()
 
@@ -603,5 +604,187 @@ describe('ChatView lifecycle under KeepAlive (W05)', () => {
     await vi.advanceTimersByTimeAsync(30_500)
     await flushPromises()
     expect(polls()).toBe(2)
+  })
+
+  it('R3: a list response from before a deactivation cannot overwrite the refreshed list', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const initial = {
+      sessions: [
+        { session_key: 'web:private:account-3', message_count: 1, last_at: 0 },
+        { session_key: 'qq:group:1', message_count: 1, last_at: 0 },
+      ],
+      scope: 'member' as const,
+    }
+    const old = deferred<typeof initial>()
+    const fresh = deferred<{
+      sessions: { session_key: string; message_count: number; last_at: number }[]
+      scope: 'member'
+    }>()
+    chatApi.sessions
+      .mockResolvedValueOnce(initial)
+      .mockImplementationOnce(() => old.promise)
+      .mockImplementationOnce(() => fresh.promise)
+    const shell = mountKept(ChatView)
+    const wrapper = shell.wrapper
+    await flushPromises()
+
+    // Timer tick starts a refresh that is still in flight when the page is left.
+    await vi.advanceTimersByTimeAsync(30_500)
+    await flushPromises()
+    await shell.leave()
+    await shell.enter()
+    await flushPromises()
+
+    // The activation's own refresh answers first; the pre-deactivation one lands last.
+    fresh.resolve({
+      sessions: [{ session_key: 'qq:group:1', message_count: 99, last_at: 0 }],
+      scope: 'member',
+    })
+    await flushPromises()
+    expect(sessionRows(wrapper)).toHaveLength(1)
+    expect(wrapper.find('.sessions').text()).toContain('99')
+
+    old.resolve(initial)
+    await flushPromises()
+    expect(sessionRows(wrapper)).toHaveLength(1)
+    expect(wrapper.find('.sessions').text()).toContain('99')
+    shell.unmount()
+  })
+})
+
+describe('ChatView round 7: lost receipts, scoped errors and pending order (R1–R4)', () => {
+  beforeEach(() => {
+    vi.stubGlobal('EventSource', FakeEventSource)
+    FakeEventSource.all.length = 0
+    localStorage.clear()
+    window.matchMedia = window.matchMedia || (() => ({ matches: false }) as MediaQueryList)
+    Element.prototype.scrollTo = Element.prototype.scrollTo || (() => {})
+    chatApi.messages.mockReset()
+    chatApi.messages.mockImplementation(
+      async (key: string, opts: { latest?: boolean; beforeId?: number; afterId?: number } = {}) => {
+        if (opts.latest) return page(key, [row(key === A ? 10 : 20, key, `${key} base`)])
+        return { session_key: key, messages: [], next_after_id: opts.afterId ?? 0 }
+      },
+    )
+    chatApi.talk.mockReset()
+    chatApi.note.mockReset()
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.useRealTimers()
+  })
+
+  async function apiError(status: number, message: string): Promise<Error & { status: number }> {
+    const ctor = (await import('@/api/client')).ApiError as unknown as new (
+      status: number,
+      detail: string,
+    ) => Error & { status: number }
+    return new ctor(status, message)
+  }
+
+  it('R2: a row delivered before the timeout leaves one bubble, not a failed duplicate', async () => {
+    const wrapper = await mountView()
+    const answer = deferred<{ session_key: string; reply: string; trace_id: string }>()
+    chatApi.talk.mockReturnValueOnce(answer.promise)
+    await textarea(wrapper).setValue('lost')
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+    const clientId = chatApi.talk.mock.calls[0]![1] as string
+    expect(clientId).toBeTruthy()
+
+    // The server archived the row and the stream delivered it before the POST timed out.
+    liveStream().push(row(11, A, 'lost', 'user', { client_id: clientId }))
+    await flushPromises()
+    answer.reject(await apiError(0, 'timeout'))
+    await flushPromises()
+
+    expect(bodies(wrapper)).toEqual([`${A} base`, 'lost'])
+    expect(mutedTags(wrapper)).not.toContain('Send failed')
+    expect(mutedTags(wrapper)).not.toContain('Result unconfirmed')
+    wrapper.unmount()
+  })
+
+  it('R2: a timeout shows "result unconfirmed" and the row clears it later', async () => {
+    const wrapper = await mountView()
+    chatApi.talk.mockRejectedValueOnce(await apiError(0, 'timeout'))
+    await submit(wrapper, 'maybe')
+    const clientId = chatApi.talk.mock.calls[0]![1] as string
+    expect(bodies(wrapper)).toEqual([`${A} base`, 'maybe'])
+    expect(mutedTags(wrapper)).toContain('Result unconfirmed')
+    expect(mutedTags(wrapper)).not.toContain('Send failed')
+
+    liveStream().push(row(11, A, 'maybe', 'user', { client_id: clientId }))
+    await flushPromises()
+    expect(bodies(wrapper)).toEqual([`${A} base`, 'maybe'])
+    expect(mutedTags(wrapper)).not.toContain('Result unconfirmed')
+    wrapper.unmount()
+  })
+
+  it('R2: an unconfirmed send is not matched by text to a legacy row', async () => {
+    const wrapper = await mountView()
+    chatApi.talk.mockRejectedValueOnce(await apiError(0, 'timeout'))
+    await submit(wrapper, 'same')
+    // No client id on the row: merging by text would let two same-text sends claim
+    // each other's archive rows.
+    liveStream().push(row(11, A, 'same'))
+    await flushPromises()
+    expect(mutedTags(wrapper)).toContain('Result unconfirmed')
+    expect(bodies(wrapper)).toEqual([`${A} base`, 'same', 'same'])
+    wrapper.unmount()
+  })
+
+  it('R1: a note error from one session is not shown in the next', async () => {
+    const wrapper = await mountView()
+    chatApi.messages.mockResolvedValueOnce(page(B, [row(20, B, 'B base')]))
+    await sessionRows(wrapper)[1]!.trigger('click')
+    await flushPromises()
+    chatApi.note.mockRejectedValueOnce(new TypeError('network down'))
+    await submit(wrapper, 'memo')
+    expect(wrapper.find('.chat__noteerror').exists()).toBe(true)
+
+    chatApi.messages.mockResolvedValueOnce(page(A, [row(10, A, 'A base')]))
+    await sessionRows(wrapper)[0]!.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.chat__noteerror').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('R1: a late talk failure in the session left behind does not surface in the open one', async () => {
+    const wrapper = await mountView()
+    const answer = deferred<{ session_key: string; reply: string; trace_id: string }>()
+    chatApi.talk.mockReturnValueOnce(answer.promise)
+    await textarea(wrapper).setValue('boom')
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+
+    chatApi.messages.mockResolvedValueOnce(page(B, [row(20, B, 'B base')]))
+    await sessionRows(wrapper)[1]!.trigger('click')
+    await flushPromises()
+    answer.reject(await apiError(400, 'bad request'))
+    await flushPromises()
+
+    expect(bodies(wrapper)).toEqual(['B base'])
+    expect(wrapper.find('.chat__noteerror').exists()).toBe(false)
+    // A definite failure belongs to the session it was written in: its draft gets it.
+    expect(localStorage.getItem(`soapbot.draft.3.${A}`)).toBe('boom')
+    wrapper.unmount()
+  })
+
+  it('R4: an archived row arriving during a send is placed before the pending bubble', async () => {
+    const wrapper = await mountView()
+    const answer = deferred<{ session_key: string; reply: string; trace_id: string }>()
+    chatApi.talk.mockReturnValueOnce(answer.promise)
+    await textarea(wrapper).setValue('sending')
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+
+    liveStream().push(row(11, A, 'earlier'))
+    await flushPromises()
+    // Archived rows stay in id order; the pending bubble stays at the tail.
+    expect(bodies(wrapper)).toEqual([`${A} base`, 'earlier', 'sending'])
+    answer.resolve({ session_key: A, reply: 'ok', trace_id: 't' })
+    await flushPromises()
+    wrapper.unmount()
   })
 })

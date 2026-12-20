@@ -318,13 +318,25 @@ async def _v7_trace_log(conn: Any) -> None:
         await conn.execute(text(statement))
 
 
+async def _v8_message_client_id(conn: Any) -> None:
+    """Client send id on messages (web talk), so a lost POST receipt still reconciles.
+
+    The server archives the turn before it answers the POST. Without an id the row
+    carries, a client whose response was lost can only guess by text — and two sends
+    of the same text would claim each other's row. Nullable: legacy rows and platform
+    events simply read as empty.
+    """
+    if await _table_exists(conn, "messages"):
+        await _add_column(conn, "messages", "client_id", "VARCHAR(64)")
+
+
 #: ``{target_version: step}``. The step moves the database *to* ``target_version``.
 #:
 #: Version 1 was the first schema and needed no step. Version 2 adds the index above.
 #: Version 3 adds the scene layer (cards, portraits, links). Version 4 adds the memory
 #: layer metadata (summary windows, archive flag, self-notes, timeline). Version 5 adds
 #: the artifact index. Version 6 adds message delivery state and the QQ binding.
-#: Version 7 adds the durable trace index.
+#: Version 7 adds the durable trace index. Version 8 adds the client send id on messages.
 #: ``tests/test_migrations.py`` monkeypatches this table to exercise the loop, the gap
 #: check and rollback independently of the real step.
 MIGRATIONS: dict[int, MigrationStep] = {
@@ -334,6 +346,7 @@ MIGRATIONS: dict[int, MigrationStep] = {
     5: _v5_artifact_index,
     6: _v6_message_state_and_binding,
     7: _v7_trace_log,
+    8: _v8_message_client_id,
 }
 
 

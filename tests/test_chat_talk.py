@@ -45,6 +45,7 @@ class _StubPipeline:
             user_id=event.sender.user_id,
             user_name=event.sender.nickname,
             message_id=event.message_id,
+            client_id=event.client_id,
             trace_id=event.trace_id,
         )
         if self.reply:
@@ -189,6 +190,51 @@ async def test_the_receipt_is_null_when_the_turn_was_not_archived(env, monkeypat
     response = await env.client.post("/api/chat/messages", json={"content": "在吗"})
     assert response.status_code == 200
     assert response.json()["message"] is None
+
+
+async def test_client_id_is_echoed_on_the_receipt_and_the_forward_read(env) -> None:
+    """The client send id is how a lost POST answer finds its archive row later."""
+    response = await env.client.post(
+        "/api/chat/messages", json={"content": "带标识", "client_id": "c-abc-123"}
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["message"]["client_id"] == "c-abc-123"
+    forward = await env.client.get(
+        "/api/chat/messages", params={"session_key": body["session_key"], "limit": 10}
+    )
+    assert forward.json()["messages"][0]["client_id"] == "c-abc-123"
+
+
+async def test_a_rejected_talk_row_also_carries_the_client_id(env, monkeypatch) -> None:
+    class _HaltBeforePersist:
+        async def __call__(self, event):
+            return SimpleNamespace(
+                model_reply="", halted=True, halt_reason="abuse_rate_limited"
+            )
+
+    monkeypatch.setattr("soapbot.app.get_runtime", lambda: _runtime(env.memory, _HaltBeforePersist()))
+    response = await env.client.post(
+        "/api/chat/messages", json={"content": "不行", "client_id": "c-rej-1"}
+    )
+    assert response.status_code == 429
+    forward = await env.client.get(
+        "/api/chat/messages",
+        params={"session_key": f"web:private:account-{env.owner.id}", "limit": 10},
+    )
+    row = forward.json()["messages"][0]
+    assert row["state"] == "rejected"
+    assert row["reason"] == "abuse_rate_limited"
+    assert row["client_id"] == "c-rej-1"
+
+
+@pytest.mark.parametrize("client_id", ["bad id", "x" * 65, "c\nid", "中文"])
+async def test_client_id_is_validated(env, client_id: str) -> None:
+    response = await env.client.post(
+        "/api/chat/messages", json={"content": "hi", "client_id": client_id}
+    )
+    assert response.status_code == 422
+    assert env.pipeline.seen == []
 
 
 async def test_member_without_a_grant_gets_404(env) -> None:

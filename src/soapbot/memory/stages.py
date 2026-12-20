@@ -83,6 +83,7 @@ class PersistStage(Stage):
                 user_name=ctx.event.sender.display_name,
                 image_desc=image_desc,
                 message_id=ctx.event.message_id,
+                client_id=ctx.event.client_id,
                 trace_id=ctx.event.trace_id,
             )
             ctx.extras["persisted_inbound"] = True

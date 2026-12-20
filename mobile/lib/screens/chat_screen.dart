@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' show Random;
 
 import 'package:flutter/material.dart';
 
@@ -36,11 +37,11 @@ class _ChatScreenState extends State<ChatScreen> {
   final _scroll = ScrollController();
   final List<Message> _messages = [];
 
-  /// Talk bubbles whose POST answered without naming their archived row (a
-  /// refusal, or an older backend). The next in-order read replaces each with
-  /// the row it archived; a failed read is retried by reading again, never by
-  /// resending.
-  final List<Message> _settled = [];
+  /// Talk bubbles not yet matched to their archived row: answered without a receipt,
+  /// or with an outcome that was lost entirely. The in-order read replaces each by
+  /// `clientId` when the row carries one, by text only for an answered send against a
+  /// legacy row (text alone cannot tell two sends of the same words apart).
+  final List<_SettledTalk> _settled = [];
   Timer? _timer;
   int _cursor = 0;
   bool _loading = true;
@@ -102,12 +103,21 @@ class _ChatScreenState extends State<ChatScreen> {
 
   bool _hasRow(int id) => _messages.any((m) => m.id == id);
 
+  /// Stable id for one talk send, echoed by the server on the archived row.
+  String _newClientId() {
+    final micros = DateTime.now().microsecondsSinceEpoch.toRadixString(36);
+    final rand = Random.secure().nextInt(1 << 32).toRadixString(36);
+    return 'm-$micros-$rand';
+  }
+
   /// Add one archived row in server-id order; pending bubbles (negative ids) stay
-  /// at the tail. False when the row is already shown: a note arrives as a receipt
-  /// and again on the poll, and it must render once.
+  /// at the tail. The archived prefix is searched, not the whole list: starting from
+  /// the end stopped at the first negative id and left an older row after the bubble.
   bool _insertArchived(Message row) {
     if (_hasRow(row.id)) return false;
-    var at = _messages.length;
+    final firstPending = _messages.indexWhere((m) => m.id < 0);
+    final end = firstPending < 0 ? _messages.length : firstPending;
+    var at = end;
     while (at > 0 && _messages[at - 1].id > row.id) {
       at -= 1;
     }
@@ -115,13 +125,19 @@ class _ChatScreenState extends State<ChatScreen> {
     return true;
   }
 
-  /// [row] is the archive copy of a talk bubble whose POST already answered: drop
-  /// that bubble so the archived row is its only copy. Oldest first and by
-  /// content, so two sends of the same text each give way to their own row.
+  /// [row] is the archive copy of a talk bubble still showing locally: drop that
+  /// bubble so the archived row is its only copy. A row carrying a client id matches
+  /// only that bubble; a legacy row is paired by content, oldest first, and only with
+  /// a bubble whose POST answered.
   void _consumeSettled(Message row) {
     if (row.role != 'user') return;
-    final content = row.content.trim();
-    final at = _settled.indexWhere((m) => m.content == content);
+    var at = -1;
+    if (row.clientId.isNotEmpty) {
+      at = _settled.indexWhere((entry) => entry.clientId == row.clientId);
+    } else {
+      final content = row.content.trim();
+      at = _settled.indexWhere((entry) => entry.confirmed && entry.content == content);
+    }
     if (at < 0) return;
     final id = _settled.removeAt(at).id;
     _messages.removeWhere((m) => m.id == id);
@@ -132,9 +148,17 @@ class _ChatScreenState extends State<ChatScreen> {
   /// The server archives a turn before it answers the POST, so a read can deliver
   /// that row first. A bubble settling after its own row is already on screen must
   /// not be registered for a later swap, or both would stay.
-  Message? _archiveCopy(String content, int readBefore) {
+  Message? _archiveCopy(String content, int readBefore, String clientId) {
     for (final message in _messages) {
-      if (message.id > readBefore && message.role == 'user' && message.content.trim() == content) {
+      if (message.id > 0 && message.role == 'user' && message.clientId == clientId) {
+        return message;
+      }
+    }
+    for (final message in _messages) {
+      if (message.id > readBefore &&
+          message.role == 'user' &&
+          message.clientId.isEmpty &&
+          message.content.trim() == content) {
         return message;
       }
     }
@@ -302,6 +326,7 @@ class _ChatScreenState extends State<ChatScreen> {
     final text = _talkController.text.trim();
     if (text.isEmpty || _sending) return;
     final readBefore = _cursor;
+    final clientId = _newClientId();
     setState(() {
       _sending = true;
       _error = '';
@@ -317,6 +342,7 @@ class _ChatScreenState extends State<ChatScreen> {
       content: text,
       createdAt: DateTime.now().millisecondsSinceEpoch / 1000,
       state: DeliveryState.sending,
+      clientId: clientId,
     );
     setState(() => _messages.add(optimistic));
     _scrollToEnd();
@@ -327,7 +353,7 @@ class _ChatScreenState extends State<ChatScreen> {
     var refusal = '';
     Object? failure;
     try {
-      result = await widget.api.talk(text);
+      result = await widget.api.talk(text, clientId: clientId);
     } on ApiException catch (err) {
       if (err.status == 429) {
         refusal = err.message;
@@ -339,24 +365,65 @@ class _ChatScreenState extends State<ChatScreen> {
     }
     if (!mounted) return;
     if (failure != null) {
-      // Nothing reached the pipeline (network/5xx before it ran): no server row
-      // will arrive, so the bubble stays — visibly failed, not gone.
+      // 4xx is a definite refusal before the pipeline ran; a timeout, dropped link
+      // or 5xx may have happened after the server archived the row. Marking the
+      // latter "send failed" showed a second bubble when that row arrived.
+      final definite = failure is ApiException && failure.status >= 400 && failure.status < 500;
       setState(() {
+        final archivedNow = _messages.any(
+          (m) => m.id > 0 && m.role == 'user' && m.clientId == clientId,
+        );
         final index = _messages.indexWhere((m) => m.id == pendingId);
-        if (index >= 0) {
-          _messages[index] = Message(
-            id: pendingId,
-            sessionKey: optimistic.sessionKey,
-            role: 'user',
-            content: text,
-            createdAt: optimistic.createdAt,
-            state: DeliveryState.sendFailed,
-            reason: 'network',
-          );
+        if (archivedNow) {
+          // The poll already delivered the archive row: the bubble is its duplicate.
+          _messages.removeWhere((m) => m.id == pendingId);
+          _error = '';
+        } else if (definite) {
+          if (index >= 0) {
+            _messages[index] = Message(
+              id: pendingId,
+              sessionKey: optimistic.sessionKey,
+              role: 'user',
+              content: text,
+              createdAt: optimistic.createdAt,
+              state: DeliveryState.sendFailed,
+              reason: 'network',
+              clientId: clientId,
+            );
+          }
+          _error = failure is ApiException ? failure.message : failure.toString();
+        } else {
+          if (index >= 0) {
+            _messages[index] = Message(
+              id: pendingId,
+              sessionKey: optimistic.sessionKey,
+              role: 'user',
+              content: text,
+              createdAt: optimistic.createdAt,
+              state: DeliveryState.unconfirmed,
+              clientId: clientId,
+            );
+          }
+          if (!_settled.any((entry) => entry.id == pendingId)) {
+            _settled.add(_SettledTalk(
+              id: pendingId,
+              clientId: clientId,
+              content: text,
+              confirmed: false,
+            ));
+          }
+          _error = '';
         }
-        _error = failure is ApiException ? failure.message : failure.toString();
         _sending = false;
       });
+      if (!definite) {
+        // Check whether the turn was archived anyway; the poll replays later if this fails.
+        try {
+          await _syncTail();
+        } catch (_) {
+          // degraded: the next poll replays from the same cursor.
+        }
+      }
       return;
     }
     // The POST answered, so the archive holds a row for this bubble. The receipt
@@ -368,7 +435,7 @@ class _ChatScreenState extends State<ChatScreen> {
       final receipt = result.message;
       final archived = receipt != null && receipt.id > 0
           ? receipt
-          : _archiveCopy(text, readBefore);
+          : _archiveCopy(text, readBefore, clientId);
       if (archived != null) {
         _messages.removeWhere((m) => m.id == pendingId);
         _insertArchived(archived);
@@ -376,7 +443,14 @@ class _ChatScreenState extends State<ChatScreen> {
         // Nothing names the row yet: keep the bubble showing the outcome until the
         // poll delivers it. A failed read is retried by reading again — resending
         // would archive the text twice.
-        _settled.add(optimistic);
+        if (!_settled.any((entry) => entry.id == pendingId)) {
+          _settled.add(_SettledTalk(
+            id: pendingId,
+            clientId: clientId,
+            content: text,
+            confirmed: true,
+          ));
+        }
         final index = _messages.indexWhere((m) => m.id == pendingId);
         if (index >= 0) {
           _messages[index] = Message(
@@ -387,6 +461,7 @@ class _ChatScreenState extends State<ChatScreen> {
             createdAt: optimistic.createdAt,
             state: refusal.isEmpty ? DeliveryState.ok : DeliveryState.rejected,
             reason: refusal,
+            clientId: clientId,
           );
         }
       }
@@ -527,6 +602,20 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 }
 
+class _SettledTalk {
+  const _SettledTalk({
+    required this.id,
+    required this.clientId,
+    required this.content,
+    required this.confirmed,
+  });
+
+  final int id;
+  final String clientId;
+  final String content;
+  final bool confirmed;
+}
+
 class _Bubble extends StatelessWidget {
   const _Bubble({required this.message});
 
@@ -548,6 +637,7 @@ class _Bubble extends StatelessWidget {
     final String? stateLabel = switch (message.state) {
       DeliveryState.sending => '发送中',
       DeliveryState.sendFailed => '发送失败',
+      DeliveryState.unconfirmed => '结果待确认',
       DeliveryState.rejected => '被拒绝${message.reason.isEmpty ? '' : ' (${message.reason})'}',
       DeliveryState.ok || null => null,
     };

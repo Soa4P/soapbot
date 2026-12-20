@@ -26,6 +26,7 @@ Map<String, dynamic> _row(
   String role = 'user',
   String? state,
   String reason = '',
+  String clientId = '',
 }) => {
       'id': id,
       'session_key': session,
@@ -34,6 +35,7 @@ Map<String, dynamic> _row(
       'created_at': 0,
       if (state != null) 'state': state,
       'reason': reason,
+      if (clientId.isNotEmpty) 'client_id': clientId,
     };
 
 http.Response _json(Object? body, [int status = 200]) => http.Response(
@@ -61,6 +63,7 @@ class _Server {
   final notes = <_Answer>[];
   int talkPosts = 0;
   int notePosts = 0;
+  Map<String, dynamic>? lastTalkBody;
 
   Future<http.Response> handle(http.Request request) async {
     final path = request.url.path;
@@ -78,6 +81,7 @@ class _Server {
     }
     if (path == '/api/chat/messages' && request.method == 'POST') {
       talkPosts += 1;
+      lastTalkBody = jsonDecode(request.body) as Map<String, dynamic>;
       return talks.removeAt(0)();
     }
     if (path == '/api/chat/notes') {
@@ -245,6 +249,112 @@ void main() {
         lessThan(tester.getTopLeft(find.text('hi')).dy),
       );
     });
+
+    testWidgets('R2: a lost POST answer does not leave a failed bubble beside the archived row', (tester) async {
+      final server = await _open(tester);
+      server.talks.add(() async {
+        final clientId = server.lastTalkBody!['client_id'] as String;
+        server.archive.add(_row(10, 'lost', clientId: clientId));
+        throw Exception('socket closed');
+      });
+
+      await _send(tester, 'lost');
+
+      expect(server.talkPosts, 1);
+      expect(find.text('lost'), findsOneWidget);
+      expect(find.text('发送失败'), findsNothing);
+      expect(find.text('结果待确认'), findsNothing);
+    });
+
+    testWidgets('R2: a timeout shows unconfirmed, and the row clears it later by client id', (tester) async {
+      final server = await _open(tester);
+      server.talks.add(() async => throw Exception('socket closed'));
+
+      await _send(tester, 'maybe');
+      final clientId = server.lastTalkBody!['client_id'] as String;
+      expect(clientId, isNotEmpty);
+      expect(find.text('maybe'), findsOneWidget);
+      expect(find.text('结果待确认'), findsOneWidget);
+      expect(find.text('发送失败'), findsNothing);
+
+      server.archive.add(_row(11, 'maybe', clientId: clientId));
+      await _poll(tester);
+
+      expect(find.text('maybe'), findsOneWidget);
+      expect(find.text('结果待确认'), findsNothing);
+    });
+
+    testWidgets('R2: two unconfirmed same-text sends reconcile by client id', (tester) async {
+      final server = await _open(tester);
+      server.talks.addAll([
+        () async => throw Exception('socket closed'),
+        () async => throw Exception('socket closed'),
+      ]);
+
+      await _send(tester, 'same');
+      final firstId = server.lastTalkBody!['client_id'] as String;
+      await _send(tester, 'same');
+      final secondId = server.lastTalkBody!['client_id'] as String;
+      expect(firstId, isNot(secondId));
+      expect(find.text('结果待确认'), findsNWidgets(2));
+
+      // Only the second send's row has arrived: it clears the second bubble.
+      server.archive.add(_row(11, 'same', clientId: secondId));
+      await _poll(tester);
+      expect(find.text('same'), findsNWidgets(2));
+      expect(find.text('结果待确认'), findsOneWidget);
+
+      server.archive.add(_row(12, 'same', clientId: firstId));
+      await _poll(tester);
+      expect(find.text('same'), findsNWidgets(2));
+      expect(find.text('结果待确认'), findsNothing);
+    });
+  });
+
+  testWidgets('R4: an earlier row loaded during a pending send stays before the bubble', (tester) async {
+    final talk = Completer<http.Response>();
+    final api = ChatApi(
+      baseUrl: 'http://test',
+      client: MockClient((request) async {
+        if (request.url.path == '/api/chat/surfaces') return _json({'talk': true});
+        if (request.url.path == '/api/chat/messages' && request.method == 'GET') {
+          if (request.url.queryParameters.containsKey('before_id')) {
+            return _json({'messages': [_row(9, 'older')], 'has_older': false});
+          }
+          return _json({'messages': [_row(10, 'base')], 'has_older': true});
+        }
+        if (request.url.path == '/api/chat/messages' && request.method == 'POST') {
+          return talk.future;
+        }
+        return _json({});
+      }),
+    );
+    final session = SessionRow.fromJson({
+      'session_key': _talk,
+      'message_count': 0,
+      'last_at': 0,
+    });
+    await tester.pumpWidget(MaterialApp(
+      home: ChatScreen(api: api, session: session, accountId: 3),
+    ));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byType(TextField), 'sending');
+    await tester.tap(find.byIcon(Icons.send));
+    await tester.pump();
+    await tester.tap(find.text('加载更早的消息'));
+    await tester.pumpAndSettle();
+
+    expect(
+      tester.getTopLeft(find.text('older')).dy,
+      lessThan(tester.getTopLeft(find.text('base')).dy),
+    );
+    expect(
+      tester.getTopLeft(find.text('base')).dy,
+      lessThan(tester.getTopLeft(find.text('sending')).dy),
+    );
+    talk.complete(_json({'reply': 'ok'}));
+    await tester.pumpAndSettle();
   });
 
   group('ChatScreen notes: the receipt is not the read position (W04)', () {

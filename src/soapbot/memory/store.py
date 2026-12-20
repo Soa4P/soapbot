@@ -239,6 +239,7 @@ class MemoryStore:
         user_name: str = "",
         image_desc: str = "",
         message_id: str = "",
+        client_id: str = "",
         trace_id: str = "",
         created_at: float | None = None,
         state: str = "ok",
@@ -263,6 +264,7 @@ class MemoryStore:
                 content=content,
                 image_desc=image_desc,
                 message_id=message_id,
+                client_id=client_id or None,
                 trace_id=trace_id,
                 created_at=ts,
                 state=state,
@@ -491,6 +493,7 @@ class MemoryStore:
             "state": row.state or "ok",
             "reason": row.reason or "",
             "message_id": row.message_id,
+            "client_id": row.client_id or "",
         }
 
     async def timeline(
@@ -597,6 +600,7 @@ class MemoryStore:
                 "created_at": row.created_at,
                 "state": row.state or "ok",
                 "reason": row.reason or "",
+                "client_id": row.client_id or "",
             }
             for row in rows
         ]
