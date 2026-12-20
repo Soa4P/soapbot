@@ -91,9 +91,9 @@ const providerStats = computed<Record<string, any>>(() => providers.data.value?.
       <h2>{{ t('overview.readouts') }}</h2>
       <span class="eyebrow">up {{ runningFor }}</span>
       <span class="strip__spacer" />
-      <span class="pill" :class="runtime.data.value?.running ? 'ok' : 'bad'">
-        <i class="dot" />{{ runtime.data.value?.running ? 'RUNNING' : 'IDLE' }}
-      </span>
+        <span class="pill" :class="runtime.data.value ? (runtime.data.value.running ? 'ok' : 'bad') : ''">
+          <i class="dot" />{{ runtime.data.value ? (runtime.data.value.running ? 'RUNNING' : 'IDLE') : '—' }}
+        </span>
     </div>
     <div class="panel__body">
       <div class="grid cols-4">
@@ -155,6 +155,13 @@ const providerStats = computed<Record<string, any>>(() => providers.data.value?.
         <!-- The file to edit gets its own line instead of being embedded mid-sentence:
              it is the only actionable part, and a sentence split around a path breaks
              as soon as a language orders the clause differently. -->
+        <!-- Each "nothing is configured" below is a claim about the server, so it waits
+             for an answer: while the request is in flight, or after it failed, the panel
+             says that instead. A failed read used to render as an empty configuration. -->
+        <div v-else-if="runtime.error.value" class="error-banner">
+          {{ runtime.error.value }}
+        </div>
+        <div v-else-if="runtime.loading.value" class="empty">{{ t('common.loading') }}</div>
         <div v-else class="empty">
           {{ t('overview.noAdapters') }}
           <div class="mono" style="margin: 6px 0">config/adapters.yaml</div>
@@ -220,6 +227,10 @@ const providerStats = computed<Record<string, any>>(() => providers.data.value?.
           </tr>
         </tbody>
       </table>
+      <div v-else-if="providers.error.value" class="error-banner">
+        {{ providers.error.value }}
+      </div>
+      <div v-else-if="providers.loading.value" class="empty">{{ t('common.loading') }}</div>
       <div v-else class="empty">
         {{ t('overview.noProviders') }}
         <div class="mono" style="margin: 6px 0">config/providers.yaml</div>

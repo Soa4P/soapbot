@@ -52,6 +52,10 @@ function tierWord(cap: string): string {
 }
 
 async function upload(file: File): Promise<void> {
+  // The button is disabled during an upload; a second file dropped on the page is not.
+  // Two at once raced, and the first one's completion re-enabled the button while the
+  // second was still uploading.
+  if (uploading.value) return
   uploading.value = true
   uploadError.value = ''
   try {
@@ -91,6 +95,7 @@ function openPlugins(): void {
   </div>
 
   <div v-if="uploadError" class="error-banner">{{ uploadError }}</div>
+  <div v-else-if="listing.error.value" class="error-banner">{{ listing.error.value }}</div>
 
   <section class="strip">
     <span class="strip__title">{{ t('market.title') }}</span>
@@ -208,7 +213,9 @@ function openPlugins(): void {
     </article>
   </section>
 
-  <section v-else class="panel">
+  <!-- "No plugin yet" describes the disk, so it waits for the listing: a request that
+       failed or has not answered is not an empty plugin directory. -->
+  <section v-else-if="!listing.error.value && !listing.loading.value" class="panel">
     <div class="panel__head"><h2>{{ t('market.empty') }}</h2></div>
     <div class="panel__body">
       <div class="empty">

@@ -48,10 +48,13 @@ const configured = computed(() => adapters.value.length > 0)
 const aiDone = computed(() => providerCount.value > 0)
 const qqDone = computed(() => configured.value && online.value > 0)
 
-/** Hidden when both are done, or while the first load is still in flight. */
+/**
+ * Hidden when both are done, until both answers are in, and when either request failed.
+ * A card that says "AI: todo" because the listing failed sends the operator to configure
+ * an endpoint that may be working; the overview shows that failure where it happened.
+ */
 const visible = computed(() => {
-  if (runtime.loading.value && !runtime.data.value) return false
-  if (providers.loading.value && !providers.data.value) return false
+  if (!runtime.data.value || !providers.data.value) return false
   return !(aiDone.value && qqDone.value)
 })
 </script>

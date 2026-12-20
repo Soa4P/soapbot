@@ -665,7 +665,7 @@ export default {
   'pipeline.colSlowest': 'Slowest stage',
   'pipeline.colStages': 'Stages',
   'pipeline.reading': 'Reading…',
-  'pipeline.follow': 'Follow every 4s',
+  'pipeline.follow': 'Follow every 15s',
   'pipeline.stopFollow': 'Stop following',
   'pipeline.empty': 'The buffer is empty. Traces appear here once a message is handled — on a fresh start, send one and see.',
   'pipeline.emptyHint':

@@ -4517,7 +4517,7 @@
     }
   ],
   "verification": {
-    "pytest": "3294 passed, 31 skipped（本机 Windows 口径；CI 各平台因平台专用用例的 skip 数不同，数字不同）",
+    "pytest": "3329 passed, 31 skipped（本机 Windows 口径；CI 各平台因平台专用用例的 skip 数不同，数字不同）",
     "ruff": "All checks passed",
     "contrast": "PASS（14 组色对）",
     "deploy_check": "静态 0 阻断 / 1 告警 / 36 通过（共 37 条 finding，含安装/部署层安全属性门禁）；真机容器部署 2026-10-30 实测通过（deploy-layer.md §8.1）",

@@ -7,7 +7,7 @@
  * y = 重要度，点径 = 重要度，色 = 记忆层。零依赖（原生 SVG），hover 显示内容，
  * 点击发出 select 事件让外层过滤 scope。纯前端渲染，不新增端点。
  */
-import { computed, ref } from 'vue'
+import { computed } from 'vue'
 
 import { t } from '@/i18n'
 
@@ -20,6 +20,12 @@ const props = defineProps<{
     importance: number
     created_at: number
   }>
+  /**
+   * The scope the list is filtered by right now. The highlight follows it rather than a
+   * private copy: typed into the list's own filter box, or cleared there, the map used to
+   * keep highlighting a scope that was no longer filtered — or the reverse.
+   */
+  scope?: string
 }>()
 
 const emit = defineEmits<{ select: [scope: string] }>()
@@ -28,7 +34,7 @@ const W = 900
 const H = 320
 const PAD = { left: 46, right: 20, top: 16, bottom: 28 }
 
-const selectedScope = ref('')
+const selectedScope = computed(() => (props.scope ?? '').trim())
 
 const LAYER_COLORS: Record<string, string> = {
   'MemoryLayer.SEMANTIC': '#7dd3fc',
@@ -87,8 +93,16 @@ const ticks = computed(() => {
 })
 
 function pick(row: (typeof points.value)[number]): void {
-  selectedScope.value = row.scope
   emit('select', row.scope)
+}
+
+/**
+ * Clearing is the parent's filter to clear. Only the local highlight used to go, so the
+ * list stayed filtered with nothing on screen saying so — and the map, which plots the
+ * filtered rows, silently lost every other star.
+ */
+function clear(): void {
+  emit('select', '')
 }
 </script>
 
@@ -101,7 +115,7 @@ function pick(row: (typeof points.value)[number]): void {
       :viewBox="`0 0 ${W} ${H}`"
       role="img"
       :aria-label="t('memory.starmap.aria')"
-      @click="selectedScope = ''"
+      @click="clear"
     >
       <!-- 重要度参考线：顶=1，底=0 -->
       <line
@@ -146,7 +160,7 @@ function pick(row: (typeof points.value)[number]): void {
         :cy="p.y"
         :r="p.r"
         :fill="p.color"
-        :class="{ 'starmap__star--selected': selectedScope && p.scope === selectedScope }"
+        :class="{ 'starmap__star--selected': selectedScope && (p.scope ?? '').trim() === selectedScope }"
         class="starmap__star"
         :tabindex="0"
         role="button"
@@ -157,7 +171,7 @@ function pick(row: (typeof points.value)[number]): void {
     </svg>
     <p v-if="selectedScope" class="starmap__hint">
       {{ t('memory.starmap.filtered', { scope: selectedScope }) }}
-      <button class="btn ghost" type="button" @click="selectedScope = ''">
+      <button class="btn ghost" type="button" @click="clear">
         {{ t('memory.starmap.clear') }}
       </button>
     </p>

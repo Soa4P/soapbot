@@ -26,6 +26,8 @@ type PendingAction =
   | { kind: 'delete'; plugin: any }
 
 const pendingAction = ref<PendingAction | null>(null)
+/** Why the action did not happen. Shown inside the dialog, which stays open for it. */
+const actionDialogError = ref('')
 
 const actionDialog = computed(() => {
   const target = pendingAction.value
@@ -50,15 +52,28 @@ const actionDialog = computed(() => {
 })
 
 function askAction(target: PendingAction): void {
+  actionDialogError.value = ''
   pendingAction.value = target
 }
 
 async function confirmAction(): Promise<void> {
   const target = pendingAction.value
   if (!target) return
-  if (target.kind === 'revoke') await revokePlugin(target.plugin)
-  else await deletePlugin(target.plugin)
-  pendingAction.value = null
+  actionDialogError.value = ''
+  try {
+    // The dialog closes only on success: closing it first would make a failed revoke or
+    // delete look finished, and the plugin would still be listed.
+    if (target.kind === 'revoke') await revokePlugin(target.plugin)
+    else await deletePlugin(target.plugin)
+    pendingAction.value = null
+  } catch (err) {
+    // Said inside the dialog — it is on top of the page, where the banner would be
+    // hidden behind the overlay for exactly as long as it matters — and once more in
+    // the banner, for after the dialog is dismissed.
+    const text = err instanceof ApiError ? err.message : String(err)
+    actionDialogError.value = text
+    actionError.value = text
+  }
 }
 
 /**
@@ -227,8 +242,6 @@ async function revokePlugin(plugin: any): Promise<void> {
   try {
     await api.revokePlugin(plugin.name)
     await listing.reload()
-  } catch (err) {
-    actionError.value = err instanceof ApiError ? err.message : String(err)
   } finally {
     busy.value = ''
   }
@@ -241,8 +254,6 @@ async function deletePlugin(plugin: any): Promise<void> {
   try {
     await api.deletePlugin(plugin.name)
     await listing.reload()
-  } catch (err) {
-    actionError.value = err instanceof ApiError ? err.message : String(err)
   } finally {
     busy.value = ''
   }
@@ -561,6 +572,7 @@ async function deletePlugin(plugin: any): Promise<void> {
     tone="danger"
     :irreversible="pendingAction?.kind === 'delete'"
     :busy="busy !== ''"
+    :error="actionDialogError"
     @confirm="confirmAction"
     @cancel="pendingAction = null"
   />

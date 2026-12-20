@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 
 import { ApiError, api } from '@/api/client'
 import GroupScopeCard from '@/components/GroupScopeCard.vue'
@@ -27,9 +27,26 @@ const mcp = computed<any>(() => info.data.value?.mcp ?? { servers: [], tools: 0 
 const schemaVersion = computed<number | null>(() => info.data.value?.schema_version ?? null)
 const expectedSchema = computed<number>(() => info.data.value?.expected_schema_version ?? 0)
 
-const saving = ref('')
+/**
+ * Cards with a write in flight. A set, not one name: the cards save independently, and
+ * with one name a second card's save re-enabled the first card's button while its own
+ * request was still running — then the first request's completion re-enabled the
+ * second's.
+ */
+const saving = ref(new Set<string>())
 const errors = ref<Record<string, string>>({})
 const saved = ref<Record<string, boolean>>({})
+/** The acknowledgement timer of each card, so a new one replaces the old. */
+const savedTimers: Record<string, number> = {}
+
+/**
+ * What the server last confirmed for each toggle: the first load, or a save that
+ * succeeded. A save that fails puts its toggle back to this. Not `values`: after a
+ * successful save the page deliberately does not reload, so `values` still holds the
+ * value from before it.
+ */
+let confirmedVoiceIn = false
+let confirmedVoiceOut = false
 
 /** Local edits, so a change is not lost while the write is in flight. */
 const draftLocale = ref<string>(values.value.default_locale ?? 'zh-CN')
@@ -43,7 +60,8 @@ const draftVoiceName = ref<string>(values.value.voice_tts_voice ?? '')
  * `useAsync` fires on mount, so the drafts start empty; without this the selects would
  * render with no selection and saving would overwrite a good value with a blank. Only
  * the *first* load seeds: later loads (the global refresh button) must not clobber
- * edits in progress.
+ * edits in progress. Until it lands the controls are disabled — an edit made before it
+ * would be exactly what the seeding then overwrites.
  */
 const seeded = ref(false)
 watch(
@@ -53,8 +71,10 @@ watch(
     seeded.value = true
     const v = data.values ?? {}
     draftLocale.value = v.default_locale ?? 'zh-CN'
-    draftVoiceIn.value = !!v.voice_enabled
-    draftVoiceOut.value = !!v.voice_tts_enabled
+    confirmedVoiceIn = !!v.voice_enabled
+    confirmedVoiceOut = !!v.voice_tts_enabled
+    draftVoiceIn.value = confirmedVoiceIn
+    draftVoiceOut.value = confirmedVoiceOut
     draftVoiceName.value = v.voice_tts_voice ?? ''
   },
   { immediate: true },
@@ -72,25 +92,37 @@ watch(
 const pending = ref<Record<string, boolean>>({})
 
 async function save(card: string, changes: Record<string, unknown>): Promise<void> {
-  saving.value = card
+  saving.value.add(card)
   errors.value = { ...errors.value, [card]: '' }
   saved.value = { ...saved.value, [card]: false }
   try {
     const result = await api.saveSettings(changes)
+    if ('voice_enabled' in changes) confirmedVoiceIn = !!changes.voice_enabled
+    if ('voice_tts_enabled' in changes) confirmedVoiceOut = !!changes.voice_tts_enabled
     saved.value = { ...saved.value, [card]: true }
     // Do *not* reload into the draft state here: the server reports the values the
     // running process holds, which are the pre-save ones until a restart. Reloading
     // would visually undo the operator's action.
     pending.value = { ...pending.value, [card]: !!result.restart_required }
-    // Fade the acknowledgement: a permanent "已保存" stops meaning anything.
-    window.setTimeout(() => (saved.value = { ...saved.value, [card]: false }), 2600)
+    // Fade the acknowledgement: a permanent "已保存" stops meaning anything. One timer
+    // per card: a shared one let an earlier save's timeout cut short a later one's.
+    window.clearTimeout(savedTimers[card])
+    savedTimers[card] = window.setTimeout(() => {
+      saved.value = { ...saved.value, [card]: false }
+    }, 2600)
   } catch (err) {
     errors.value = {
       ...errors.value,
       [card]: err instanceof ApiError ? err.message : String(err),
     }
+    // Nothing was written, so a toggle goes back to what the server holds. Left as
+    // clicked, it showed a setting that is not in effect, and nothing more was said
+    // about it once the next save cleared the error. Typed text is kept: the operator
+    // is mid-edit on it.
+    if ('voice_enabled' in changes) draftVoiceIn.value = confirmedVoiceIn
+    if ('voice_tts_enabled' in changes) draftVoiceOut.value = confirmedVoiceOut
   } finally {
-    saving.value = ''
+    saving.value.delete(card)
   }
 }
 
@@ -99,6 +131,10 @@ function switchPanelLocale(next: Locale): void {
   // and persisted directly rather than going through the settings endpoint.
   setLocale(next)
 }
+
+onBeforeUnmount(() => {
+  for (const handle of Object.values(savedTimers)) window.clearTimeout(handle)
+})
 
 const replyLocaleOptions = computed(() => availableLocales())
 
@@ -138,15 +174,15 @@ const schemaMismatch = computed(
 
         <div class="row" style="gap: 10px">
           <label class="hint" style="min-width: 120px">{{ t('settings.language.reply') }}</label>
-          <select v-model="draftLocale" class="field" style="max-width: 220px">
+          <select v-model="draftLocale" class="field" style="max-width: 220px" :disabled="!seeded">
             <option v-for="code in replyLocaleOptions" :key="code" :value="code">{{ code }}</option>
           </select>
           <button
             class="btn"
-            :disabled="saving === 'language' || draftLocale === values.default_locale"
+            :disabled="!seeded || saving.has('language') || draftLocale === values.default_locale"
             @click="save('language', { default_locale: draftLocale })"
           >
-            {{ saving === 'language' ? t('settings.saving') : t('settings.save') }}
+            {{ saving.has('language') ? t('settings.saving') : t('settings.save') }}
           </button>
         </div>
         <p class="hint">{{ t('settings.language.replyHint') }}</p>
@@ -167,7 +203,7 @@ const schemaMismatch = computed(
           <input
             v-model="draftVoiceIn"
             type="checkbox"
-            :disabled="saving === 'voice'"
+            :disabled="!seeded || saving.has('voice')"
             @change="save('voice', { voice_enabled: draftVoiceIn })"
           />
           <span>{{ t('settings.voice.inbound') }}</span>
@@ -178,7 +214,7 @@ const schemaMismatch = computed(
           <input
             v-model="draftVoiceOut"
             type="checkbox"
-            :disabled="!voice.tts_available || saving === 'voice'"
+            :disabled="!seeded || !voice.tts_available || saving.has('voice')"
             @change="save('voice', { voice_tts_enabled: draftVoiceOut })"
           />
           <span>{{ t('settings.voice.outbound') }}</span>
@@ -191,13 +227,13 @@ const schemaMismatch = computed(
 
         <div class="row" style="gap: 10px">
           <label class="hint" style="min-width: 120px">{{ t('settings.voice.voice') }}</label>
-          <input v-model="draftVoiceName" class="field" style="max-width: 240px" />
+          <input v-model="draftVoiceName" class="field" style="max-width: 240px" :disabled="!seeded" />
           <button
             class="btn"
-            :disabled="saving === 'voice' || !draftVoiceName || draftVoiceName === values.voice_tts_voice"
+            :disabled="!seeded || saving.has('voice') || !draftVoiceName || draftVoiceName === values.voice_tts_voice"
             @click="save('voice', { voice_tts_voice: draftVoiceName })"
           >
-            {{ saving === 'voice' ? t('settings.saving') : t('settings.save') }}
+            {{ saving.has('voice') ? t('settings.saving') : t('settings.save') }}
           </button>
         </div>
         <p v-if="errors.voice" class="error-banner">{{ errors.voice }}</p>

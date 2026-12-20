@@ -59,10 +59,24 @@ export const useAuthStore = defineStore('auth', () => {
    */
   let loginErrorPending = false
 
+  /**
+   * Which status request is current.
+   *
+   * `refresh` runs on mount, after a login, and from the 401 handler. The 401 handler's
+   * can start while a login is in flight; its answer then describes the session from
+   * *before* the login, and arriving last it replaced the fresh one — the panel showed
+   * a signed-in session as signed out, or opened the login dialog over it.
+   */
+  let refreshSeq = 0
+
   async function refresh(): Promise<void> {
+    const mine = ++refreshSeq
     try {
-      status.value = await api.authStatus()
+      const next = await api.authStatus()
+      if (mine !== refreshSeq) return
+      status.value = next
     } catch (err) {
+      if (mine !== refreshSeq) return
       // 401 here means the stored token is dead; the request layer already cleared it.
       status.value = null
       if (!loginErrorPending) {
@@ -93,11 +107,14 @@ export const useAuthStore = defineStore('auth', () => {
    * indistinguishable from the loop above, and the operator can always press the button.
    */
   async function handleUnauthorized(): Promise<void> {
-    if (recovering.value) return
+    // A sign-in is in flight: that 401 belongs to the session before it. Opening the
+    // dialog over a login that is about to succeed (or is about to report its own
+    // failure) is the flash this handler used to cause.
+    if (recovering.value || busy.value) return
     recovering.value = true
     try {
       await refresh()
-      if (!authenticated.value) openDialog()
+      if (!authenticated.value && !busy.value) openDialog()
     } finally {
       recovering.value = false
     }
@@ -107,6 +124,7 @@ export const useAuthStore = defineStore('auth', () => {
     busy.value = true
     error.value = ''
     loginErrorPending = false
+    const startedOpen = dialogOpen.value
     try {
       await api.login(initToken.trim())
       // The response still carries access_token for scripts. The panel ignores it:
@@ -115,6 +133,11 @@ export const useAuthStore = defineStore('auth', () => {
       await refresh()
       return true
     } catch (err) {
+      // The dialog was closed while the request ran (Cancel, or the browser Back button):
+      // open when it started, closed now. Nothing on screen is waiting for the reason,
+      // and keeping it meant the next dialog opened showing an "invalid token" error for
+      // an attempt the operator had left.
+      if (startedOpen && !dialogOpen.value) return false
       error.value = err instanceof ApiError ? err.message : String(err)
       loginErrorPending = true
       return false

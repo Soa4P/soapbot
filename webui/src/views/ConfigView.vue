@@ -100,7 +100,18 @@ function splitList(text: string): string[] {
     .filter(Boolean)
 }
 
+/**
+ * Identity of the editor's latest open.
+ *
+ * `openCard` always re-reads the card, so it is a round trip: click A then B and A's
+ * slower answer lands last. Without this the editor shows A's prompt while the person
+ * believes they are editing B, and Save writes A. `newCard` and `closeCard` bump it too,
+ * so a late answer cannot reopen an editor that was moved on from.
+ */
+let cardRequest = 0
+
 async function openCard(id: string): Promise<void> {
+  const request = ++cardRequest
   cardError.value = ''
   cardNote.value = ''
   cardLoading.value = true
@@ -108,17 +119,21 @@ async function openCard(id: string): Promise<void> {
     // Always re-read: the list endpoint truncates the prompt, and editing a truncated
     // prompt would save the truncation back over the real card.
     const full = await api.persona(id)
+    if (request !== cardRequest) return
     card.value = full
     wakeText.value = (full.wake_words ?? []).join(', ')
     bannedText.value = (full.banned_words ?? []).join(', ')
   } catch (error) {
+    if (request !== cardRequest) return
     cardError.value = (error as Error).message
   } finally {
-    cardLoading.value = false
+    if (request === cardRequest) cardLoading.value = false
   }
 }
 
 function newCard(): void {
+  cardRequest += 1
+  cardLoading.value = false
   card.value = blankCard()
   wakeText.value = ''
   bannedText.value = ''
@@ -127,6 +142,8 @@ function newCard(): void {
 }
 
 function closeCard(): void {
+  cardRequest += 1
+  cardLoading.value = false
   card.value = null
   cardError.value = ''
   cardNote.value = ''
@@ -158,21 +175,28 @@ async function saveCard(): Promise<void> {
     cardError.value = temperatureError.value
     return
   }
+  const saving = card.value
   cardBusy.value = true
   cardError.value = ''
   cardNote.value = ''
   try {
     const body = await api.writePersona({
-      ...card.value,
+      ...saving,
       wake_words: splitList(wakeText.value),
       banned_words: splitList(bannedText.value),
     })
-    cardNote.value = t('config.personaSaved', { file: body.file })
     await personas.reload()
+    // The editor may have been closed, or moved to another card, while the write was in
+    // flight: the saved card's note and new version belong to that card only. Stamping
+    // them onto whatever is open now would send one card's version with another's next
+    // save, and with a brand-new card it would disable the id field.
+    if (saving !== card.value) return
+    cardNote.value = t('config.personaSaved', { file: body.file })
     // Keep the editor open on what was actually written, so the operator can keep
     // editing without reopening and wondering whether it took.
     card.value = { ...card.value, version: body.version }
   } catch (error) {
+    if (saving !== card.value) return
     cardError.value = (error as Error).message
   } finally {
     cardBusy.value = false
@@ -242,6 +266,14 @@ async function loadForEdit(): Promise<void> {
     edited.value = {}
     diff.value = null
     showDiff.value = false
+    // Every row is a new object now, so answers still in flight for the old ones would
+    // land on rows that did not ask for them; their state goes with them.
+    probes.value = {}
+    probing.value = {}
+    probeErrors.value = {}
+    modelOptions.value = {}
+    modelBusy.value = {}
+    modelError.value = {}
   } catch (err) {
     // Parse failures arrive here as 422 with the YAML error. Showing an empty form
     // instead would invite the operator to "save" over a file that merely had a typo.
@@ -296,7 +328,7 @@ const modelBusy = ref<Record<number, boolean>>({})
 const modelError = ref<Record<number, string>>({})
 
 /** Ask the provider for its real model ids. Sends the key — hence a deliberate click. */
-async function listModels(row: { base_url: string; api_key: string }, index: number): Promise<void> {
+async function listModels(row: ProviderEntry, index: number): Promise<void> {
   modelBusy.value = { ...modelBusy.value, [index]: true }
   modelError.value = { ...modelError.value, [index]: '' }
   // Credential references are refused server-side as well; stopping here keeps the
@@ -307,12 +339,18 @@ async function listModels(row: { base_url: string; api_key: string }, index: num
     modelError.value = { ...modelError.value, [index]: t('config.modelsLiteralOnly') }
     return
   }
+  // The answer belongs to the row that asked. A row above it being removed moves it up
+  // (its stored state moved with it), so each write goes to where the row is *now*;
+  // a row that is gone takes its answer with it.
+  const at = (): number => drafts.value.indexOf(row)
   try {
-    const body = await api.configProviderModels({ base_url: row.base_url, api_key: row.api_key })
+    const body = await api.configProviderModels({ base_url: row.base_url ?? '', api_key: row.api_key })
+    const current = at()
+    if (current < 0) return
     if (body.ok) {
-      modelOptions.value = { ...modelOptions.value, [index]: body.models }
+      modelOptions.value = { ...modelOptions.value, [current]: body.models }
       if (!body.models.length) {
-        modelError.value = { ...modelError.value, [index]: t('config.modelsEmpty') }
+        modelError.value = { ...modelError.value, [current]: t('config.modelsEmpty') }
       }
     } else {
       // A bare "HTTP 401" is what made the button feel useless. The status is the answer:
@@ -332,12 +370,15 @@ async function listModels(row: { base_url: string; api_key: string }, index: num
       } else if (status) {
         text = t('config.modelsStatus', { status })
       }
-      modelError.value = { ...modelError.value, [index]: text }
+      modelError.value = { ...modelError.value, [current]: text }
     }
   } catch (error) {
-    modelError.value = { ...modelError.value, [index]: (error as Error).message }
+    const current = at()
+    if (current < 0) return
+    modelError.value = { ...modelError.value, [current]: (error as Error).message }
   } finally {
-    modelBusy.value = { ...modelBusy.value, [index]: false }
+    const current = at()
+    if (current >= 0) modelBusy.value = { ...modelBusy.value, [current]: false }
   }
 }
 
@@ -378,6 +419,27 @@ function removeRow(index: number): void {
   // better than a button that appears to work and does nothing.
   flowError.value = t('config.removeUnsupported')
   drafts.value.splice(index, 1)
+  probes.value = shiftRowState(probes.value, index)
+  probing.value = shiftRowState(probing.value, index)
+  probeErrors.value = shiftRowState(probeErrors.value, index)
+  modelOptions.value = shiftRowState(modelOptions.value, index)
+  modelBusy.value = shiftRowState(modelBusy.value, index)
+  modelError.value = shiftRowState(modelError.value, index)
+}
+
+/**
+ * Probe results and model lists are keyed by position, and removing a row moves every
+ * later row up by one. Without this the row that shifts into the removed one's place
+ * inherits its "testing…" state and its answer.
+ */
+function shiftRowState<T>(state: Record<string, T>, removed: number): Record<string, T> {
+  const next: Record<string, T> = {}
+  for (const [key, value] of Object.entries(state)) {
+    const at = Number(key)
+    if (at === removed) continue
+    next[String(at > removed ? at - 1 : at)] = value
+  }
+  return next
 }
 
 function payload(): ProvidersPatch {
@@ -408,18 +470,24 @@ async function testProvider(row: ProviderEntry, index: number): Promise<void> {
   probing.value = { ...probing.value, [key]: true }
   probeErrors.value = { ...probeErrors.value, [key]: '' }
   probes.value = { ...probes.value, [key]: null }
+  // Whether the row that asked is still in the form, and where. Results are keyed by
+  // position, and positions change when a row above is removed or the form is reloaded:
+  // an answer that arrives after that belongs to the row that asked for it — wherever
+  // that row is now — and is dropped if the row is gone.
+  const at = (): number => drafts.value.indexOf(row)
   try {
     // The draft value, not the saved one. "Test before you save" is the whole feature;
     // using the file's base_url would make the button useless during the edit that needs
     // it. Nothing here touches `edited`, so a probe never dirties the form.
-    probes.value = {
-      ...probes.value,
-      [key]: await api.configProvidersTest({ id: row.id, base_url: row.base_url ?? '' }),
-    }
+    const result = await api.configProvidersTest({ id: row.id, base_url: row.base_url ?? '' })
+    const current = at()
+    if (current >= 0) probes.value = { ...probes.value, [String(current)]: result }
   } catch (err) {
-    probeErrors.value = { ...probeErrors.value, [key]: (err as Error).message }
+    const current = at()
+    if (current >= 0) probeErrors.value = { ...probeErrors.value, [String(current)]: (err as Error).message }
   } finally {
-    probing.value = { ...probing.value, [key]: false }
+    const current = at()
+    if (current >= 0) probing.value = { ...probing.value, [String(current)]: false }
   }
 }
 
@@ -702,7 +770,7 @@ async function applyChanges(): Promise<void> {
                   type="button"
                   style="margin-top: 4px"
                   :disabled="modelBusy[index] || !row.base_url"
-                  @click="listModels({ base_url: row.base_url ?? '', api_key: row.api_key ?? '' }, index)"
+                  @click="listModels(row, index)"
                 >
                   {{ modelBusy[index] ? t('config.modelsBusy') : t('config.modelsList') }}
                 </button>

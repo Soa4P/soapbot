@@ -114,10 +114,18 @@ async function install(name: string, version: string): Promise<void> {
       {{ t('plugins.indexSigned', { key: signatureKey || '—' }) }}
     </p>
 
-    <!-- Three distinct states, because "cannot discover" and "nothing listed" need
-         different actions from the operator: one is a network/config problem, the other
-         is simply an empty catalogue. Collapsing them into one message hides that. -->
-    <div v-if="!available && catalogue.data.value?.error" class="error-banner">
+    <!-- Four states, because "cannot reach the index", "nothing listed", "still asking"
+         and "no index configured" need different actions from the operator. Collapsing
+         them hides that; a failed request used to render as "no index configured".
+         The error replaces the list only when there is no list yet: a refresh that
+         failed behind cached entries must not hide what the operator can still use. -->
+    <div v-if="catalogue.error.value && !catalogue.data.value" class="error-banner">
+      {{ catalogue.error.value }}
+    </div>
+    <div v-else-if="catalogue.loading.value && !catalogue.data.value" class="empty">
+      {{ t('common.loading') }}
+    </div>
+    <div v-else-if="!available && catalogue.data.value?.error" class="error-banner">
       {{ t('plugins.discoverUnavailable', { reason: catalogue.data.value.error }) }}
     </div>
     <div v-else-if="!available" class="empty">{{ t('plugins.discoverNoIndex') }}</div>

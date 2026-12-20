@@ -21,6 +21,9 @@ const scope = useAsync(() => api.groupScope())
 
 const draftReply = ref('')
 const draftCollect = ref('')
+/** What the last load put in the fields. Text that differs from it is the operator's. */
+let seededReply = ''
+let seededCollect = ''
 const saving = ref(false)
 const saved = ref(false)
 const error = ref('')
@@ -29,8 +32,13 @@ watch(
   () => scope.data.value,
   (value) => {
     if (!value) return
-    draftReply.value = (value.reply_groups ?? []).join(', ')
-    draftCollect.value = (value.memory_collect_groups ?? []).join(', ')
+    // The global refresh button, or a later load, must not take unsaved typing with it:
+    // the form is the only record of it.
+    if (draftReply.value !== seededReply || draftCollect.value !== seededCollect) return
+    seededReply = (value.reply_groups ?? []).join(', ')
+    seededCollect = (value.memory_collect_groups ?? []).join(', ')
+    draftReply.value = seededReply
+    draftCollect.value = seededCollect
   },
   { immediate: true },
 )
@@ -53,16 +61,22 @@ const collectSummary = () =>
   collectIds().length ? t('scope.collectListed', { count: collectIds().length }) : t('scope.all')
 
 async function save(): Promise<void> {
+  const sentReply = draftReply.value
+  const sentCollect = draftCollect.value
   saving.value = true
   saved.value = false
   error.value = ''
   try {
     const result = await api.writeGroupScope({
-      reply_groups: replyIds(),
-      memory_collect_groups: collectIds(),
+      reply_groups: splitIds(sentReply),
+      memory_collect_groups: splitIds(sentCollect),
     })
-    draftReply.value = result.reply_groups.join(', ')
-    draftCollect.value = result.memory_collect_groups.join(', ')
+    // Normalise what was sent. Text typed while the request was in flight was not sent,
+    // so replacing it with the server's copy of the older text would drop it.
+    seededReply = result.reply_groups.join(', ')
+    seededCollect = result.memory_collect_groups.join(', ')
+    if (draftReply.value === sentReply) draftReply.value = seededReply
+    if (draftCollect.value === sentCollect) draftCollect.value = seededCollect
     saved.value = true
   } catch (err) {
     error.value = (err as Error).message

@@ -5,6 +5,7 @@ import { ApiError, api } from '@/api/client'
 import EmptyState from '@/components/EmptyState.vue'
 import { t } from '@/i18n'
 import { datetime, num } from '@/lib/format'
+import { usePolling } from '@/lib/polling'
 import { useAsync } from '@/lib/useAsync'
 import { useAuthStore } from '@/stores/auth'
 
@@ -52,13 +53,14 @@ function loadMoreAudit(): void {
 
 // --- screen safety: kill switch + operation ring -----------------------------
 // Owner + token credential on the server; the buttons only render for a panel
-// owner. The ring polls every 5s while the page is open — the operator should see
-// what the bot did on the dedicated machine without refreshing by hand.
+// owner. The ring polls every 5s while the page is on screen — the operator should
+// see what the bot did on the dedicated machine without refreshing by hand.
+// `usePolling` skips a hidden tab and stops while KeepAlive has this page
+// deactivated. This used to be an interval created in setup and cleared only on
+// unmount, which under KeepAlive never comes: the request kept firing every five
+// seconds for as long as the panel stayed open.
 const screenOps = useAsync(() => api.screenOps(100))
-const screenOpsTimer: ReturnType<typeof setInterval> = setInterval(() => {
-  // Skip the poll while the tab is hidden: the ring is a watch-view, not a feed.
-  if (!document.hidden) void screenOps.reload()
-}, 5_000)
+usePolling(() => void screenOps.reload(), 5_000)
 const screenKillBusy = ref(false)
 const screenNote = ref('')
 const screenError = ref('')
@@ -103,8 +105,6 @@ async function revokeHold(): Promise<void> {
     holdBusy.value = false
   }
 }
-
-onUnmounted(() => clearInterval(screenOpsTimer))
 
 async function engageScreenKill(): Promise<void> {
   const reason = window.prompt(t('security.screen.reasonPrompt'))

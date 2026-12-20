@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onDeactivated, ref } from 'vue'
 
 import { t } from '@/i18n'
 
@@ -97,14 +97,39 @@ function closeSandbox(): void {
   dragging.value = null
 }
 
+// The sandbox is teleported into `document.body`, which KeepAlive does not take along
+// when the page is deactivated: the overlay stayed over whichever page came next.
+onDeactivated(closeSandbox)
+
 function onDragStart(name: string): void {
   dragging.value = name
+}
+
+/** A drag that ends anywhere but on a row must not leave a stage "held". */
+function onDragEnd(): void {
+  dragging.value = null
 }
 
 function onDrop(target: string): void {
   const from = dragging.value
   dragging.value = null
-  if (!from || from === target) return
+  if (!from) return
+  reorder(from, target)
+}
+
+/**
+ * Move one stage onto the place of another.
+ *
+ * The keyboard path names both ends. It used to go through `onDrop`, which reads what a
+ * drag is holding — nothing, when the key was pressed — so the arrow keys did nothing;
+ * and after a drag that was let go off-target they moved that earlier stage instead.
+ */
+function move(from: string, target: string | undefined): void {
+  reorder(from, target)
+}
+
+function reorder(from: string, target: string | undefined): void {
+  if (!target || from === target) return
 
   const next = [...sandboxOrder.value]
   const fromIndex = next.indexOf(from)
@@ -223,10 +248,11 @@ const sandboxStages = computed(() =>
                 tabindex="0"
                 :aria-label="t('graph.move', { label: stage.label, index: index + 1 })"
                 @dragstart="onDragStart(stage.name)"
+                @dragend="onDragEnd"
                 @dragover.prevent
                 @drop="onDrop(stage.name)"
-                @keydown.up.prevent="onDrop(sandboxOrder[index - 1] ?? stage.name)"
-                @keydown.down.prevent="onDrop(sandboxOrder[index + 1] ?? stage.name)"
+                @keydown.up.prevent="move(stage.name, sandboxOrder[index - 1])"
+                @keydown.down.prevent="move(stage.name, sandboxOrder[index + 1])"
               >
                 <span class="node__marker">{{ index + 1 }}</span>
                 <div class="node__body">

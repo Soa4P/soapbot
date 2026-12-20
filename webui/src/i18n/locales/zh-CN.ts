@@ -671,7 +671,7 @@ export default {
   'pipeline.colSlowest': '最慢环节',
   'pipeline.colStages': '环节数',
   'pipeline.reading': '读取中…',
-  'pipeline.follow': '每 4 秒跟随',
+  'pipeline.follow': '每 15 秒跟随',
   'pipeline.stopFollow': '停止跟随',
   'pipeline.empty': '缓冲区为空。消息处理后会出现在这里——若是刚启动，先发一条消息试试。',
   'pipeline.emptyHint':

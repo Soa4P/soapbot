@@ -43,18 +43,30 @@ const timeline = ref<any[]>([])
 const timelineError = ref('')
 const timelineLoading = ref(false)
 
+/**
+ * Which session click the timeline is waiting for.
+ *
+ * The same failure the chat page had: click session A then B, and A's slower answer
+ * lands last, so the panel shows B's header over A's messages. The operator reading a
+ * memory timeline has no way to tell.
+ */
+let timelineRequest = 0
+
 async function openSession(key: string): Promise<void> {
+  const request = ++timelineRequest
   selected.value = key
   timelineLoading.value = true
   timelineError.value = ''
   try {
     const result = await api.memoryTimeline(key, 80)
+    if (request !== timelineRequest) return
     timeline.value = result.messages ?? []
   } catch (err) {
+    if (request !== timelineRequest) return
     timelineError.value = (err as Error).message
     timeline.value = []
   } finally {
-    timelineLoading.value = false
+    if (request === timelineRequest) timelineLoading.value = false
   }
 }
 
@@ -106,6 +118,8 @@ type PendingDelete =
 
 const pendingDelete = ref<PendingDelete | null>(null)
 const deleteBusy = ref(false)
+/** Why the delete did not happen. Shown inside the dialog, which stays open for it. */
+const deleteError = ref('')
 
 const deleteDialog = computed(() => {
   const target = pendingDelete.value
@@ -134,6 +148,7 @@ const deleteDialog = computed(() => {
 })
 
 function askDelete(target: PendingDelete): void {
+  deleteError.value = ''
   pendingDelete.value = target
 }
 
@@ -141,40 +156,71 @@ async function confirmDelete(): Promise<void> {
   const target = pendingDelete.value
   if (!target) return
   deleteBusy.value = true
+  deleteError.value = ''
   try {
     // The dialog stays open while the request runs, and closes only on success. Closing
-    // first would make a failed delete look finished.
+    // first would make a failed delete look finished — and the row would still be there.
     if (target.kind === 'memory') await deleteMemory(target.row)
     else if (target.kind === 'document') await deleteDocument(target.doc)
     else await deleteSkill(target.skill)
     pendingDelete.value = null
+  } catch (err) {
+    // Said inside the dialog. It is on top of the page, so an error banner behind it
+    // would be hidden for exactly as long as it matters.
+    deleteError.value = (err as Error).message
   } finally {
     deleteBusy.value = false
   }
 }
 
+/**
+ * Which memory-list request is current. "Load more" for one scope can still be in
+ * flight when the filter changes; without this its page is appended to the new scope's
+ * rows, and the list quietly shows memories from a scope that was filtered out.
+ */
+let memoryRequest = 0
+
+/**
+ * Offset of the next page. Tracked on its own rather than derived from the rows on
+ * screen: the server pages newest-first by offset, so a memory the bot writes while the
+ * page is open pushes every row down and the next page starts one row too early.
+ */
+let memoryOffset = 0
+
 async function loadMemories(reset = true): Promise<void> {
+  const request = ++memoryRequest
   memoryLoading.value = true
   memoryError.value = ''
   if (reset) memoryNotice.value = ''
+  const offset = reset ? 0 : memoryOffset
   try {
-    const offset = reset ? 0 : memoryRows.value.length
     const result = await api.memoryItems({
       scope: memoryFilter.value.trim(),
       limit: MEMORY_PAGE,
       offset,
     })
+    if (request !== memoryRequest) return
     const batch = result.memories ?? []
-    memoryRows.value = reset ? batch : [...memoryRows.value, ...batch]
+    // A row already on screen is not repeated. The offset still advances by the whole
+    // page, so a burst of new memories delays the next page by a few rows instead of
+    // making "load more" fetch the same page forever.
+    const known = new Set(memoryRows.value.map((item: any) => item.id))
+    const fresh = reset ? batch : batch.filter((item: any) => !known.has(item.id))
+    memoryRows.value = reset ? fresh : [...memoryRows.value, ...fresh]
+    memoryOffset = offset + batch.length
     // A full page means there may be more; a short page is the end. Asking for a total
     // would be a second query for a number the button does not need.
     memoryHasMore.value = batch.length === MEMORY_PAGE
   } catch (err) {
+    if (request !== memoryRequest) return
     memoryError.value = (err as Error).message
-    if (reset) memoryRows.value = []
+    if (reset) {
+      memoryRows.value = []
+      memoryOffset = 0
+    }
     memoryHasMore.value = false
   } finally {
-    memoryLoading.value = false
+    if (request === memoryRequest) memoryLoading.value = false
   }
 }
 
@@ -185,12 +231,12 @@ async function deleteMemory(row: any): Promise<void> {
   try {
     await api.deleteMemory(row.id)
     memoryRows.value = memoryRows.value.filter((item: any) => item.id !== row.id)
+    // The server's list is one row shorter above the next page as well.
+    memoryOffset = Math.max(0, memoryOffset - 1)
     memoryNotice.value = t('memory.memoryDeleted', { id: row.id })
     // The layer counts and the scene cards were derived from this row, so both are now
     // stale. Reloading them is cheaper than reasoning about which one changed.
     await Promise.all([stats.reload(), scenes.reload()])
-  } catch (err) {
-    memoryError.value = (err as Error).message
   } finally {
     deletingId.value = null
   }
@@ -238,17 +284,23 @@ async function submitDocument(): Promise<void> {
     return
   }
   saving.value = true
+  // What leaves in the request. The fields stay editable while it is in flight, and
+  // text typed then belongs to the next document, not to the one being written now.
+  const sentContent = draftContent.value
+  const sentId = draftId.value
   try {
     const result = await api.ingestKnowledge({
       title: draftTitle.value.trim(),
-      content: draftContent.value,
-      doc_id: draftId.value.trim() || undefined,
+      content: sentContent,
+      doc_id: sentId.trim() || undefined,
     })
     saveNotice.value = result.replaced
       ? { key: 'memory.replaced', params: { id: result.doc_id, n: result.chunks } }
       : { key: 'memory.created', params: { id: result.doc_id, n: result.chunks } }
-    draftContent.value = ''
-    draftId.value = result.doc_id
+    if (draftContent.value === sentContent) draftContent.value = ''
+    // Switching to another document while the save ran means the form is now that
+    // document's; the saved one must not take its id back.
+    if (draftId.value === sentId) draftId.value = result.doc_id
     await knowledge.reload()
   } catch (err) {
     saveError.value = { text: (err as Error).message }
@@ -268,17 +320,13 @@ function editDocument(doc: any): void {
 async function deleteDocument(doc: any): Promise<void> {
   saveError.value = null
   saveNotice.value = null
-  try {
-    const result = await api.deleteKnowledge(doc.doc_id)
-    saveNotice.value = { key: 'memory.deleted', params: { n: result.chunks_removed } }
-    if (draftId.value === doc.doc_id) {
-      draftId.value = ''
-      draftTitle.value = ''
-    }
-    await knowledge.reload()
-  } catch (err) {
-    saveError.value = { text: (err as Error).message }
+  const result = await api.deleteKnowledge(doc.doc_id)
+  saveNotice.value = { key: 'memory.deleted', params: { n: result.chunks_removed } }
+  if (draftId.value === doc.doc_id) {
+    draftId.value = ''
+    draftTitle.value = ''
   }
+  await knowledge.reload()
 }
 
 function resetDraft(): void {
@@ -437,41 +485,46 @@ async function rebuildScene(): Promise<void> {
 
 async function createSkill(topic: string): Promise<void> {
   if (!sceneScope.value) return
+  const scope = sceneScope.value
+  // Generating a skill is a model call and takes seconds. The operator can pick another
+  // scene meanwhile; the notice and the two lists below belong to the scene that asked.
   generating.value = topic
   skillError.value = ''
   skillNotice.value = ''
   try {
-    const result = await api.generateSkill({ scope: sceneScope.value, topic })
+    const result = await api.generateSkill({ scope, topic })
+    if (scope !== sceneScope.value) return
     skillNotice.value = t('memory.skillCreated', { name: result.title })
     const [skillList, candidateList] = await Promise.all([
-      api.memorySkills(sceneScope.value),
-      api.memorySkillCandidates(sceneScope.value),
+      api.memorySkills(scope),
+      api.memorySkillCandidates(scope),
     ])
+    if (scope !== sceneScope.value) return
     skills.value = skillList.skills ?? []
     candidates.value = candidateList.candidates ?? []
   } catch (err) {
-    skillError.value = (err as Error).message
+    if (scope === sceneScope.value) skillError.value = (err as Error).message
   } finally {
     generating.value = ''
   }
 }
 
+/** Removes the skill and re-reads the two lists. Errors reach the confirm dialog. */
 async function deleteSkill(skill: any): Promise<void> {
   if (!sceneScope.value) return
+  const scope = sceneScope.value
   skillError.value = ''
   skillNotice.value = ''
-  try {
-    await api.deleteSkill(sceneScope.value, skill.skill_id)
-    skillNotice.value = t('memory.skillDeleted', { name: skill.title })
-    const [skillList, candidateList] = await Promise.all([
-      api.memorySkills(sceneScope.value),
-      api.memorySkillCandidates(sceneScope.value),
-    ])
-    skills.value = skillList.skills ?? []
-    candidates.value = candidateList.candidates ?? []
-  } catch (err) {
-    skillError.value = (err as Error).message
-  }
+  await api.deleteSkill(scope, skill.skill_id)
+  if (scope !== sceneScope.value) return
+  skillNotice.value = t('memory.skillDeleted', { name: skill.title })
+  const [skillList, candidateList] = await Promise.all([
+    api.memorySkills(scope),
+    api.memorySkillCandidates(scope),
+  ])
+  if (scope !== sceneScope.value) return
+  skills.value = skillList.skills ?? []
+  candidates.value = candidateList.candidates ?? []
 }
 
 function confidencePct(value: number): string {
@@ -577,7 +630,15 @@ function confidencePct(value: number): string {
         {{ memoryLoading ? t('common.loading') : t('common.refresh') }}
       </button>
     </div>
-    <MemoryStarMap :rows="memoryRows" @select="((scope: string) => { memoryFilter = scope; loadMemories() })" />
+    <!-- `@select` is the filter: picking a star narrows the list, and clearing the
+         highlight there clears the filter here too. Enter in the box and the map both
+         reach `loadMemories` while an earlier request may still be running; its token
+         decides which one applies. -->
+    <MemoryStarMap
+      :rows="memoryRows"
+      :scope="memoryFilter"
+      @select="((scope: string) => { memoryFilter = scope; void loadMemories() })"
+    />
     <div class="panel__body flush">
       <div v-if="memoryError" class="panel__body">
         <div class="error-banner">{{ memoryError }}</div>
@@ -974,6 +1035,7 @@ function confidencePct(value: number): string {
       tone="danger"
       irreversible
       :busy="deleteBusy"
+      :error="deleteError"
       @confirm="confirmDelete"
       @cancel="pendingDelete = null"
     />

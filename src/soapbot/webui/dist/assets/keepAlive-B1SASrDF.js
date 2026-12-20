@@ -1,0 +1,1 @@
+import{k as e}from"./vendor-BB_ocLaT.js";function t(t){let n=!1;e(()=>{n?t():n=!0})}export{t};

@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 
 import { api, ApiError } from '@/api/client'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import { t } from '@/i18n'
 import { datetime, money, num, untilFuture } from '@/lib/format'
+import { usePolling } from '@/lib/polling'
 import { useAsync } from '@/lib/useAsync'
 
 type Decision = { id: number; kind: 'approve' | 'deny'; sessionKey: string }
@@ -81,12 +82,15 @@ const decisionDialog = computed(() => {
 })
 
 // Cross-class tool combinations wait only a bounded time (default 30s), so this
-// panel polls while mounted instead of relying on the global refresh button.
+// panel polls instead of relying on the global refresh button. Through `usePolling`:
+// a hidden tab skips the tick, and a page deactivated by KeepAlive does not poll at
+// all — this used to be a bare `setInterval` cleared only on unmount, which under
+// KeepAlive never came, so the request kept firing every two seconds for as long as
+// the panel stayed open, from every tab.
 const toolApprovals = ref<any[]>([])
 const toolUnavailable = ref(false)
 const toolError = ref('')
 const toolBusy = ref(false)
-let toolTimer: number | undefined
 
 async function loadToolApprovals(): Promise<void> {
   try {
@@ -123,14 +127,8 @@ async function decideTool(row: any, kind: 'approve' | 'deny'): Promise<void> {
   }
 }
 
-onMounted(() => {
-  void loadToolApprovals()
-  toolTimer = window.setInterval(() => void loadToolApprovals(), 2000)
-})
-
-onUnmounted(() => {
-  if (toolTimer !== undefined) window.clearInterval(toolTimer)
-})
+onMounted(() => void loadToolApprovals())
+usePolling(loadToolApprovals, 2000)
 
 function askDecision(row: any, kind: 'approve' | 'deny'): void {
   decisionError.value = ''
