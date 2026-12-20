@@ -4,7 +4,11 @@ import '../theme.dart';
 
 /// Bottom sheet for a note. It returns the text or null; it never sends anything.
 class NoteSheet extends StatefulWidget {
-  const NoteSheet({super.key});
+  const NoteSheet({super.key, this.initialText = ''});
+
+  /// Text to start from: a note whose save failed comes back through here, so the
+  /// text is not lost with the sheet that was closed to submit it.
+  final String initialText;
 
   @override
   State<NoteSheet> createState() => _NoteSheetState();
@@ -12,6 +16,12 @@ class NoteSheet extends StatefulWidget {
 
 class _NoteSheetState extends State<NoteSheet> {
   final _text = TextEditingController();
+
+  @override
+  void initState() {
+    super.initState();
+    _text.text = widget.initialText;
+  }
 
   @override
   void dispose() {

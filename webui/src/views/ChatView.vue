@@ -35,6 +35,30 @@ let source: EventSource | null = null
 let pendingId = -1
 let sessionsTimer: ReturnType<typeof setInterval> | null = null
 
+/**
+ * Identity of the open view, for every async continuation.
+ *
+ * Each open of a session bumps `viewSeq`. A continuation captures `(seq, key)`
+ * and may touch the list only while both still match: a response that lands
+ * after the user switched sessions belongs to a view that no longer exists.
+ * The key alone is not enough — A → B → A reopens the same key while the first
+ * A request is still in flight, and that stale page must not win.
+ */
+let viewSeq = 0
+
+/** True while KeepAlive has this view deactivated, or after unmount: no SSE. */
+let streamHeld = false
+
+/**
+ * Talk bubbles whose POST answered without naming their archived row (a
+ * refusal, or an older backend). The in-order read replaces each with the row
+ * it archived; a failed read is retried by reading again, never by resending.
+ */
+const settledTalk: { id: number; content: string }[] = []
+
+/** Notes whose save failed while their draft slot was taken: one retry entry each. */
+const unsavedNotes = ref<{ key: string; text: string }[]>([])
+
 const DRAFT_PREFIX = 'soapbot.draft.'
 
 /**
@@ -92,6 +116,11 @@ const activeSession = computed(
   () => sessions.value.find((row) => row.session_key === activeKey.value) ?? null,
 )
 
+/** Unsaved notes belong to the session they were written in; show only those. */
+const visibleUnsavedNotes = computed(() =>
+  unsavedNotes.value.filter((entry) => entry.key === activeKey.value),
+)
+
 /** `qq:group:12345` reads as `群 12345`; the talk session gets its own name. */
 function sessionLabel(key: string): string {
   if (talkKey.value && key === talkKey.value) return t('chat.session.webTalk')
@@ -129,30 +158,111 @@ function closeStream(): void {
   source = null
 }
 
+/** Whether a continuation captured at `seq` may still write to the open view. */
+function isCurrent(seq: number, key: string): boolean {
+  return seq === viewSeq && key === activeKey.value
+}
+
+function hasRow(id: number): boolean {
+  return messages.value.some((row) => row.id === id)
+}
+
+/**
+ * Add one archived row, keeping the list in server-id order; pending bubbles
+ * (negative ids) stay at the tail. False when the row is already shown — the
+ * same note arrives as a receipt and again on the stream, and it must render once.
+ */
+function insertArchived(row: ChatMessage): boolean {
+  if (hasRow(row.id)) return false
+  const list = messages.value
+  let at = list.length
+  while (at > 0 && list[at - 1]!.id > row.id) at -= 1
+  list.splice(at, 0, row)
+  return true
+}
+
+/**
+ * `row` is the archive copy of a talk bubble whose POST already answered: drop
+ * that bubble so the archived row is its only copy. Oldest first and by content,
+ * so two sends of the same text each give way to their own row.
+ */
+function consumeSettled(row: ChatMessage): void {
+  if (row.role !== 'user') return
+  const content = row.content.trim()
+  const at = settledTalk.findIndex((entry) => entry.content === content)
+  if (at < 0) return
+  const [entry] = settledTalk.splice(at, 1)
+  messages.value = messages.value.filter((item) => item.id !== entry!.id)
+}
+
+/**
+ * The archived row for a talk bubble sent while the read stood at `readBefore`.
+ *
+ * The server archives a turn before it answers the POST, and the stream can
+ * deliver that row first — a slow pipeline makes that the usual order, a refusal
+ * archived ahead of its 429 makes it the certain one. A bubble settling after
+ * its own row is already on screen must not be registered for a later swap.
+ */
+function archiveCopy(content: string, readBefore: number): ChatMessage | undefined {
+  return messages.value.find(
+    (row) => row.id > readBefore && row.role === 'user' && row.content.trim() === content,
+  )
+}
+
+/**
+ * Apply rows from an in-order read (an SSE frame or a forward page) and return
+ * how many were new.
+ *
+ * Only this moves `cursor`. A single receipt never does: it can be newer than
+ * rows the read has not delivered yet, and a cursor jumped past them would hide
+ * them until the session was reopened. Ids are global across sessions, so gaps
+ * between one session's rows are normal and not a reason to skip anything.
+ */
+function applyRead(key: string, seq: number, rows: ChatMessage[]): number {
+  let added = 0
+  if (!isCurrent(seq, key)) return added
+  for (const row of rows) {
+    if (row.session_key !== key || row.id <= 0) continue
+    // Already read: EventSource reconnects replay from the cursor its URL was
+    // built with, so a row can be delivered twice.
+    if (row.id <= cursor.value) continue
+    cursor.value = row.id
+    consumeSettled(row)
+    if (insertArchived(row)) added += 1
+  }
+  return added
+}
+
 function openStream(): void {
   closeStream()
-  if (!activeKey.value) return
-  source = new EventSource(chatApi.streamUrl(activeKey.value, cursor.value))
-  source.onmessage = (event) => {
+  const key = activeKey.value
+  // No background stream: a deactivated or unmounted view has nobody to show rows to.
+  if (!key || streamHeld) return
+  const seq = viewSeq
+  const stream = new EventSource(chatApi.streamUrl(key, cursor.value))
+  source = stream
+  stream.onmessage = (event) => {
+    // A frame from a stream that was closed or replaced belongs to an earlier view.
+    if (source !== stream) return
     try {
       const row = JSON.parse(event.data) as ChatMessage
-      if (row.session_key !== activeKey.value) return
-      if (row.id <= cursor.value && row.id > 0) return
-      messages.value.push(row)
-      if (row.id > 0) cursor.value = row.id
-      if (document.hidden) unread.value += 1
-      void scrollToBottom(true)
+      if (applyRead(key, seq, [row]) > 0) {
+        if (document.hidden) unread.value += 1
+        void scrollToBottom(true)
+      }
     } catch {
       // ignored: a malformed frame is dropped; the next poll replays from the same cursor.
     }
   }
-  source.onerror = () => {
+  stream.onerror = () => {
+    if (source !== stream) return
     // EventSource retries on its own; closing here would turn a transient proxy
     // restart into a permanently dead stream until the user reloads. The badge
     // below tells the user the stream is down instead of silently stalling.
     streamState.value = 'reconnecting'
   }
-  source.onopen = () => {
+  stream.onopen = () => {
+    if (source !== stream) return
     streamState.value = 'live'
   }
 }
@@ -166,9 +276,12 @@ async function openSession(key: string): Promise<void> {
   draft.value = loadDraft(key)
   activeKey.value = key
   detailOpen.value = true
+  const seq = ++viewSeq
   messages.value = []
+  settledTalk.length = 0
   cursor.value = 0
   hasOlder.value = false
+  loadingEarlier.value = false
   loadingMessages.value = true
   error.value = ''
   unread.value = 0
@@ -178,60 +291,74 @@ async function openSession(key: string): Promise<void> {
     // newest page. The forward cursor only answers "what arrived since N", which is
     // the wrong question for a session with months of history.
     const page = await chatApi.messages(key, { latest: true, limit: 100 })
+    if (!isCurrent(seq, key)) return
     messages.value = page.messages
     const last = page.messages[page.messages.length - 1]
     cursor.value = last ? last.id : 0
     hasOlder.value = page.has_older ?? false
     await scrollToBottom()
+    if (!isCurrent(seq, key)) return
     openStream()
   } catch (err) {
+    if (!isCurrent(seq, key)) return
     if (err instanceof ApiError && err.status === 401) {
       await router.replace({ path: '/chat/login', query: { next: '/chat' } })
       return
     }
     error.value = err instanceof Error ? err.message : t('chat.messages.error')
   } finally {
-    loadingMessages.value = false
+    // A stale open must not clear the loading flag its successor owns.
+    if (isCurrent(seq, key)) loadingMessages.value = false
   }
 }
 
 async function loadEarlier(): Promise<void> {
   if (loadingEarlier.value || !activeKey.value || messages.value.length === 0) return
+  const key = activeKey.value
+  const seq = viewSeq
+  // The oldest archived row, not `messages[0]`: a pending bubble is negative and
+  // would be sent as a cursor.
+  const firstId = messages.value.find((row) => row.id > 0)?.id
+  if (firstId === undefined) return
   loadingEarlier.value = true
   const el = scroller.value
   const heightBefore = el?.scrollHeight ?? 0
   try {
-    const page = await chatApi.messages(activeKey.value, {
-      beforeId: messages.value[0]?.id,
-      limit: 100,
-    })
-    messages.value = [...page.messages, ...messages.value]
+    const page = await chatApi.messages(key, { beforeId: firstId, limit: 100 })
+    if (!isCurrent(seq, key)) return
+    for (const row of page.messages) insertArchived(row)
     hasOlder.value = page.has_older ?? false
     await nextTick()
+    if (!isCurrent(seq, key)) return
     if (el) el.scrollTop = el.scrollHeight - heightBefore
   } catch {
-    noteError.value = t('chat.messages.error')
+    if (isCurrent(seq, key)) noteError.value = t('chat.messages.error')
   } finally {
-    loadingEarlier.value = false
+    if (isCurrent(seq, key)) loadingEarlier.value = false
   }
 }
 
-/** Sync the tail after a talk POST: both the user row and the reply are archived by
- * the pipeline, and one forward page replaces the optimistic bubble with real ids. */
-async function syncTail(key: string): Promise<void> {
+/** Read the tail of an open session: an in-order read, so it moves the cursor. */
+async function syncTail(key: string, seq: number): Promise<void> {
   const page = await chatApi.messages(key, { afterId: cursor.value, limit: 100 })
-  if (key !== activeKey.value) return
-  for (const row of page.messages) {
-    if (row.id > cursor.value) {
-      messages.value.push(row)
-      cursor.value = row.id
-    }
+  applyRead(key, seq, page.messages)
+}
+
+/** Record the POST's answer on a talk bubble: the archive now holds a row for it. */
+function settleTalk(optimistic: ChatMessage, state: 'ok' | 'rejected', reason?: string): void {
+  settledTalk.push({ id: optimistic.id, content: optimistic.content })
+  const local = messages.value.find((row) => row.id === optimistic.id)
+  if (local) {
+    local.state = state
+    local.reason = reason
   }
 }
 
 async function sendTalk(text: string): Promise<void> {
   const key = talkKey.value
   if (!key) return
+  const seq = viewSeq
+  const readBefore = cursor.value
   saving.value = true
   noteError.value = ''
   const optimistic: ChatMessage = {
@@ -247,30 +374,43 @@ async function sendTalk(text: string): Promise<void> {
   messages.value.push(optimistic)
   await scrollToBottom(true)
   try {
-    const result = await chatApi.talk(text)
-    messages.value = messages.value.filter((row) => row.id !== optimistic.id)
-    await syncTail(key)
-    if (!result.reply) noteError.value = t('chat.talk.refused')
+    let result: { reply: string; message?: ChatMessage | null }
+    let refusal = ''
+    try {
+      result = await chatApi.talk(text)
+    } catch (err) {
+      if (!(err instanceof ApiError) || err.status !== 429) throw err
+      refusal = err.message || t('chat.talk.refused')
+      result = { reply: '' }
+    }
+    if (!isCurrent(seq, key)) return
+    // The POST answered, so the archive holds a row for this bubble. The receipt
+    // names it; failing that, it may already have arrived on the stream. Either
+    // way the bubble gives way to that row now. The row does not move the cursor —
+    // rows the read has not delivered yet may sit before it.
+    const receipt = result.message
+    const archived =
+      receipt && receipt.id > 0 ? receipt : archiveCopy(optimistic.content, readBefore)
+    if (archived) {
+      messages.value = messages.value.filter((row) => row.id !== optimistic.id)
+      insertArchived(archived)
+    } else {
+      // Nothing names the row yet: keep the bubble showing the outcome until the
+      // read delivers it. A failed read is retried by reading again — resending
+      // would archive the text twice.
+      settleTalk(optimistic, refusal ? 'rejected' : 'ok', refusal || undefined)
+    }
+    if (refusal || !result.reply) noteError.value = refusal || t('chat.talk.refused')
+    try {
+      await syncTail(key, seq)
+    } catch {
+      // degraded: the stream replays from the same cursor.
+    }
     void scrollToBottom(true)
   } catch (err) {
     if (err instanceof ApiError && err.status === 401) {
       messages.value = messages.value.filter((row) => row.id !== optimistic.id)
       await router.replace({ path: '/chat/login', query: { next: '/chat' } })
-      return
-    }
-    if (err instanceof ApiError && err.status === 429) {
-      // The pipeline refused the message and the server archived a `rejected` row
-      // for it: pull that row instead of keeping the optimistic bubble, so every
-      // end sees the same state. The detail is a short token, not prose.
-      messages.value = messages.value.filter((row) => row.id !== optimistic.id)
-      try {
-        await syncTail(key)
-      } catch {
-        // degraded: a failed tail sync must not resurrect the optimistic bubble —
-        // the server row will arrive on the next SSE tick anyway.
-      }
-      noteError.value = err.message || t('chat.talk.refused')
-      void scrollToBottom(true)
       return
     }
     // Network/5xx: the request never reached the server, so there is no server row.
@@ -292,6 +432,8 @@ async function refreshSessions(): Promise<void> {
   if (loadingSessions.value) return
   try {
     const result = await chatApi.sessions()
+    // A reply that lands after the view stopped polling belongs to nobody's screen.
+    if (sessionsTimer === null) return
     sessions.value = result.sessions
     scope.value = result.scope
   } catch {
@@ -325,13 +467,19 @@ async function bootstrap(): Promise<void> {
   }
 }
 
-async function saveNote(text: string): Promise<void> {
-  if (!activeKey.value) return
+async function saveNote(text: string, key = activeKey.value): Promise<void> {
+  if (!key) return
+  const seq = viewSeq
+  const readBefore = cursor.value
   saving.value = true
   noteError.value = ''
+  // A retry of an unsaved note takes its entry back; a second failure re-adds it.
+  unsavedNotes.value = unsavedNotes.value.filter(
+    (entry) => entry.key !== key || entry.text !== text,
+  )
   const optimistic: ChatMessage = {
     id: pendingId--,
-    session_key: activeKey.value,
+    session_key: key,
     role: 'note',
     content: text,
     adapter: 'web',
@@ -341,15 +489,78 @@ async function saveNote(text: string): Promise<void> {
   messages.value.push(optimistic)
   await scrollToBottom(true)
   try {
-    const result = await chatApi.note(activeKey.value, text)
-    const index = messages.value.findIndex((row) => row.id === optimistic.id)
-    if (index >= 0) messages.value.splice(index, 1, result.note)
-    if (result.note.id > cursor.value) cursor.value = result.note.id
-  } catch (err) {
+    const result = await chatApi.note(key, text)
+    if (!isCurrent(seq, key)) return
+    // The receipt is the archived row. It resolves the bubble, but says nothing
+    // about what the read has delivered, so it must not move the cursor.
     messages.value = messages.value.filter((row) => row.id !== optimistic.id)
-    noteError.value = err instanceof Error ? err.message : t('chat.messages.error')
+    insertArchived(result.note)
+  } catch (err) {
+    if (isCurrent(seq, key)) {
+      messages.value = messages.value.filter((row) => row.id !== optimistic.id)
+      noteError.value = err instanceof Error ? err.message : t('chat.messages.error')
+    }
+    // Wherever the user is by now, the text belongs to the session it was written in.
+    await restoreNote(key, seq, text, readBefore)
   } finally {
     saving.value = false
+  }
+}
+
+/**
+ * The composer cleared its input when the note was submitted, so a failed save
+ * has to put the text back — otherwise the note is simply gone.
+ *
+ * The outcome may be unknown (a request can fail after the server archived it),
+ * so the tail is read first: when a copy of the note is already in the archive,
+ * resubmitting would double it, and nothing is restored. Otherwise the text goes
+ * back to the draft of the session it was written for — into the input while the
+ * user is still there and has typed nothing else, into the stored draft when they
+ * have already switched away, and into a retry entry when that slot is taken.
+ */
+async function restoreNote(
+  key: string,
+  seq: number,
+  text: string,
+  readBefore: number,
+): Promise<void> {
+  const mine = `web:${me.value?.id ?? ''}`
+  const isCopy = (row: ChatMessage): boolean =>
+    row.id > readBefore &&
+    row.role === 'note' &&
+    row.content.trim() === text &&
+    (row.user_id === undefined || row.user_id === mine)
+  let read: ChatMessage[] | null = null
+  try {
+    const page = await chatApi.messages(key, { afterId: readBefore, limit: 100 })
+    read = page.messages
+    applyRead(key, seq, page.messages)
+  } catch {
+    // degraded: the archive cannot be checked; the note is offered again, not dropped.
+  }
+  const archived =
+    read?.some(isCopy) === true ||
+    (isCurrent(seq, key) && messages.value.some(isCopy))
+  if (archived) {
+    // The note is on screen (or about to be, on the stream): the failure line is moot.
+    if (isCurrent(seq, key)) noteError.value = ''
+    return
+  }
+  offerNote(key, text)
+}
+
+function offerNote(key: string, text: string): void {
+  if (key === activeKey.value) {
+    if (draft.value === '') {
+      draft.value = text
+      return
+    }
+  } else if (loadDraft(key) === '') {
+    saveDraft(key, text)
+    return
+  }
+  if (!unsavedNotes.value.some((entry) => entry.key === key && entry.text === text)) {
+    unsavedNotes.value = [...unsavedNotes.value, { key, text }]
   }
 }
 
@@ -372,31 +583,45 @@ async function logout(): Promise<void> {
   await router.replace('/chat/login')
 }
 
+function startPolling(): void {
+  // Idempotent. Under KeepAlive `onActivated` also runs right after `onMounted`
+  // for the first mount: two intervals here used to orphan the first — its handle
+  // overwritten, it kept firing after the view was deactivated or unmounted.
+  if (sessionsTimer !== null) return
+  sessionsTimer = setInterval(() => {
+    void refreshSessions()
+  }, 30_000)
+}
+
+function stopPolling(): void {
+  if (sessionsTimer !== null) clearInterval(sessionsTimer)
+  sessionsTimer = null
+}
+
 onMounted(() => {
   void bootstrap()
   // The list is derived from the archive, so a new session appears only when it has
   // messages — poll at the same pace the SSE poll implies, keeping the selection.
-  sessionsTimer = setInterval(() => {
-    void refreshSessions()
-  }, 30_000)
+  startPolling()
 })
 
 onBeforeUnmount(() => {
+  streamHeld = true
+  stopPolling()
   closeStream()
-  if (sessionsTimer !== null) clearInterval(sessionsTimer)
 })
 
 // KeepAlive 下导航离开只触发 deactivated：SSE 与轮询必须同步暂停，
 // 回来时重建——否则连接在后台常驻，一组标签页就是 N 条死流。
 onDeactivated(() => {
+  streamHeld = true
+  stopPolling()
   closeStream()
-  if (sessionsTimer !== null) clearInterval(sessionsTimer)
 })
 
 onActivated(() => {
-  sessionsTimer = setInterval(() => {
-    void refreshSessions()
-  }, 30_000)
+  streamHeld = false
+  startPolling()
   if (activeKey.value) {
     void refreshSessions()
     openStream()
@@ -520,6 +745,18 @@ onActivated(() => {
       </div>
 
       <p v-if="noteError" class="chat__noteerror" role="alert">{{ noteError }}</p>
+
+      <div
+        v-for="entry in visibleUnsavedNotes"
+        :key="`${entry.key}:${entry.text}`"
+        class="chat__unsaved"
+        role="alert"
+      >
+        <span class="chat__unsaved-text">{{ t('chat.note.unsaved', { text: entry.text }) }}</span>
+        <button type="button" class="chat__retry" @click="saveNote(entry.text, entry.key)">
+          {{ t('chat.retry') }}
+        </button>
+      </div>
 
       <NoteComposer
         v-model="draft"
@@ -882,6 +1119,24 @@ onActivated(() => {
   background: var(--danger-soft);
   color: var(--danger);
   font-size: 11px;
+}
+
+.chat__unsaved {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 14px;
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 11px;
+}
+
+.chat__unsaved-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .chat__info {

@@ -131,6 +131,19 @@ class MessagesPage {
   final bool hasOlder;
 }
 
+/// What the talk endpoint answered.
+///
+/// [message] is the receipt: the row the pipeline archived for this turn, shaped
+/// like a row of a forward read. A client swaps its optimistic bubble for it by
+/// server id instead of guessing which rows a later sync brought for it. `null`
+/// when the turn was not archived, or when an older backend sent no receipt.
+class TalkResult {
+  const TalkResult({required this.reply, this.message});
+
+  final String reply;
+  final Message? message;
+}
+
 /// Thin client for the same endpoints the web page uses.
 ///
 /// The session is a cookie. `http` keeps cookies only if the caller passes a
@@ -273,9 +286,13 @@ class ChatApi {
 
   /// Converse with the bot. The server derives the session from the authenticated
   /// account, so no key is sent — a client-named key would be a forgery primitive.
-  Future<String> talk(String content) async {
+  Future<TalkResult> talk(String content) async {
     final body = await _send('POST', '/api/chat/messages', body: {'content': content});
-    return body['reply'] as String? ?? '';
+    final raw = body['message'];
+    return TalkResult(
+      reply: body['reply'] as String? ?? '',
+      message: raw is Map<String, dynamic> ? Message.fromJson(raw) : null,
+    );
   }
 
   /// Saves a note. `delivered` is always false; the field exists so the UI can say so.

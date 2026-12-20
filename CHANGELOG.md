@@ -10,6 +10,42 @@
 
 ## [Unreleased]
 
+### 修复：聊天界面在请求乱序、回执与增量读取交错时显示错会话、重复或漏显消息
+
+- **原来的错误表现**（第六轮外部复测 W01–W05、M01，逐项在 `5d3c664` 上复现）：
+  - WebUI `ChatView.vue` 打开会话与「加载更早」都在 `await` 之后直接写当前列表，不核对视图是否还是自己的：
+    先开 B 再立刻回 A、等 A 刷新后才放行 B 的请求，标题仍是 A、正文却换成 B；A→B→A 时第一次 A 的页面
+    最晚返回，会覆盖第二次打开的结果；A 的「加载更早」在切到 B 之后返回，会把 A 的历史页前插进 B 的列表。
+  - 备注回执直接把 `cursor` 推到回执 id：B 的备注回执（id 40）在切回 A（已读到 10）之后到达，A 的 30 被
+    `id <= cursor` 丢掉；推送先于回执送达同一条备注时显示两次；回执跳到 22 之后，推送漏掉中间的 21。
+  - 备注保存失败：`NoteComposer` 提交时已清空输入，`ChatView` 失败后又删掉临时气泡，文字直接消失。
+  - KeepAlive 下 `onMounted` 与首次挂载时同样会触发的 `onActivated` 各建一个 30 秒轮询，后者覆盖前者的
+    句柄：活跃时每个窗口请求 2 次，停用后仍每窗口 1 次，卸载后也停不下来。
+  - 移动端 `chat_screen.dart` 把「同步失败」当成「发送失败」：POST 200 后首次增量读取 503，气泡被标成
+    「发送失败」；POST 429 后同步失败，气泡永远停在「发送中」；两种情况下后续轮询取回归档行，同一条消息
+    显示两条。备注回执同样会推进游标。
+- **WebUI 视图身份**：每次打开会话递增 `viewSeq`，所有异步续体携带 `(seq, key)`，两者仍匹配才可写列表、
+  游标与加载态——只比对键不够，A→B→A 会重开同一个键。新增 `insertArchived`（按服务端 id 去重并按 id
+  序插入，待定气泡留在尾部）与 `applyRead`（只有按序读取才推进 `cursor`）；备注回执只换掉临时气泡。
+- **对话提交拆成两段**：POST 的结果与随后的尾部读取分开记录。被接受或被拒的消息在归档行读到之前保留并
+  显示结果，按内容与先后顺序同归档行配对（同文连发各让各的），读取失败只重试读取、不重发。
+- **服务端回执**：`POST /api/chat/messages` 的 200 响应新增 `message`——本轮归档的用户行，与增量读取的行
+  同形，未归档时为 `null`；`MemoryStore.find_message` 的返回补齐为完整的客户端行。客户端据此按服务端 id
+  立即换掉临时气泡。服务端在回 429 之前就已归档 rejected 行，流可能先于响应送达：结算时归档行若已在
+  列表里，直接撤掉气泡。
+- **备注失败不再丢字**：先读一次尾部核对归档（请求可能在服务端写入之后才失败，重复提交会写两条）；
+  已归档则不再恢复。否则同一会话且输入为空时放回输入框，已切走的会话写回它的草稿，输入框被占用时留一条
+  带「重试」的未保存条目。
+- **轮询成对**：`startPolling` 幂等、`stopPolling` 清空句柄；`onMounted` 启动，`onDeactivated` 与
+  `onBeforeUnmount` 停止并关流；KeepAlive 停用期间不建流，停用之后返回的旧响应不再写入。
+- **移动端**：同样的两段式与合并规则（`_insertArchived` / `_applyRead` / `_consumeSettled` / `_archiveCopy`）；
+  `ChatApi.talk` 返回 `TalkResult(reply, message)`；备注保存失败时先核对归档，未归档则用
+  `NoteSheet(initialText:)` 原样重开供重试；轮询的原始传输异常不再外抛成未处理异常。
+- **测试**：`webui/src/views/ChatView.ordering.spec.ts` 新增 17 项（其中 15 项在修复前的 `ChatView.vue` 上
+  全部失败）；`mobile/test/chat_ordering_test.dart` 新增 10 项（修复前 9 项失败）；`tests/test_chat_talk.py`
+  10 → 12 项（回执与增量读取同行同形、未归档时为 `null`）。`mobile/test/screens_test.dart` 的 429 用例原先
+  让首屏就带着那条 rejected 行（同步取回的是已读过的行），改为空首屏 + 同步取回新行。
+
 ### 优化：认证日志改用 ASGI 原始路径；`code.run` 子进程统一关闭 transport
 
 - **原来的错误表现**：`api/auth.py` 的审计/告警日志字段用 `request.url.path`（由未校验 Host 重建，

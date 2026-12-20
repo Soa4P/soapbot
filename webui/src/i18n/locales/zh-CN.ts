@@ -1262,6 +1262,7 @@ export default {
   'chat.talk.sending': '发送中…',
   'chat.talk.notice': '这里是和机器人的对话，回复只出现在本会话。',
   'chat.talk.refused': '机器人没有回复',
+  'chat.note.unsaved': '备注未保存：{text}',
   'accounts.list': '存档账号',
   'accounts.username': '用户名',
   'accounts.role.title': '角色',

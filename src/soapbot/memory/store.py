@@ -457,6 +457,11 @@ class MemoryStore:
         by ``session_key`` is what makes that check real rather than assumed —
         matching on id alone would find another group's message and approve the
         recall.
+
+        The dict carries every field a forward-read row carries (``messages_since``),
+        because the talk endpoint hands it to the client as the receipt for an
+        optimistic bubble. A partial row there would render as a different message
+        than the next sync delivers.
         """
         if not session_key or not message_id:
             return None
@@ -475,12 +480,17 @@ class MemoryStore:
             return None
         return {
             "id": row.id,
+            "session_key": row.session_key,
             "role": row.role,
+            "content": row.content,
+            "image_desc": row.image_desc,
             "user_id": row.user_id,
             "user_name": row.user_name,
-            "content": row.content,
-            "message_id": row.message_id,
+            "adapter": row.adapter,
             "created_at": row.created_at,
+            "state": row.state or "ok",
+            "reason": row.reason or "",
+            "message_id": row.message_id,
         }
 
     async def timeline(

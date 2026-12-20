@@ -34,7 +34,8 @@ class _StubPipeline:
         self.seen.append(event)
         # The pipeline archives the inbound row (PersistStage) and, after a successful
         # send, the reply (PersistReplyStage). Doing both here keeps the stub honest
-        # about what the real path writes.
+        # about what the real path writes — including the message id the inbound row
+        # is filed under, which is what the endpoint's receipt is looked up by.
         await self.memory.archive_message(
             session_key=event.session_key,
             role="user",
@@ -43,6 +44,8 @@ class _StubPipeline:
             scene="private",
             user_id=event.sender.user_id,
             user_name=event.sender.nickname,
+            message_id=event.message_id,
+            trace_id=event.trace_id,
         )
         if self.reply:
             await self.memory.archive_message(
@@ -153,6 +156,39 @@ async def test_owner_talks_and_both_rows_land_in_the_archive(env) -> None:
     assert user_row["content"] == "在吗"
     assert user_row["user_id"] == f"account-{env.owner.id}"
     assert user_row["user_name"] == "alice"
+
+
+async def test_the_response_carries_the_archived_user_row_as_the_receipt(env) -> None:
+    """The receipt lets a client swap its optimistic bubble for a row by server id.
+
+    Without it a client can only guess which rows a later sync brought for its own
+    message, and a guess that fails shows one send twice. The receipt is the very
+    row a forward read returns, so what the client shows now is what it will sync.
+    """
+    response = await env.client.post("/api/chat/messages", json={"content": "在吗"})
+    assert response.status_code == 200
+    receipt = response.json()["message"]
+    assert receipt["role"] == "user"
+    assert receipt["content"] == "在吗"
+
+    forward = await env.client.get(
+        "/api/chat/messages", params={"session_key": receipt["session_key"], "limit": 10}
+    )
+    archived = forward.json()["messages"][0]
+    assert {key: value for key, value in receipt.items() if key != "message_id"} == archived
+
+
+async def test_the_receipt_is_null_when_the_turn_was_not_archived(env, monkeypatch) -> None:
+    """Collection off, or the archive write failed: no row to name, and no invented one."""
+
+    class _NoArchive:
+        async def __call__(self, event):
+            return SimpleNamespace(model_reply="好的，收到", halted=False, halt_reason="")
+
+    monkeypatch.setattr("soapbot.app.get_runtime", lambda: _runtime(env.memory, _NoArchive()))
+    response = await env.client.post("/api/chat/messages", json={"content": "在吗"})
+    assert response.status_code == 200
+    assert response.json()["message"] is None
 
 
 async def test_member_without_a_grant_gets_404(env) -> None:
