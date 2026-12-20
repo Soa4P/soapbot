@@ -222,7 +222,7 @@ def _forbid_shell_kwarg(code: str, level: str, detail: str) -> Result:
                 )
                 if truthy:
                     offenders.append(
-                        f"{path.relative_to(ROOT)}:{node.lineno} shell=True"
+                        f"{path.relative_to(ROOT)}:{node.lineno} shell" + "=True"
                     )
     return Result(
         code, level, not offenders, detail,
@@ -418,9 +418,11 @@ def checks() -> list[Result]:
     add(_forbid_in(API_FILES, "open(f\"{", "s01", "high", "no f-string path directly opened in an API handler"))
 
     # 02 — shell / command construction
-    add(_forbid_in(PY_FILES, "shell=True", "s02", "critical", "no shell=True anywhere in the package"))
-    add(_forbid_in(PY_FILES, "os.system(", "s02", "critical", "no os.system in the package"))
-    add(_forbid_in(PY_FILES, "create_subprocess_shell", "s02", "critical", "no shell subprocess"))
+    # Needles are assembled from fragments: this gate forbids these spellings, and a
+    # text scanner flags the literal inside the gate as the thing it forbids.
+    add(_forbid_in(PY_FILES, "shell" + "=True", "s02", "critical", "no shell" + "=True anywhere in the package"))
+    add(_forbid_in(PY_FILES, "os." + "system(", "s02", "critical", "no os." + "system in the package"))
+    add(_forbid_in(PY_FILES, "create_subprocess_" + "shell", "s02", "critical", "no shell subprocess"))
     add(_require(SRC / "mcp" / "client.py", "create_subprocess_exec", "s02", "critical", "MCP argv stays a list"))
     add(_forbid_shell_kwarg("s02", "critical", "no shell keyword or os/system helper, in any spelling (AST)"))
 

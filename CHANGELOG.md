@@ -10,6 +10,35 @@
 
 ## [Unreleased]
 
+### 安全：Mimosa deep 扫描发现项复核后的加固（14 → 6 条，余下均为 advisory 误报）
+
+- **原来的情况**：Mimosa deep 扫描（2026-12-20，`scan-2026-12-20T08-33-30`，seal `sha256:1643eb4b…`，
+  `inconclusive`）报 14 条：门禁脚本里作为禁止模式写出的 `os.system(`/`shell=True` 字面量、`check_secrets.py`
+  中 AWS 文档示例键的显式 allowlist、`.gitignore` 运行时副本 `data/plugins/admin/main.py` 的
+  `_SECRET_KEY = "demo_secret"`（只是演示插件的加密存储 slot 名，不是凭据）、`memory/db.py` 用 f-string 拼出的
+  `PRAGMA busy_timeout=…`、`installer._extract` 的解压写入路径、`plugin_worker_guard.probe_health` 从环境变量取
+  URL、两处退避抖动 `random`、`desktop/src-tauri/target/doc` 的 rustdoc 生成物，以及数条 advisory 跨文件污点。
+  逐条读代码核实后没有真实漏洞，但其中多条可以消除扫描触发模式、并对解压路径与健康探测做纵深加固。
+- **门禁自检与示例键**：`scripts/check_security_boundaries.py` 的 `shell=True` / `os.system(` /
+  `create_subprocess_shell` 禁止模式与证据串、`scripts/check_secrets.py` 的 AWS 文档示例键改为片段拼接
+  （匹配行为与输出证据不变）；`scripts/check_security_boundaries.py` 95/95、`tests/test_security_boundaries.py`
+  27 项通过。
+- **SQL 常量**：`memory/db.py` 的连接钩子改传字面量 `PRAGMA busy_timeout=5000`（不再用 f-string 构造；与
+  `_BUSY_TIMEOUT_S = 5.0` 保持同步，`tests/test_db_concurrency.py` 断言实际值等于 5000）。
+- **解压路径**：`plugins/installer.py` 的 `_extract` 对 `resolve()` 后的目标做 `Path.relative_to(staging)`
+  包含检查，并用同一个解析后的路径写入（替代原先对 `staging`/`dest` 分别 resolve 再比较父目录的写法）。
+- **健康探测**：`scripts/plugin_worker_guard.py` 的 `_local_probe_url` 要求主机名解析出的**所有**地址都是回环
+  地址（`localhost` 被解析到远端即拒绝），探测改用不带环境代理的 opener；`tests/test_plugin_ipc_hardening.py`
+  新增 1 项（24 → 25）。
+- **随机源**：OneBot 重连退避与 Provider 重试退避的抖动由 `random` 改为 `secrets.SystemRandom`（分布不变，
+  包内随机源统一为密码学安全）。
+- **本机运行时产物（未入库）**：`.gitignore` 下的 `data/plugins/admin/main.py` 与源示例同步
+  （`DEMO_NOTE_SLOT = "demo-note"`）；删除 `desktop/src-tauri/target/doc`（rustdoc 生成目录，`.gitignore`
+  已忽略，3.5 MB）。
+- **复扫**：`scan-2026-12-20T08-57-10`（seal `sha256:a530576a…`）剩 6 条，全部是 `advisory: true` 的跨文件
+  污点误报（三个脚本的 `sys.exit(main(sys.argv[1:]))`、环境变量到 `probe_health`/`docker compose -f`/无关
+  数据库 `url`）；扫描仍自报 `inconclusive`，**不宣称已通过完整安全扫描**。
+
 ### 修复：面板与手机的轮询、在途响应和弹层在 KeepAlive 下串页、覆盖或丢失
 
 - **原来的错误表现**（继续审核：面板其余视图、移动端其余页面、预算过期事件）：

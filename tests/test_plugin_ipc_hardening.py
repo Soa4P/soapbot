@@ -386,6 +386,20 @@ def test_guard_self_test_is_read_only_and_asserts_parsing() -> None:
     assert guard.main(["--self-test", "--json"]) == 0
 
 
+def test_guard_probe_refuses_a_hostname_that_resolves_off_loopback(monkeypatch) -> None:
+    """``localhost`` resolving to a remote address must not turn the health probe into SSRF."""
+    guard = _load_script("plugin_worker_guard.py")
+    assert guard._local_probe_url("http://127.0.0.1:6185/api/health") is True
+    assert guard._local_probe_url("http://10.0.0.1/api/health") is False
+    assert guard._local_probe_url("http://user:pw@127.0.0.1:6185/api/health") is False
+    monkeypatch.setattr(
+        guard.socket,
+        "getaddrinfo",
+        lambda *args, **kwargs: [(2, 1, 6, "", ("203.0.113.5", 0))],
+    )
+    assert guard._local_probe_url("http://localhost:6185/api/health") is False
+
+
 def test_offline_audit_gate_detects_a_removed_invariant(monkeypatch) -> None:
     audit = _load_script("check_plugin_ipc.py")
     assert all(result.ok for result in audit.collect())
