@@ -122,6 +122,11 @@ class _ChatScreenState extends State<ChatScreen> {
       _scrollToEnd();
     } on ApiException catch (err) {
       if (mounted) setState(() => _error = err.message);
+    } catch (err) {
+      // A malformed row from the server throws on decoding (a cast in fromJson), not
+      // an ApiException. Without this it escaped as an unhandled error and the screen
+      // still showed "这个会话还没有消息" — the failure looked like an empty session.
+      if (mounted) setState(() => _error = '加载失败，请稍后重试');
     } finally {
       if (mounted) setState(() => _loading = false);
     }
@@ -319,6 +324,9 @@ class _ChatScreenState extends State<ChatScreen> {
       });
     } on ApiException catch (err) {
       if (mounted) setState(() => _error = err.message);
+    } catch (err) {
+      // Same reason as _load: a malformed row is a decoding error, not an ApiException.
+      if (mounted) setState(() => _error = '加载失败，请稍后重试');
     } finally {
       if (mounted) setState(() => _loadingEarlier = false);
     }
@@ -592,7 +600,7 @@ class _ChatScreenState extends State<ChatScreen> {
           Expanded(
             child: _loading
                 ? const Center(child: CircularProgressIndicator())
-                : _messages.isEmpty
+                : _messages.isEmpty && _error.isEmpty
                     ? const Center(
                         child: Text('这个会话还没有消息', style: TextStyle(color: ink3)))
                     : ListView.builder(
