@@ -1068,45 +1068,59 @@ class KnowledgeBase:
             chunks = [content.strip()]
         return chunks
 
+    async def _embed_chunks(self, chunks: list[str]) -> list[list[float]]:
+        """Embed chunks, degrading to text-only when the embedder fails."""
+        if self._embedder is None:
+            return []
+        try:
+            vectors: list[list[float]] = await self._embedder.embed(chunks)
+            return vectors
+        except Exception as exc:
+            logger.warning("knowledge embedding failed, storing text only: %s", exc)
+            return []
+
+    async def _insert_chunks(
+        self,
+        session: Any,
+        doc_id: str,
+        title: str,
+        chunks: list[str],
+        vectors: list[list[float]],
+    ) -> int:
+        now = time.time()
+        rows: list[KnowledgeRow] = []
+        for i, chunk in enumerate(chunks):
+            vec = vectors[i] if i < len(vectors) else []
+            rows.append(
+                KnowledgeRow(
+                    doc_id=doc_id,
+                    title=title,
+                    chunk_index=i,
+                    content=chunk,
+                    embedding=vector_to_blob(vec) if vec else None,
+                    embedding_dim=len(vec),
+                    created_at=now,
+                )
+            )
+        session.add_all(rows)
+        # One flush for the whole document. SQLAlchemy still emits one INSERT per
+        # row to collect autoincrement ids, but that is one unit of work rather
+        # than N awaited flush/FTS pairs — the difference that held the write lock
+        # for as long as the document was long.
+        await session.flush()
+        ids = [row.id for row in rows]
+        await _fts_index_many(
+            session, "knowledge_fts", list(zip(chunks, ids, strict=True))
+        )
+        return len(ids)
+
     async def add_document(self, doc_id: str, title: str, content: str) -> int:
         chunks = self.chunk(content)
         if not chunks:
             return 0
-
-        vectors: list[list[float]] = []
-        if self._embedder is not None:
-            try:
-                vectors = await self._embedder.embed(chunks)
-            except Exception as exc:
-                logger.warning("knowledge embedding failed, storing text only: %s", exc)
-
+        vectors = await self._embed_chunks(chunks)
         async with self.db.write() as session:
-            now = time.time()
-            rows: list[KnowledgeRow] = []
-            for i, chunk in enumerate(chunks):
-                vec = vectors[i] if i < len(vectors) else []
-                rows.append(
-                    KnowledgeRow(
-                        doc_id=doc_id,
-                        title=title,
-                        chunk_index=i,
-                        content=chunk,
-                        embedding=vector_to_blob(vec) if vec else None,
-                        embedding_dim=len(vec),
-                        created_at=now,
-                    )
-                )
-            session.add_all(rows)
-            # One flush for the whole document. SQLAlchemy still emits one INSERT per
-            # row to collect autoincrement ids, but that is one unit of work rather
-            # than N awaited flush/FTS pairs — the difference that held the write lock
-            # for as long as the document was long.
-            await session.flush()
-            ids = [row.id for row in rows]
-            await _fts_index_many(
-                session, "knowledge_fts", list(zip(chunks, ids, strict=True))
-            )
-            return len(ids)
+            return await self._insert_chunks(session, doc_id, title, chunks, vectors)
 
     async def ingest_document(
         self, doc_id: str, title: str, content: str
@@ -1129,15 +1143,37 @@ class KnowledgeBase:
         """
         if not content.strip():
             return {"doc_id": doc_id, "chunks": 0, "replaced": False}
-
-        existed = any(
-            d.get("doc_id") == doc_id for d in await self.list_documents()
-        )
+        chunks = self.chunk(content)
+        if not chunks:
+            return {"doc_id": doc_id, "chunks": 0, "replaced": False}
+        # Embedding is the slow part (a model call) and must run outside the write
+        # transaction: deleting the old document first and embedding afterwards left the
+        # old copy gone whenever the request was slow, cancelled or failed in between.
+        # Two concurrent uploads of one doc_id also used to interleave delete/insert.
+        vectors = await self._embed_chunks(chunks)
+        async with self.db.write() as session:
+            existed = (
+                await session.execute(
+                    select(KnowledgeRow.id).where(KnowledgeRow.doc_id == doc_id).limit(1)
+                )
+            ).first() is not None
+            if existed:
+                await session.execute(
+                    text(
+                        "DELETE FROM knowledge_fts WHERE row_id IN "
+                        "(SELECT id FROM knowledge WHERE doc_id = :doc)"
+                    ),
+                    {"doc": doc_id},
+                )
+                await session.execute(
+                    text("DELETE FROM knowledge WHERE doc_id = :doc"), {"doc": doc_id}
+                )
+            count = await self._insert_chunks(session, doc_id, title, chunks, vectors)
         if existed:
-            await self.delete_document(doc_id)
-
-        chunks = await self.add_document(doc_id, title, content)
-        return {"doc_id": doc_id, "chunks": chunks, "replaced": existed}
+            # The replaced chunks were deleted in this transaction; truncate the WAL so
+            # the old text does not linger on disk.
+            await self.db.checkpoint()
+        return {"doc_id": doc_id, "chunks": count, "replaced": existed}
 
     async def document_detail(self, doc_id: str) -> dict[str, Any] | None:
         """One document's chunks, in order, for the WebUI preview."""

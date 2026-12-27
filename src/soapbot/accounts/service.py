@@ -143,7 +143,14 @@ async def create_owner(db: Database, *, username: str, password: str) -> Account
     design must not allow by accident.
     """
     name = _check_username(username)
-    salt, digest = hash_password(password)
+    # Reject an existing repository before paying for scrypt: the documented refusal is
+    # "once any account exists", and an invalid short password must not mask it. The
+    # count is checked again inside the write transaction below for the race.
+    if await count_accounts(db) > 0:
+        raise AccountError("仓库已有账号，不能再创建所有者")
+    # scrypt is CPU-bound (~tens of ms, 16 MiB): off the event loop, so one owner
+    # bootstrap does not stall every other request.
+    salt, digest = await asyncio.to_thread(hash_password, password)
     async with db.write() as session:
         # Counted inside the write transaction, not before it: the check and the insert
         # must be one critical section, or two bootstraps racing each other both read
@@ -187,15 +194,22 @@ async def authenticate(db: Database, *, username: str, password: str) -> Account
         row = (
             await session.execute(select(AccountRow).where(AccountRow.username == username.strip()))
         ).scalar_one_or_none()
-        if row is None or row.status != "active":
-            # Same wall-clock cost as a real attempt (S-AUTH-08). "Disabled" is folded
-            # in on purpose: telling a caller that an account exists but is off is the
-            # same enumeration signal with an extra step.
-            _burn_password_time(password)
-            return None
-        if not verify_password(password, row.salt, row.password_hash):
-            return None
-        account = _to_account(row)
+        # Copy what the hash check needs and let the pooled connection go before the
+        # off-loop scrypt await; holding it across tens of ms pinned connections under
+        # login pressure.
+        active = row is not None and row.status == "active"
+        account = _to_account(row) if active and row is not None else None
+        salt = row.salt if row is not None else ""
+        password_hash = row.password_hash if row is not None else ""
+    if account is None:
+        # Same wall-clock cost as a real attempt (S-AUTH-08). "Disabled" is folded
+        # in on purpose: telling a caller that an account exists but is off is the
+        # same enumeration signal with an extra step. Off the loop: the burn is a
+        # full scrypt, and login is unauthenticated.
+        await asyncio.to_thread(_burn_password_time, password)
+        return None
+    if not await asyncio.to_thread(verify_password, password, salt, password_hash):
+        return None
     async with db.write() as session:
         await session.execute(
             AccountRow.__table__.update()
@@ -259,12 +273,36 @@ async def create_invite(
     return code
 
 
+async def _require_redeemable_invite(db: Database, code: str) -> None:
+    """Read-only refusal for an unknown, expired or spent invite, before scrypt runs."""
+    async with db.session_factory()() as session:
+        invite = (
+            await session.execute(
+                select(AccountInviteRow).where(AccountInviteRow.code_hash == _invite_hash(code))
+            )
+        ).scalar_one_or_none()
+    if invite is None:
+        raise AccountError("邀请码无效")
+    if invite.expires_at and invite.expires_at < time.time():
+        raise AccountError("邀请码已过期")
+    if invite.used >= invite.max_uses:
+        raise AccountError("邀请码已用完")
+
+
 async def redeem_invite(
     db: Database, *, code: str, username: str, password: str
 ) -> Account:
     name = _check_username(username)
-    now = time.time()
+    # Validate before hashing (S-AUTH-03: an unauthenticated endpoint must not run a
+    # full scrypt for junk codes), then hash OUTSIDE the write transaction: the
+    # process-wide Database write lock serialises every archive/memory/budget write,
+    # and holding it across tens of ms of scrypt stalled all sessions. The write
+    # transaction below re-validates and consumes the invite, so a race between the
+    # two checks is still refused inside the lock.
+    await _require_redeemable_invite(db, code)
+    salt, digest = await asyncio.to_thread(hash_password, password)
     async with db.write() as session:
+        now = time.time()
         invite = (
             await session.execute(
                 select(AccountInviteRow).where(AccountInviteRow.code_hash == _invite_hash(code))
@@ -276,11 +314,6 @@ async def redeem_invite(
             raise AccountError("邀请码已过期")
         if invite.used >= invite.max_uses:
             raise AccountError("邀请码已用完")
-        # Hash only after the invite proved real and usable (S-AUTH-03): scrypt is
-        # ~16 MiB and tens of ms of CPU, and this endpoint is unauthenticated — hashing
-        # first let a stream of junk invite codes burn the event loop before any check
-        # ran. Off the loop so a burst queues instead of freezing every request.
-        salt, digest = await asyncio.to_thread(hash_password, password)
         existing = (
             await session.execute(select(AccountRow).where(AccountRow.username == name))
         ).scalar_one_or_none()

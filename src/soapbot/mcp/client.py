@@ -316,7 +316,7 @@ class McpClient:
                 f"server {self.server.name} failed the handshake: "
                 f"{type(cause).__name__}: {cause}"
             )
-        await self.close()
+        await self._close_locked()
         self.protocol_version = ""
         self.implementation_name = ""
         self.implementation_version = ""
@@ -423,6 +423,14 @@ class McpClient:
         close_process_transport(proc)
 
     async def close(self) -> None:
+        # Serialised with requests: a reload must not kill the server process while a
+        # tool call is waiting on its response. Wait for the in-flight call (if any),
+        # then close.
+        async with self._lock:
+            await self._close_locked()
+
+    async def _close_locked(self) -> None:
+        """Close without taking ``_lock``; for callers that already hold it."""
         proc, self._proc = self._proc, None
         await self._stop_stderr()
         if proc is None:
@@ -619,6 +627,9 @@ class McpManager:
         self._servers = {s.name: s for s in servers}
         self._tools: dict[str, list[McpTool]] = {}
         self._role_rank = role_rank
+        # Serialises reload/close/tool-list refresh: two concurrent saves of mcp.yaml
+        # used to interleave map mutations and process teardown.
+        self._lifecycle_lock = asyncio.Lock()
 
     @property
     def configured(self) -> bool:
@@ -632,7 +643,11 @@ class McpManager:
         an error string, so the endpoint can report *which* server is down instead of
         failing the whole request.
         """
-        for name, client in self._clients.items():
+        async with self._lifecycle_lock:
+            await self._ensure_tools()
+
+    async def _ensure_tools(self) -> None:
+        for name, client in list(self._clients.items()):
             try:
                 self._tools[name] = await client.list_tools()
             except Exception as exc:
@@ -648,38 +663,42 @@ class McpManager:
         save turns a one-line description edit into a reconnect storm — and only a
         change to the spawn signature gets a restart.
         """
-        incoming = {s.name: s for s in servers}
+        async with self._lifecycle_lock:
+            incoming = {s.name: s for s in servers}
 
-        for name, client in list(self._clients.items()):
-            fresh = incoming.get(name)
-            if fresh is None:
-                with contextlib.suppress(Exception):
-                    await client.close()
-                del self._clients[name]
-                self._servers.pop(name, None)
-                self._tools.pop(name, None)
-                continue
-            if _spawn_signature(fresh) != _spawn_signature(client.server):
-                with contextlib.suppress(Exception):
-                    await client.close()
-                # In place: every later call reads `client.server` when it spawns, so
-                # swapping the attribute is enough and keeps callers' references valid.
-                client.server = fresh
-            self._servers[name] = fresh
+            for name, client in list(self._clients.items()):
+                fresh = incoming.get(name)
+                if fresh is None:
+                    # Remove from the maps before closing, so a call arriving while the
+                    # old process is shutting down cannot grab it and respawn it.
+                    del self._clients[name]
+                    self._servers.pop(name, None)
+                    self._tools.pop(name, None)
+                    with contextlib.suppress(Exception):
+                        await client.close()
+                    continue
+                if _spawn_signature(fresh) != _spawn_signature(client.server):
+                    # Point at the new server first: a call that queued behind the close
+                    # wait spawns the new signature, not the old one.
+                    client.server = fresh
+                    with contextlib.suppress(Exception):
+                        await client.close()
+                self._servers[name] = fresh
 
-        for name, server in incoming.items():
-            if name not in self._clients:
-                self._clients[name] = McpClient(server)
-                self._servers[name] = server
+            for name, server in incoming.items():
+                if name not in self._clients:
+                    self._clients[name] = McpClient(server)
+                    self._servers[name] = server
 
-        # Enumerate after the swap, so the status the caller reports describes the new
-        # list. Per-server failures stay contained (see ``ensure_tools``).
-        await self.ensure_tools()
+            # Enumerate after the swap, so the status the caller reports describes the new
+            # list. Per-server failures stay contained (see ``ensure_tools``).
+            await self._ensure_tools()
 
     async def close(self) -> None:
-        for client in self._clients.values():
-            with contextlib.suppress(Exception):
-                await client.close()
+        async with self._lifecycle_lock:
+            for client in list(self._clients.values()):
+                with contextlib.suppress(Exception):
+                    await client.close()
 
     def status(self) -> dict[str, Any]:
         return {

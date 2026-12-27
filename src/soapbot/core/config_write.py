@@ -35,6 +35,7 @@ results, so the same code is used by the endpoint and by the tests without an ap
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import copy
 import difflib
@@ -641,6 +642,18 @@ def write_env_updates(path: Path, updates: Mapping[str, str]) -> str:
         updated = rewrite_env(existing, dict(updates))
         write_atomic(path, updated)
         return updated
+
+
+async def write_env_updates_async(path: Path, updates: Mapping[str, str]) -> str:
+    """Async-safe entry point for the API handlers.
+
+    ``write_env_updates`` takes a process-wide ``threading.Lock`` and a cross-process
+    file lock that waits (and on Windows sleeps between retries) for up to 30 s. Calling
+    it directly from an async route blocks the whole event loop — message dispatch,
+    model calls and every other request — for the duration of a contended write. Running
+    the same transaction in a worker thread keeps the lock waiting off the loop.
+    """
+    return await asyncio.to_thread(write_env_updates, path, updates)
 
 
 def rewrite_env(existing: str, updates: Mapping[str, str]) -> str:

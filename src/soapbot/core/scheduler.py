@@ -37,6 +37,8 @@ produced the "isolation layer nobody called" problem in this project once alread
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -63,6 +65,7 @@ class RuntimeScheduler:
         self._started = False
         self.ticks = 0
         self.last_error = ""
+        self._tick_task: asyncio.Task[Any] | None = None
 
     # ------------------------------------------------------------------ lifecycle
     def start(self) -> None:
@@ -97,6 +100,42 @@ class RuntimeScheduler:
         except Exception as exc:  # pragma: no cover - shutdown must not raise
             logger.warning("scheduler shutdown failed: %s", exc)
         self._started = False
+        # Keep the synchronous path consistent with astop: do not leave a tick running
+        # after the caller believes the scheduler stopped.
+        task = self._tick_task
+        if task is not None and not task.done():
+            task.cancel()
+        logger.info("runtime scheduler stopped after %d tick(s)", self.ticks)
+
+    async def astop(self, *, timeout: float = 5.0) -> None:
+        """Stop ticking and do not leave a running tick behind for shutdown to close under.
+
+        A tick can be inside a plugin cron handler, a Bilibili poll or an idle-fold model
+        call when shutdown starts. ``shutdown(wait=False)`` alone returns immediately and
+        the app then closes the database and HTTP pool underneath it; cancel the tick and
+        wait (bounded) for it to unwind first.
+        """
+        if self._started:
+            try:
+                self._scheduler.shutdown(wait=False)
+            except Exception as exc:  # pragma: no cover - shutdown must not raise
+                logger.warning("scheduler shutdown failed: %s", exc)
+            self._started = False
+        task = self._tick_task
+        if task is not None and task is not asyncio.current_task() and not task.done():
+            task.cancel()
+            try:
+                done, pending = await asyncio.wait({task}, timeout=timeout)
+                if pending:
+                    logger.warning(
+                        "scheduler tick still running after %.1fs; continuing shutdown",
+                        timeout,
+                    )
+                for finished in done:
+                    with contextlib.suppress(asyncio.CancelledError, Exception):
+                        finished.exception()
+            except Exception as exc:  # pragma: no cover - shutdown must not raise
+                logger.warning("scheduler tick wait failed: %s", exc)
         logger.info("runtime scheduler stopped after %d tick(s)", self.ticks)
 
     # ---------------------------------------------------------------------- work
@@ -107,6 +146,26 @@ class RuntimeScheduler:
         budget sweep from releasing quota, and neither may kill the scheduler loop.
         """
         self.ticks += 1
+        task = asyncio.current_task()
+        self._tick_task = task
+        try:
+            await self._run_tick()
+        finally:
+            if self._tick_task is task:
+                self._tick_task = None
+
+    async def _run_tick(self) -> None:
+        # Quota release first: a slow plugin cron or model call must not delay expiry of
+        # budget reservations for everyone else.
+        budget = getattr(self.runtime, "budget", None)
+        if budget is not None:
+            try:
+                expired = await budget.sweep_expired()
+                if expired:
+                    logger.info("budget sweep expired %d request(s)", expired)
+            except Exception as exc:
+                self.last_error = f"budget: {type(exc).__name__}: {exc}"
+                logger.exception("budget sweep failed")
 
         plugins = getattr(self.runtime, "plugins", None)
         if plugins is not None:
@@ -117,16 +176,6 @@ class RuntimeScheduler:
             except Exception as exc:
                 self.last_error = f"cron: {type(exc).__name__}: {exc}"
                 logger.exception("plugin cron tick failed")
-
-        budget = getattr(self.runtime, "budget", None)
-        if budget is not None:
-            try:
-                expired = await budget.sweep_expired()
-                if expired:
-                    logger.info("budget sweep expired %d request(s)", expired)
-            except Exception as exc:
-                self.last_error = f"budget: {type(exc).__name__}: {exc}"
-                logger.exception("budget sweep failed")
 
         announcer = getattr(self.runtime, "live_announcer", None)
         client = getattr(self.runtime, "bilibili", None)

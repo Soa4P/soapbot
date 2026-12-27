@@ -238,7 +238,11 @@ def _format_value(value: Any) -> str:
     if isinstance(value, bool):
         return "true" if value else "false"
     text_value = str(value)
-    if "\n" in text_value or '"' in text_value:
+    # ``load_dotenv_if_present`` reads the file with ``splitlines()``, which also splits
+    # on Unicode line separators. Letting \r, \x85, \u2028 or friends through would let
+    # a value break out of its own line and inject another KEY=VALUE into .env.
+    line_breaks = "\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029"
+    if any(ch in text_value for ch in line_breaks) or '"' in text_value:
         raise HTTPException(status_code=400, detail="value must be a single line")
     return text_value
 
@@ -278,7 +282,6 @@ async def write_settings(
     # Validate each value against the type ``Settings`` will parse it as. Doing this
     # here means a bad value is rejected while the operator is looking at the form,
     # rather than becoming a startup crash on the next boot with no obvious cause.
-    updates: dict[str, str] = {}
     candidates = settings.model_dump()
     for name, value in payload.changes.items():
         env_key = WRITABLE[name]
@@ -297,14 +300,13 @@ async def write_settings(
         if isinstance(declared, bool) and not isinstance(value, bool):
             raise HTTPException(status_code=400, detail=f"{name} must be a boolean")
         candidates[name] = value
-        updates[env_key] = _format_value(value)
 
     try:
         # Round-trip through the real model: if the value cannot be parsed into
         # Settings, it must not reach the file.
         from soapbot.config import Settings
 
-        Settings(**{**candidates})
+        validated = Settings(**{**candidates})
     except Exception as exc:
         # Pydantic's ValidationError contains the submitted value, the field path
         # and sometimes a repr of the whole model. Putting that in `detail` would
@@ -312,9 +314,15 @@ async def write_settings(
         # into a response. The real text stays in the server log.
         raise HTTPException(status_code=400, detail=safe_detail(400, exc, "settings")) from exc
 
+    # Format the *validated* value, not the raw request value: pydantic coerces e.g.
+    # 10.0 / True to int 10 / 1 for an int field, and writing "10.0" or "true" to
+    # .env would then fail to parse on the next boot — the exact failure this
+    # validation exists to prevent.
+    updates = {WRITABLE[name]: _format_value(getattr(validated, name)) for name in payload.changes}
+
     path = _env_path()
     try:
-        config_write.write_env_updates(path, updates)
+        await config_write.write_env_updates_async(path, updates)
     except OSError as exc:
         get_audit_log().record(
             kind="config",

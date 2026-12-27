@@ -709,7 +709,20 @@ class Database:
         """
         try:
             async with self.engine.begin() as conn:
-                await conn.exec_driver_sql("PRAGMA wal_checkpoint(TRUNCATE)")
+                result = await conn.exec_driver_sql("PRAGMA wal_checkpoint(TRUNCATE)")
+                # The PRAGMA returns (busy, log, checkpointed). A busy result is not an
+                # exception, so it used to pass silently and a delete could report
+                # success while its bytes stayed in the WAL. Best-effort still returns,
+                # but the operator's log says the truncation did not happen.
+                row = result.first() if result is not None else None
+                values = tuple(row) if row is not None else ()
+                if values and int(values[0] or 0) != 0:
+                    logger.warning(
+                        "wal checkpoint incomplete busy=%s log=%s checkpointed=%s",
+                        values[0],
+                        values[1] if len(values) > 1 else "?",
+                        values[2] if len(values) > 2 else "?",
+                    )
         except Exception:
             logger.warning("wal checkpoint skipped", exc_info=True)
 

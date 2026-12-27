@@ -76,6 +76,17 @@ def test_writing_a_writable_setting_persists_to_the_env_file(
     assert env_file.read_text(encoding="utf-8").strip() == "SOAPBOT_VOICE_ENABLED=true"
 
 
+def test_written_value_is_the_validated_one_not_the_raw_json(
+    client: TestClient, env_file: Path
+) -> None:
+    # JSON 12.0 is coerced to int 12 by Settings; writing "12.0" would be unreadable
+    # on the next boot. The file must carry the canonical integer.
+    response = client.post("/api/settings", json={"changes": {"history_turns": 12.0}})
+    assert response.status_code == 200, response.text
+    assert "SOAPBOT_HISTORY_TURNS=12\n" in env_file.read_text(encoding="utf-8")
+    assert Settings(_env_file=env_file).history_turns == 12
+
+
 def test_the_written_file_is_readable_by_settings(client: TestClient, env_file: Path) -> None:
     """Round trip: what the panel writes, ``Settings`` must parse.
 

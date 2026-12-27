@@ -495,7 +495,17 @@ async def _shutdown() -> None:
         _GATEWAY = None
 
     if _SCHEDULER is not None:
-        _SCHEDULER.shutdown()
+        try:
+            await _SCHEDULER.astop()
+        except Exception as exc:  # pragma: no cover - shutdown must not raise
+            # Visible failure plus a synchronous fallback: swallowing an AttributeError
+            # from a missing/mismatched astop would leave the scheduler ticking under a
+            # closing database while the log looked like a clean stop.
+            logger.warning("scheduler stop failed: %s", exc, exc_info=True)
+            try:
+                _SCHEDULER.shutdown()
+            except Exception:  # pragma: no cover - shutdown must not raise
+                logger.warning("scheduler fallback shutdown failed", exc_info=True)
         _SCHEDULER = None
 
     runtime = _RUNTIME
@@ -638,10 +648,22 @@ async def lifespan(app: FastAPI):
 
     seed_config_dir(settings.config_dir, settings.config_template_dir)
 
-    if settings.enable_runtime:
-        await _start_runtime()
-    else:
-        await _start_plugins_only()
+    try:
+        if settings.enable_runtime:
+            await _start_runtime()
+        else:
+            await _start_plugins_only()
+    except BaseException:
+        # A startup failure after something has been built (a strict-startup refusal,
+        # an unexpected gateway/scheduler error) used to skip the shutdown below: the
+        # database engine, trace task, MCP/plugin processes and subscriptions were left
+        # behind. Clean up whatever was installed before re-raising.
+        logger.exception("startup failed; cleaning up installed resources")
+        try:
+            await _shutdown()
+        except BaseException:  # pragma: no cover - never mask the startup error
+            logger.warning("cleanup after failed startup raised", exc_info=True)
+        raise
 
     logger.info(
         "soapbot %s starting on %s:%s runtime=%s",
