@@ -30,7 +30,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
 
-from sqlalchemy import delete, func, select, text, update
+from sqlalchemy import delete, func, or_, select, text, update
 
 from soapbot.config import settings
 from soapbot.memory.db import (
@@ -432,6 +432,11 @@ class MemoryStore:
             stmt = select(MessageRow).where(
                 MessageRow.session_key == session_key,
                 MessageRow.role.in_(REPLAYABLE_ROLES),
+                # Rows the archive marks as not delivered/normal are not conversation
+                # context: a `send_failed` reply was never shown to the user (the model
+                # would believe it was) and a `rejected` user row was refused before
+                # the pipeline ran (its unsanitised text would be replayed as a turn).
+                or_(MessageRow.state.is_(None), MessageRow.state == "ok"),
             )
             if before is not None:
                 stmt = stmt.where(MessageRow.created_at < before)

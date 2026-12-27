@@ -24,10 +24,18 @@ from soapbot.memory.store import MemoryStore
 class _StubPipeline:
     """dispatch() stand-in with the two outcomes the endpoint can observe."""
 
-    def __init__(self, memory: MemoryStore, *, reply: str = "好的，收到", halted: bool = False):
+    def __init__(
+        self,
+        memory: MemoryStore,
+        *,
+        reply: str = "好的，收到",
+        halted: bool = False,
+        halt_reason: str = "quota",
+    ):
         self.memory = memory
         self.reply = reply
         self.halted = halted
+        self.halt_reason = halt_reason
         self.seen: list[SimpleNamespace] = []
 
     async def __call__(self, event):
@@ -58,7 +66,9 @@ class _StubPipeline:
                 user_name="soapbot",
             )
         return SimpleNamespace(
-            model_reply=self.reply, halted=self.halted, halt_reason="quota" if self.halted else ""
+            model_reply=self.reply,
+            halted=self.halted,
+            halt_reason=self.halt_reason if self.halted else "",
         )
 
 
@@ -277,6 +287,43 @@ async def test_halted_pipeline_with_no_reply_is_429(env, monkeypatch) -> None:
     )
     response = await env.client.post("/api/chat/messages", json={"content": "hello"})
     assert response.status_code == 429
+
+
+async def test_an_internal_failure_is_a_5xx_not_a_refusal(env, monkeypatch) -> None:
+    """model_failed is the bot failing, not the bot refusing the user's message."""
+    monkeypatch.setattr(
+        "soapbot.app.get_runtime",
+        lambda: _runtime(
+            env.memory,
+            _StubPipeline(env.memory, reply="", halted=True, halt_reason="model_failed"),
+        ),
+    )
+    response = await env.client.post("/api/chat/messages", json={"content": "hello"})
+    assert response.status_code == 502
+    # No rejected row is invented for a server fault; the user row the pipeline wrote
+    # stays a normal one.
+    rows, _ = await env.memory.messages_page(f"web:private:account-{env.owner.id}")
+    assert [row["state"] for row in rows] == ["ok"]
+
+
+async def test_a_granted_member_sees_their_empty_talk_session(env) -> None:
+    """Without the row the clients cannot open the session and send the first message."""
+    from soapbot.accounts import create_invite, redeem_invite
+
+    code = await create_invite(env.database, created_by=env.owner.id)
+    member = await redeem_invite(
+        env.database, code=code, username="bob", password="correct horse battery"
+    )
+    talk_key = f"web:private:account-{member.id}"
+    await grant_membership(
+        env.database, account_id=member.id, session_key=talk_key, created_by=env.owner.id
+    )
+    env.current["account"] = member
+
+    response = await env.client.get("/api/chat/sessions")
+    assert response.status_code == 200
+    rows = response.json()["sessions"]
+    assert {"session_key": talk_key, "message_count": 0, "last_at": 0} in rows
 
 
 async def test_blank_content_is_rejected_before_the_pipeline(env) -> None:

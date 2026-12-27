@@ -355,6 +355,9 @@ async def set_status(
         revocations = _auth_state(request).revocations
         if revocations is not None:
             revocations.revoke_subject(str(updated.id))
+    # Either direction: a cached "no mapping" (disabled) or a cached mapping (before a
+    # disable) must not outlive the status change until its TTL lapses.
+    _invalidate_session_mapper()
     _audit(
         action="account_status",
         outcome="allow",

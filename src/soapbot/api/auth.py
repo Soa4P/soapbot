@@ -437,7 +437,15 @@ def _verify_csrf(request: Request) -> None:
     cookies = getattr(request, "cookies", None) or {}
     expected = cookies.get(CSRF_COOKIE, "") or ""
     supplied = request.headers.get(CSRF_HEADER, "") or ""
-    if not expected or not supplied or not hmac.compare_digest(expected, supplied):
+    # Bytes, not str: compare_digest raises TypeError on non-ASCII str values, so a
+    # malformed header answered 500 instead of a refused 403.
+    if (
+        not expected
+        or not supplied
+        or not hmac.compare_digest(
+            expected.encode("utf-8"), supplied.encode("utf-8")
+        )
+    ):
         raise HTTPException(status_code=403, detail="CSRF token missing or mismatched")
     if not _origin_allowed(request):
         logger.warning("blocked cross-origin cookie write origin=%s", request.headers.get("Origin"))

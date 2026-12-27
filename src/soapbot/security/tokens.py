@@ -326,7 +326,12 @@ class BootstrapToken:
         """
         if not self.available or not candidate:
             return False
-        if not hmac.compare_digest(candidate.strip(), self._token):
+        # UTF-8 bytes: comparing str values that are not ASCII-only raises TypeError in
+        # hmac.compare_digest, which turned a non-ASCII token into HTTP 500 instead of a
+        # plain mismatch (401).
+        if not hmac.compare_digest(
+            candidate.strip().encode("utf-8"), self._token.encode("utf-8")
+        ):
             return False
         self._consumed = True
         self._destroy_persisted_copy()
@@ -382,11 +387,13 @@ class BootstrapToken:
         needs a way back in *now*. This method updates both the files and this object.
 
         Order matters. Write the new token file first, then remove the redeemed marker:
-        a crash in between must leave a usable credential on disk, not a state that a
-        later start reads as "fresh install" and silently rotates again. An instance
-        without files (an explicitly configured ``SOAPBOT_INIT_TOKEN``) rotates only
-        its in-memory value; a restart then returns to the configured one, which is the
-        operator's own lifecycle decision.
+        a crash between the two leaves the marker in place, so the next start treats the
+        credential as already redeemed (login closed) rather than silently minting yet
+        another one; the operator recovers with ``reset_bootstrap``. An instance without
+        files (an explicitly configured ``SOAPBOT_INIT_TOKEN``) rotates only its
+        in-memory value and keeps its fingerprint marker: after a restart the configured
+        value is still spent (it may have been exposed in a terminal or log), until the
+        operator changes ``SOAPBOT_INIT_TOKEN`` or runs ``soapbot token --reset``.
         """
         value = secrets.token_urlsafe(24)
         if self._path is not None:

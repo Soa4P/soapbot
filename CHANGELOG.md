@@ -10,6 +10,57 @@
 
 ## [Unreleased]
 
+### 修复：后端逻辑漏洞（守卫拒绝计数、配额与命令、采集开关、历史回放、非 ASCII 凭据等）
+
+一轮只读交叉审查（后端）后逐条核实并修复：
+
+- **守卫的滥用限流把每条普通消息计入拒绝预算**：`SlidingWindowLimiter.check()` 命中即记账，而
+  `GuardStage.run` 对每条消息都调用它——任何用户 60 秒内发 9 条消息就被 `abuse_rate_limited`
+  拦下；真正的权限拒绝（`require()`、`AuthorizationStage`）却从不调用 `note_denial`。新增
+  `SlidingWindowLimiter.peek()`（只读不记账），`GuardStage` 用它判断；`GuardStage._deny`、
+  `AuthorizationStage` 的拒绝与 `require()` 失败改为调用 `note_denial` 记账。
+- **`ModelQuotaStage` 不检查 `skip_model`**：`/help` 等免费命令、注入拒绝、授权提示都消耗配额，
+  超限后还会有配额提示覆盖命令自己的回复，违背「免费命令不扣配额」的设计。现在 `skip_model`
+  为真直接跳过（只认 `skip_model`，不以 `model_reply` 真值推断）。
+- **`PersistReplyStage` 与 `MemoryWriteStage` 忽略 `memory_collect=False`**：只回复不采集的群
+  仍会写入助手行（`PersistStage` 已跳过用户行）与长期记忆。两处改为提前返回。
+- **`history()` 回放 `rejected` / `send_failed` 行**：被拒用户行的未净化原文被当普通用户输入
+  重放；未送达的助手回复被模型当成「用户已看到」。只回放 `state IS NULL OR state = 'ok'`。
+- **内部失败被当成策略拒绝**：`POST /api/chat/messages` 对 `model_failed` / `stage_error:*`
+  现在返回 **502**（客户端按「结果未知」对账），不再伪造 `rejected` 行、不返回 429；策略拒绝
+  （guard 等）仍是 429 + rejected 行。
+- **非 ASCII 凭据导致 500**：`hmac.compare_digest` 对非 ASCII `str` 抛 `TypeError`。bootstrap
+  `redeem`、CSRF 校验、`ws_auth.token_matches` 改按 UTF-8 字节比较，不匹配按未授权处理。
+- **空白回复回成 200**：`SafetyStage` 把纯空白/不可见字符规整成空后保留原来的 `ctx.model_reply`
+  （非空真值），`send_message` 判 `not ctx.model_reply` 为假 → 200 空文本；现清空并照常 halt。
+- **重复 `session_keys` 的邀请兑换 500**：创建时按顺序去重，兑换时也跳过重复键；此前唯一索引
+  冲突使注册 500、邀请未消耗、每次重试同样失败。
+- **环境变量 bootstrap 的 `regenerate()` 文档与行为**：审查复核后确认，`init_token.redeemed.env`
+  标记保留是 S-AUTH-02 的本意（配置值一旦兑换过、可能在终端/日志中暴露，重启不得再自动变为
+  可用）；`regenerate()` 的文档却写「重启回到配置值」。改为修正文档：文件型实例写新 token 文件
+  并清标记（若两步之间崩溃则保持标记、下次启动仍锁定，需 `soapbot token --reset`），环境变量型
+  只轮换内存值、重启后配置值仍是已兑换，需改 `SOAPBOT_INIT_TOKEN` 或 `token --reset`。
+- **停用/启用账号时都补 `_invalidate_session_mapper()`**：避免统一会话映射缓存（30 秒 TTL）
+  在状态变更后仍把已停用账号的绑定 QQ 私聊写进其会话，或在重新启用后延迟恢复映射。
+- **`/api/chat/sessions` 补上空的本人对话会话**：已授权、talk 开启但还没有消息的
+  `web:private:account-<id>` 不在消息聚合里，客户端无法打开该会话、发不出第一条消息；现在在
+  列表末尾补一行 `message_count: 0`。
+- **按 AI 审查再补**：① 拒绝记账不再把 `GuardStage` 实例放进 `ctx.extras`，改为绑定当前
+  principal、每条消息至多记一次的闭包 `_note_denial`（后置阶段/插件拿到它也只能记当前发送者的
+  一次拒绝，不能把任意主体推进限流）；未认证/匿名的拒绝不计数（无归属身份，避免把陌生流量
+  聚成一个桶）；② `peek()` 也刷新 LRU 顺序；③ 采集关闭时 `PersistReplyStage` 的早退同样跳过
+  warmth 计数（与 `PersistStage` 对同样的群跳过道歉惩罚一致，注释写明）。
+- **测试**：新增 `tests/test_logic_fixes.py` 10 项（peek 不记账；普通消息不触发拒绝突发、权限
+  拒绝会记账；免费命令不扣配额；采集关闭时回复/记忆阶段不触碰存储；纯空白回复清空并 halt；
+  非 ASCII 令牌只作不匹配；历史不重放被拒/未送达行；重复邀请键只存一次；环境变量 bootstrap
+  轮换后配置值仍保持已兑换、换值才重新可用）与 `tests/test_chat_talk.py` 2 项（内部失败 502 且
+  不伪造拒绝行；已授权成员能看到空的本人 talk 会话）。全量 **3353 passed / 31 skipped**，
+  `ruff check` 通过、mypy 维持 76 条基线；文档四处与看板同步。
+- **两处审查发现未改，记入残余**：① `revoke_subject` 的整秒 `<=` 截断使「同秒内停用→启用→
+  登录」的新令牌也会被判撤销（`security/revocation.py` 注释已写明是有意权衡）；② 账号管理
+  接口的「操作者是否仍 active」在写事务之外检查，操作者被并发停用时在途请求仍可改数据（需把
+  操作者校验下沉进各 service 事务，留单独处理）。
+
 ### 修复：移动端传输层错误逃逸成未处理异常，加载失败显示成「这个会话还没有消息」
 
 - **原来的错误表现**：移动端 `ChatApi._send` 只把超时转成 `ApiException`；连接在应答前断开
