@@ -42,7 +42,13 @@ jobs:
         # `pip install -r` deployment gets. Known blind spot, stated rather than
         # hidden: wheels built from a Git URL or a local path cannot be matched to an
         # advisory — this repository has none (SECURITY.md records the rule).
-        run: python -m pip_audit --progress-spinner off -r requirements.txt
+        #
+        # The one reviewed exception is the one ci.yml carries, for the same reason and
+        # under the same tests (CVE-2026-137940 in Pillow: no fixed release, ImageMath
+        # unused here). The two jobs audit different sets — the installed environment
+        # and the pinned list — but an exception is about one advisory, so it is the
+        # same in both or one of them is not saying what it seems to say.
+        run: python -m pip_audit --progress-spinner off -r requirements.txt --ignore-vuln CVE-2026-137940
 
   npm-audit:
     # Same reasoning for the two frontends. `npm audit` reads package-lock.json and

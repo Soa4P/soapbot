@@ -10,6 +10,25 @@
 
 ## [Unreleased]
 
+### 安全：依赖审计对 pillow CVE-2026-137940 的唯一例外
+
+- **原来的情况**：GHSA-rr9w-vmjp-9cg9 / CVE-2026-137940（2026-12-22 公布，MODERATE）——Pillow 的
+  `ImageMath` 整数除法/取模在 `INT32_MIN` 遇到 `-1` 时溢出并触发硬件异常崩溃，影响范围到 13.0.0。
+  PyPI 上最新仍是 13.0.0，**没有修复版本可升**；`pip-audit` 自 12-22 起对每个 PR 的 CI 都是红的
+  （#254 复跑即红在这一步）。本仓 `src/`、`scripts/`、`tests/` 零处 `ImageMath`，而 `PIL.ImageMath`
+  是进入那段 C 代码的唯一入口——漏洞不可达。
+- **处理**：`ci.yml` 与每周的 `audit.yml` 的 `pip-audit` 加 `--ignore-vuln CVE-2026-137940`，规则写进
+  CONTRIBUTING.md「依赖更新」与 SECURITY.md（后者同时改掉「Dependabot 每周提议升级」这句 11-18 起
+  就不成立的旧话）。`tests/test_requirements_lock.py` 13 → 16 项把例外钉住：全部工作流文件里读出的
+  豁免恰好等于评审表 `AUDIT_EXCEPTIONS`——flag 的空格与等号写法、CVE/GHSA/PYSEC 编号、以及
+  `PIP_AUDIT_IGNORE_VULNS` 环境变量都算，`ci.yml` 与 `audit.yml` 两处集合还必须相等；
+  `src/`、`scripts/` 与 `examples/` 中零处 `ImageMath`（例外的理由就是不可达）；pillow 的钉住版本仍是
+  受影响的最后一个版本 13.0.0（一旦升级，测试红，提醒删掉例外）。每项都做过反向验证：多写一个豁免、
+  换成 `--ignore-vuln=` 写法或 GHSA 编号、在第三个工作流里放环境变量、源码里出现 `ImageMath`、
+  把版本改成 13.0.1，各自变红。
+- **这不是「修好了」**：依赖仍带着这条公告，服务器 venv 的 pillow 也仍是 13.0.0；Pillow 发布高于
+  13.0.0 的版本后按 CONTRIBUTING.md 的顺序升级并删除例外。
+
 ### 安全：Mimosa deep 扫描发现项复核后的加固（14 → 6 条，余下均为 advisory 误报）
 
 - **原来的情况**：Mimosa deep 扫描（2026-12-20，`scan-2026-12-20T08-33-30`，seal `sha256:1643eb4b…`，
