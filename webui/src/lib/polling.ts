@@ -27,6 +27,16 @@ import { onActivated, onBeforeUnmount, onDeactivated, onMounted, ref } from 'vue
 /** Set while a scroll is in progress, cleared shortly after it stops. */
 let scrolling = false
 let scrollIdleTimer: number | undefined
+/**
+ * How many mounted polling hooks share the one document-level scroll listener.
+ *
+ * Adding and removing the same function per hook looked symmetric but was not: the
+ * browser dedupes identical listeners, so the first page to unmount removed the listener
+ * while other pages were still polling. Those pages then never saw a scroll again and
+ * refreshed under the reader's cursor. The listener now lives while at least one hook
+ * does.
+ */
+let scrollSubscribers = 0
 
 function onAnyScroll(): void {
   scrolling = true
@@ -36,6 +46,24 @@ function onAnyScroll(): void {
   scrollIdleTimer = window.setTimeout(() => {
     scrolling = false
   }, 1200)
+}
+
+function subscribeScroll(): void {
+  scrollSubscribers += 1
+  if (scrollSubscribers === 1) {
+    window.addEventListener('scroll', onAnyScroll, { passive: true, capture: true })
+  }
+}
+
+function unsubscribeScroll(): void {
+  scrollSubscribers = Math.max(0, scrollSubscribers - 1)
+  if (scrollSubscribers > 0) return
+  window.removeEventListener('scroll', onAnyScroll, { capture: true })
+  if (scrollIdleTimer !== undefined) {
+    window.clearTimeout(scrollIdleTimer)
+    scrollIdleTimer = undefined
+  }
+  scrolling = false
 }
 
 /**
@@ -87,7 +115,7 @@ export function usePolling(run: () => void | Promise<void>, intervalMs: number) 
 
   onMounted(() => {
     start()
-    window.addEventListener('scroll', onAnyScroll, { passive: true, capture: true })
+    subscribeScroll()
   })
 
   onDeactivated(stop)
@@ -103,7 +131,7 @@ export function usePolling(run: () => void | Promise<void>, intervalMs: number) 
 
   onBeforeUnmount(() => {
     stop()
-    window.removeEventListener('scroll', onAnyScroll, { capture: true })
+    unsubscribeScroll()
   })
 
   return { paused, lastRunAt }

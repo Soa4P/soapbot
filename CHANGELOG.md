@@ -10,6 +10,39 @@
 
 ## [Unreleased]
 
+### 修复：面板架构边界（身份纪元下的凭证与轮询生命周期）
+
+一轮只读架构审查（前端）后逐条核实并修复的结构性问题：
+
+- **revoke-all 的恢复凭证随身份纪元一起消失**：撤销全部令牌的应答会清除会话 Cookie，请求层在
+  把应答交给调用方之前就触发身份纪元，KeepAlive 页面整棵重建；`SecurityView` 里组件级的
+  `newBootstrap` ref 随旧实例卸载而丢失，操作员拿到一次性的恢复令牌却永远看不到。现由
+  `lib/bootstrapNotice.ts` 的模块级 ref 保存并显示，任何新的登录应答由 API 客户端统一清除
+  （令牌已兑换，不再留在页面上）。
+- **滚动暂停监听被先卸载的页面带走**：`usePolling` 每个实例都向 `window` 添加/移除同一个
+  `scroll` 监听；浏览器对相同监听去重，第一页卸载时删掉的是所有页共用的那一个，其余仍在轮询
+  的页面从此不再因滚动暂停刷新。改为模块级引用计数，最后一个使用页面卸载时才移除监听并清理
+  定时器。
+- **ChatLoginView 停用后仍留着密码与一次性邀请码**：KeepAlive 只触发停用不卸载，离开页面后
+  密码/邀请码/错误提示仍留在内存里。停用时统一清空密码、邀请码、显示密码开关与错误。
+- **SecurityView 的重启轮询只在卸载时停止**：保存授权后的健康探活不响应 KeepAlive 停用，离开
+  页面仍每 2 秒打 `/api/health` 最多 60 秒；等待期间的定时器也无法唤醒。改为停用时取消并唤醒
+  等待中的循环，返回时若仍处重启中则用保存的基线 uptime 恢复轮询，卸载同样清理。
+- **ChatView 卸载后的在途响应仍会重建 SSE/写入状态**：`isCurrent()` 只看 `viewSeq` 与
+  `activeKey`，页面卸载后迟到的首屏响应仍会打开 EventSource。`isCurrent()` 纳入 `unmounted`。
+- **401 把原文写回已清空的草稿**：talk 发送在途时若发生登出（清空全部草稿并递增纪元），迟到
+  的 401 仍会 `parkDraftText` 把明文写回 localStorage。发送前捕获 `draftsEpochNow()`，与
+  `keepUndeliveredTalk` 一样在写入前校验纪元。
+- **bootstrap 失败没有可用的重试**：初始加载失败时错误放在会话内错误 ref，重试按钮绑定空的
+  `activeKey` 什么都不做，侧栏还显示「暂无会话」。拆分 `bootstrapError`，侧栏与主区各自显示
+  原因并提供回调 `bootstrap()` 的真正重试按钮。
+- **测试**：WebUI 207 → **214 项**（`api/client.spec.ts` 10 → 11：登录应答清除恢复凭证；
+  `ChatLoginView.spec.ts` 2 → 3：停用清密码/邀请码/错误；`SecurityView.spec.ts` 5 → 6：身份
+  纪元卸载后重建仍显示恢复凭证；`lib/polling.spec.ts` 7 → 8：共享滚动监听跨页面卸载仍有效；
+  `ChatView.ordering.spec.ts` 38 → 41：卸载后迟到首屏不建 SSE、登出清空草稿后迟到 401 不回写、
+  bootstrap 失败显示原因且重试成功）；`lint`/`typecheck`/`check:i18n`/`check:api`/`build`
+  通过并重建入库 `dist`；后端无代码变化（全量 3366 passed / 31 skipped）。**未做浏览器实测。**
+
 ### 修复：底层架构边界（锁生命周期、停机关闭、事件循环阻塞、事务化知识替换）
 
 一轮只读架构审查（后端）后逐条核实并修复的结构性问题：

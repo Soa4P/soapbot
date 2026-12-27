@@ -25,6 +25,9 @@ const saving = ref(false)
 /** The session whose submit is in flight: a switch must not disable the new session's composer. */
 const savingKey = ref('')
 const error = ref('')
+/** Failure of the initial load (account, surfaces, session list), separate from a
+ *  failure opening one conversation: its retry reloads bootstrap, not an empty key. */
+const bootstrapError = ref('')
 const noteError = ref('')
 const query = ref('')
 const onlyMine = ref(true)
@@ -248,7 +251,10 @@ function closeStream(): void {
 
 /** Whether a continuation captured at `seq` may still write to the open view. */
 function isCurrent(seq: number, key: string): boolean {
-  return seq === viewSeq && key === activeKey.value
+  // `!unmounted`: a response that lands after the page closed must not reopen a stream
+  // or write to refs of a destroyed component (KeepAlive only defers unmount on
+  // deactivation; the identity epoch / route teardown really unmounts it).
+  return !unmounted && seq === viewSeq && key === activeKey.value
 }
 
 function hasRow(id: number): boolean {
@@ -636,6 +642,9 @@ async function sendTalk(text: string): Promise<void> {
   const seq = viewSeq
   const readBefore = cursor.value
   const clientId = newClientId()
+  // Captured before the request: a sign-out during the in-flight POST clears every
+  // draft and bumps the epoch. A late 401 must not write the plaintext back afterwards.
+  const draftEpoch = draftsEpochNow()
   saving.value = true
   savingKey.value = key
   noteError.value = ''
@@ -694,8 +703,9 @@ async function sendTalk(text: string): Promise<void> {
     if (err instanceof ApiError && err.status === 401) {
       messages.value = messages.value.filter((row) => row.id !== optimistic.id)
       // Expired session: the typed text goes back to this session's draft so signing
-      // back in to the same account does not lose it.
-      parkDraftText(key, text)
+      // back in to the same account does not lose it — unless a sign-out cleared every
+      // draft while the request was in flight (same guard as keepUndeliveredTalk).
+      if (!unmounted && draftsEpochNow() === draftEpoch) parkDraftText(key, text)
       if (!streamHeld) await router.replace({ path: '/chat/login', query: { next: '/chat' } })
       return
     }
@@ -774,6 +784,7 @@ async function refreshSessions(): Promise<void> {
 async function bootstrap(): Promise<void> {
   loadingSessions.value = true
   error.value = ''
+  bootstrapError.value = ''
   try {
     me.value = await chatApi.me()
     try {
@@ -791,7 +802,7 @@ async function bootstrap(): Promise<void> {
       if (!streamHeld) await router.replace({ path: '/chat/login', query: { next: '/chat' } })
       return
     }
-    error.value = err instanceof Error ? err.message : t('chat.messages.error')
+    bootstrapError.value = err instanceof Error ? err.message : t('chat.messages.error')
   } finally {
     loadingSessions.value = false
   }
@@ -999,6 +1010,12 @@ onActivated(() => {
 
       <p v-if="loadingSessions" class="chat__muted">{{ t('chat.messages.loading') }}</p>
 
+      <div v-else-if="bootstrapError" class="chat__empty">
+        <p>{{ t('chat.messages.error') }}</p>
+        <p class="chat__muted">{{ bootstrapError }}</p>
+        <button type="button" class="chat__retry" @click="bootstrap">{{ t('chat.retry') }}</button>
+      </div>
+
       <div v-else-if="visibleSessions.length === 0" class="chat__empty">
         <p>{{ t('chat.sessions.empty') }}</p>
         <p class="chat__muted">{{ t('chat.sessions.emptyHint') }}</p>
@@ -1053,6 +1070,12 @@ onActivated(() => {
 
       <div ref="scroller" class="chat__log" role="log" aria-live="polite">
         <p v-if="loadingMessages" class="chat__placeholder">{{ t('chat.messages.loading') }}</p>
+
+        <div v-else-if="bootstrapError && !activeKey" class="chat__placeholder">
+          <p>{{ t('chat.messages.error') }}</p>
+          <p class="chat__muted">{{ bootstrapError }}</p>
+          <button type="button" class="chat__retry" @click="bootstrap">{{ t('chat.retry') }}</button>
+        </div>
 
         <div v-else-if="error" class="chat__placeholder">
           <p>{{ t('chat.messages.error') }}</p>

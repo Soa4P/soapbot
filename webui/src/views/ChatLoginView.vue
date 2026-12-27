@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onDeactivated, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import { ApiError, chatApi } from '@/api/client'
@@ -20,6 +20,16 @@ const canSubmit = computed(() => {
   if (busy.value) return false
   if (username.value.trim().length < 3 || password.value.length < 8) return false
   return mode.value === 'login' || invite.value.trim().length >= 8
+})
+
+// KeepAlive keeps this page (and its refs) alive across navigation. A half-typed or
+// failed password and a one-use invite code must not still be sitting there when the
+// next person opens the sign-in page, one "show password" click away.
+onDeactivated(() => {
+  password.value = ''
+  invite.value = ''
+  showPassword.value = false
+  error.value = ''
 })
 
 function switchMode(next: 'login' | 'register'): void {

@@ -17,7 +17,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mountKept, unmountKept } from '@/test/keepAliveShell'
 
 import { onReactivated } from './keepAlive'
-import { useNow, usePolling } from './polling'
+import { refreshWouldDisrupt, useNow, usePolling } from './polling'
 
 /**
  * The page under test: one component object whose setup is swapped per test. KeepAlive
@@ -84,6 +84,37 @@ describe('usePolling', () => {
     const afterUnmount = run.mock.calls.length
     await vi.advanceTimersByTimeAsync(10_000)
     expect(run).toHaveBeenCalledTimes(afterUnmount)
+  })
+
+  it('keeps the shared scroll listener while another polling page is still mounted', async () => {
+    vi.useFakeTimers()
+    const first = {
+      setup() {
+        usePolling(() => {}, 1000)
+        return () => h('div')
+      },
+    }
+    const second = {
+      setup() {
+        usePolling(() => {}, 1000)
+        return () => h('div')
+      },
+    }
+    const a = mount(first)
+    const b = mount(second)
+    try {
+      window.dispatchEvent(new Event('scroll'))
+      expect(refreshWouldDisrupt()).toBe(true)
+      await vi.advanceTimersByTimeAsync(1_300)
+      expect(refreshWouldDisrupt()).toBe(false)
+
+      // The first page unmounting used to remove the document listener shared with b.
+      a.unmount()
+      window.dispatchEvent(new Event('scroll'))
+      expect(refreshWouldDisrupt()).toBe(true)
+    } finally {
+      b.unmount()
+    }
   })
 
   it('skips a tick while a field has focus, and says that it did', async () => {
