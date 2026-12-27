@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 
 import { api } from '@/api/client'
 import { t } from '@/i18n'
 import { copyText } from '@/lib/clipboard'
 import { useAsync } from '@/lib/useAsync'
+import { useAuthStore } from '@/stores/auth'
 
 /**
  * Page 15 — archive accounts, invites, conversation grants.
@@ -15,9 +16,30 @@ import { useAsync } from '@/lib/useAsync'
  * exist. The page is deliberately thin over the four calls: list, invite, status,
  * grant. There is no delete — the backend refuses it by design (a deleted account
  * would take its membership grants with it), so the UI must not offer one.
+ *
+ * Every one of those calls is OWNER-only on the server, so the page is too. A member
+ * used to get it unchanged: "no accounts yet" above a list that had merely been
+ * refused, and an invite form that could only ever answer 403 — which reads as a
+ * broken page rather than as a permission boundary.
  */
 
-const accounts = useAsync(() => api.accounts())
+const auth = useAuthStore()
+
+// Nothing is asked of the API for anyone the page is not for.
+const accounts = useAsync(() =>
+  auth.canEditAuthority ? api.accounts() : Promise.resolve({ accounts: [] }),
+)
+
+// A hard load of /accounts mounts this page before the shell's status read answers,
+// so the owner gate can open after the first render: without this the page showed
+// the owner-only notice and then, once the role arrived, an empty list it never
+// fetched. A member's status never flips to owner, so it still sends nothing.
+watch(
+  () => auth.canEditAuthority,
+  (can) => {
+    if (can) void accounts.reload()
+  },
+)
 
 type AccountRow = {
   id: number
@@ -195,7 +217,23 @@ async function toggleStatus(row: AccountRow): Promise<void> {
 </script>
 
 <template>
-  <section class="panel">
+  <!-- Every call on this page is OWNER-only on the server. Shown to anyone else, the
+       list read is refused and the page would say "no accounts yet" above a form that
+       can only ever answer 403 — a broken page instead of a permission boundary. -->
+  <section v-if="!auth.canEditAuthority" class="panel">
+    <div class="panel__body">
+      <p class="empty">{{ t('accounts.ownerOnly') }}</p>
+    </div>
+  </section>
+
+  <!-- A failed (re)load is never silent. The list keeps its rows on a failed refresh,
+       and when it is empty this banner replaces "no accounts yet" — that sentence sent
+       an owner looking for a bootstrap token on an installation that had accounts. -->
+  <div v-if="auth.canEditAuthority && accounts.error.value" class="error-banner">
+    {{ accounts.error.value }}
+  </div>
+
+  <section v-if="auth.canEditAuthority" class="panel">
     <div class="panel__head">
       <h2>{{ t('accounts.list') }}</h2>
       <span class="tag">{{ rows.length }}</span>
@@ -277,21 +315,21 @@ async function toggleStatus(row: AccountRow): Promise<void> {
             </tr>
           </tbody>
         </table>
-        <div v-else-if="!accounts.loading.value" class="empty">
-          {{ t('accounts.empty') }}
-        </div>
-        <div v-else class="empty">{{ t('accounts.loading') }}</div>
+        <!-- A refused or failed read is not "no accounts yet": the banner above says
+             why; the body says nothing instead of claiming the archive is empty. -->
+        <div v-else-if="accounts.loading.value" class="empty">{{ t('accounts.loading') }}</div>
+        <div v-else-if="!accounts.error.value" class="empty">{{ t('accounts.empty') }}</div>
       </div>
     </div>
   </section>
 
-  <div v-if="statusError" class="error-banner">{{ statusError }}</div>
-  <div v-if="bindingError" class="error-banner">{{ bindingError }}</div>
-  <p v-if="bindingMessage" class="hint" style="margin: 8px 16px; color: var(--ok, var(--ink))">
+  <div v-if="auth.canEditAuthority && statusError" class="error-banner">{{ statusError }}</div>
+  <div v-if="auth.canEditAuthority && bindingError" class="error-banner">{{ bindingError }}</div>
+  <p v-if="auth.canEditAuthority && bindingMessage" class="hint" style="margin: 8px 16px; color: var(--ok, var(--ink))">
     {{ bindingMessage }}
   </p>
 
-  <section class="panel">
+  <section v-if="auth.canEditAuthority" class="panel">
     <div class="panel__head">
       <h2>{{ t('accounts.invite.title') }}</h2>
     </div>
@@ -339,7 +377,7 @@ async function toggleStatus(row: AccountRow): Promise<void> {
     </div>
   </section>
 
-  <section class="panel">
+  <section v-if="auth.canEditAuthority" class="panel">
     <div class="panel__head">
       <h2>{{ t('accounts.grant.title') }}</h2>
     </div>
@@ -374,8 +412,6 @@ async function toggleStatus(row: AccountRow): Promise<void> {
       <div v-if="grantError" class="error-banner" style="margin-top: 10px">{{ grantError }}</div>
     </div>
   </section>
-
-  <div v-if="accounts.error.value" class="error-banner">{{ accounts.error.value }}</div>
 </template>
 
 <style scoped>

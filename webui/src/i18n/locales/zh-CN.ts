@@ -1285,6 +1285,7 @@ export default {
   'accounts.status.enable': '启用',
   'accounts.status.error': '操作失败',
   'accounts.empty': '还没有账号。先用一次性令牌创建第一个所有者。',
+  'accounts.ownerOnly': '这一页只对所有者开放：账号、邀请码、会话授权与 QQ 绑定都由所有者管理。',
   'accounts.loading': '正在读取账号…',
   'accounts.invite.title': '签发邀请码',
   'accounts.invite.hint': '邀请码一次性使用，库里只存 SHA-256；明文只显示这一次。',

@@ -21,11 +21,33 @@ const api = vi.hoisted(() => ({
   unbindQqUser: vi.fn(async () => ({ ok: true })),
 }))
 
-vi.mock('@/api/client', () => ({ api }))
+vi.mock('@/api/client', () => ({
+  api,
+  // `useAsync` classifies a failure by this class; a rejected load needs it to exist.
+  ApiError: class ApiError extends Error {
+    constructor(public status: number) {
+      super('api')
+    }
+  },
+}))
+
+// Reactive like the Pinia store the page really reads (it watches the gate): a plain
+// object would hide the "role arrives after the first render" path below. One shared
+// state, so the test and the component read and write the same gate.
+vi.mock('@/stores/auth', async () => {
+  const { reactive } = await import('vue')
+  const state = reactive({ canEditAuthority: true })
+  return { useAuthStore: () => state }
+})
 
 import { t } from '@/i18n'
+import { useAuthStore } from '@/stores/auth'
 
 import AccountsView from './AccountsView.vue'
+
+// The mocked store is the shared reactive state above, not the real Pinia store, so
+// the gate is writable here (the real store's is a computed).
+const auth = useAuthStore() as unknown as { canEditAuthority: boolean }
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -50,10 +72,75 @@ function button(wrapper: ReturnType<typeof mountView>, text: string, index = 0) 
 
 describe('AccountsView', () => {
   beforeEach(() => {
+    auth.canEditAuthority = true
     api.accounts.mockClear()
     api.createInvite.mockClear()
     api.setAccountStatus.mockClear()
     api.grantMembership.mockClear()
+    // These two get per-test implementations (a deferred save); reset to the default so
+    // a later test that triggers a bind cannot inherit a pending promise from an earlier.
+    api.bindQqUser.mockReset()
+    api.bindQqUser.mockResolvedValue({ ok: true })
+    api.unbindQqUser.mockReset()
+    api.unbindQqUser.mockResolvedValue({ ok: true })
+  })
+
+  // ------------------------------------------------------------- who may see the page
+  //
+  // Every call this page makes is OWNER-only on the server. A member used to get the
+  // owner's page unchanged: "No accounts yet" above a list that had merely been
+  // refused, and an invite form that could only ever answer 403.
+
+  it('tells a member the page is for the owner, and asks the API for nothing', async () => {
+    auth.canEditAuthority = false
+    const wrapper = await mountView()
+    await flushPromises()
+
+    expect(wrapper.text()).toContain(t('accounts.ownerOnly'))
+    expect(wrapper.text()).not.toContain(t('accounts.empty'))
+    expect(wrapper.findAll('button')).toHaveLength(0)
+    expect(api.accounts).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('reports a refused or failed load as such, not as an empty archive', async () => {
+    api.accounts.mockRejectedValueOnce(new Error('403 owner only'))
+    const wrapper = await mountView()
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('403 owner only')
+    expect(wrapper.text()).not.toContain(t('accounts.empty'))
+    wrapper.unmount()
+  })
+
+  it('keeps the rows and says why when a reload after an action fails', async () => {
+    const wrapper = await mountView()
+    await flushPromises()
+    // Rows are on screen; the reload after a status change is refused or fails.
+    api.accounts.mockRejectedValueOnce(new Error('500 reload failed'))
+    await button(wrapper, 'Disable', 1).trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('bob')
+    expect(wrapper.text()).toContain('500 reload failed')
+    wrapper.unmount()
+  })
+
+  it('fetches the accounts once the session turns out to be the owner, after a hard load', async () => {
+    // A hard load of /accounts mounts the page before the shell's status read answers.
+    auth.canEditAuthority = false
+    const wrapper = await mountView()
+    await flushPromises()
+    expect(api.accounts).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain(t('accounts.ownerOnly'))
+
+    auth.canEditAuthority = true
+    await flushPromises()
+
+    expect(api.accounts).toHaveBeenCalledTimes(1)
+    expect(wrapper.text()).toContain('alice')
+    expect(wrapper.text()).not.toContain(t('accounts.ownerOnly'))
+    wrapper.unmount()
   })
 
   it('lists accounts with role and status badges', async () => {
