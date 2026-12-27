@@ -18,6 +18,8 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { forgetRevokedBootstrap } from '@/lib/bootstrapNotice'
+
 const client = vi.hoisted(() => {
   /**
    * The real class, not a bare object: `useAsync` does `err instanceof ApiError` and
@@ -86,6 +88,7 @@ describe('SecurityView token revocation', () => {
   beforeEach(() => {
     for (const fn of Object.values(api)) fn.mockClear()
     auth.refresh.mockClear()
+    forgetRevokedBootstrap()
   })
 
   it('shows the bootstrap credential the server minted', async () => {
@@ -109,6 +112,22 @@ describe('SecurityView token revocation', () => {
     await flushPromises()
 
     expect(auth.refresh).not.toHaveBeenCalled()
+  })
+
+  it('keeps the recovery credential when the identity change unmounts this view', async () => {
+    const first = mountView()
+    await flushPromises()
+    await revokeButton(first).trigger('click')
+    await flushPromises()
+    expect(first.text()).toContain('BOOTSTRAP-AFTER-REVOKE')
+    first.unmount()
+
+    // Revoke-all clears the session cookie, so the shell rebuilds every page for the
+    // empty identity. The rebuilt view must still be able to show the way back in.
+    const second = mountView()
+    await flushPromises()
+    expect(second.text()).toContain('BOOTSTRAP-AFTER-REVOKE')
+    second.unmount()
   })
 
   it('clears the previous credential when the action is run again', async () => {
@@ -136,6 +155,7 @@ describe('SecurityView token revocation', () => {
 describe('SecurityView credential boundary', () => {
   beforeEach(() => {
     for (const fn of Object.values(api)) fn.mockClear()
+    forgetRevokedBootstrap()
   })
 
   it('explains a loopback session instead of printing the raw 401 body', async () => {

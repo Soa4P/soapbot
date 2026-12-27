@@ -1,8 +1,13 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from 'vue'
+import { computed, onActivated, onDeactivated, onUnmounted, ref, watch } from 'vue'
 
 import { ApiError, api } from '@/api/client'
 import EmptyState from '@/components/EmptyState.vue'
+import {
+  forgetRevokedBootstrap,
+  rememberRevokedBootstrap,
+  revokedBootstrap,
+} from '@/lib/bootstrapNotice'
 import { t } from '@/i18n'
 import { datetime, num } from '@/lib/format'
 import { usePolling } from '@/lib/polling'
@@ -207,12 +212,29 @@ const restartState = ref<RestartState>('idle')
 let restartAborted = false
 /** Invalidates any poll loop started by an earlier save. */
 let restartRun = 0
-let pollTimer: ReturnType<typeof setTimeout> | undefined
+/** Wakes the sleep of whichever loop is currently between probes. */
+let wakeRestartPoll: (() => void) | null = null
+let restartBaseline = 0
 
-onUnmounted(() => {
+function stopRestartPoll(): void {
   restartAborted = true
   restartRun += 1
-  if (pollTimer) clearTimeout(pollTimer)
+  const wake = wakeRestartPoll
+  wakeRestartPoll = null
+  wake?.()
+}
+
+onUnmounted(stopRestartPoll)
+// KeepAlive deactivation is "leaving the page" here, not unmount: a poll left behind
+// would keep hitting /api/health for up to a minute for a page nobody is looking at.
+onDeactivated(stopRestartPoll)
+onActivated(() => {
+  // Returning while the restart is still being watched resumes from the same baseline;
+  // the old loop was cancelled on the way out.
+  if (restartState.value !== 'restarting') return
+  restartAborted = false
+  const run = ++restartRun
+  void waitForRestart(run, restartBaseline)
 })
 
 const HEALTH_TIMEOUT_MS = 3_000
@@ -239,41 +261,45 @@ async function probeHealth(): Promise<{ ok: boolean; uptime: number }> {
 async function waitForRestart(run: number, baselineUptime: number): Promise<void> {
   const deadline = Date.now() + 60_000
   let sawDown = false
-  try {
-    while (!restartAborted && run === restartRun && Date.now() < deadline) {
-      await new Promise<void>((resolve) => {
-        pollTimer = setTimeout(resolve, 2_000)
-      })
-      if (restartAborted || run !== restartRun) return
-      try {
-        const probe = await probeHealth()
-        if (!probe.ok) {
-          sawDown = true
-          continue
-        }
-        // A 200 from the OLD process is not a restart. `/api/health` is unauthenticated
-        // and the old process keeps answering it happily, so polling for "healthy"
-        // declared success even when `POST /api/system/restart` was refused outright —
-        // the panel then showed the new list as effective while it was still only on
-        // disk. A restarted process has a smaller uptime than the one that saved.
-        const restarted =
-          probe.uptime < baselineUptime - 0.5 || (sawDown && baselineUptime < 2)
-        if (!restarted) continue
-        if (restartAborted || run !== restartRun) return
-        await access.reload()
-        if (restartAborted || run !== restartRun) return
-        // `useAsync.reload()` resolves even on failure and exposes the message on
-        // `error`; without this check a 502 during startup still showed "已生效".
-        restartState.value = access.error.value ? 'failed' : 'done'
-        return
-      } catch {
-        sawDown = true // server is down mid-restart, keep polling
+  while (!restartAborted && run === restartRun && Date.now() < deadline) {
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(() => {
+        wakeRestartPoll = null
+        resolve()
+      }, 2_000)
+      wakeRestartPoll = () => {
+        clearTimeout(timer)
+        wakeRestartPoll = null
+        resolve()
       }
+    })
+    if (restartAborted || run !== restartRun) return
+    try {
+      const probe = await probeHealth()
+      if (!probe.ok) {
+        sawDown = true
+        continue
+      }
+      // A 200 from the OLD process is not a restart. `/api/health` is unauthenticated
+      // and the old process keeps answering it happily, so polling for "healthy"
+      // declared success even when `POST /api/system/restart` was refused outright —
+      // the panel then showed the new list as effective while it was still only on
+      // disk. A restarted process has a smaller uptime than the one that saved.
+      const restarted =
+        probe.uptime < baselineUptime - 0.5 || (sawDown && baselineUptime < 2)
+      if (!restarted) continue
+      if (restartAborted || run !== restartRun) return
+      await access.reload()
+      if (restartAborted || run !== restartRun) return
+      // `useAsync.reload()` resolves even on failure and exposes the message on
+      // `error`; without this check a 502 during startup still showed "已生效".
+      restartState.value = access.error.value ? 'failed' : 'done'
+      return
+    } catch {
+      sawDown = true // server is down mid-restart, keep polling
     }
-    if (!restartAborted && run === restartRun) restartState.value = 'failed'
-  } finally {
-    if (pollTimer) clearTimeout(pollTimer)
   }
+  if (!restartAborted && run === restartRun) restartState.value = 'failed'
 }
 
 function seedDraft(): void {
@@ -396,6 +422,8 @@ async function saveAuthority(): Promise<void> {
     authorityNote.value = t('security.authoritySaved')
     restartHint.value = String(body.restart_hint || '')
     restartState.value = 'restarting'
+    restartAborted = false
+    restartBaseline = baselineUptime
     const run = ++restartRun
     try {
       await api.restartService()
@@ -436,7 +464,12 @@ const tokenError = ref('')
 // The recovery credential the server mints while revoking. Shown once, in this panel:
 // the operator is logged out by the same request, so this is the only place it can
 // appear without a round trip to the server (S-FE-03).
-const newBootstrap = ref('')
+// Module-scoped: answering revoke-all starts an identity epoch that unmounts this
+// view before the answer is handed back (the same response cleared the cookie), so a
+// component-local ref disappeared together with the instance and the operator never
+// saw the recovery credential. The store is cleared by the API client when the next
+// session is established.
+const newBootstrap = revokedBootstrap
 
 const revokedTokens = computed<any[]>(() => revocations.data.value?.tokens ?? [])
 const revokedBefore = computed(() => Number(revocations.data.value?.revoked_before ?? 0))
@@ -445,13 +478,13 @@ async function revokeEveryToken(): Promise<void> {
   tokenBusy.value = true
   tokenNote.value = ''
   tokenError.value = ''
-  newBootstrap.value = ''
+  forgetRevokedBootstrap()
   try {
     const result = await api.revokeAllTokens()
     // No session token comes back any more — the closure redesign removed that. What
     // arrives is a single-use bootstrap credential that has to be redeemed through
     // /api/auth/login, which is exactly why it must be shown rather than dropped.
-    newBootstrap.value = result.bootstrap_token || ''
+    rememberRevokedBootstrap(result.bootstrap_token || '')
     tokenNote.value = t('security.tokensRevoked')
     // Deliberately *not* calling auth.refresh() here. It would flip the shell back to
     // the login dialog and unmount this panel — taking the credential the operator

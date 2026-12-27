@@ -8,6 +8,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { forgetRevokedBootstrap, revokedBootstrap } from '@/lib/bootstrapNotice'
 import { identityEpoch } from '@/lib/identity'
 
 import { api, chatApi, SESSION_CHANGED_EVENT, UNAUTHORIZED_EVENT } from './client'
@@ -38,6 +39,7 @@ describe('requests that change the session', () => {
     window.removeEventListener(SESSION_CHANGED_EVENT, hear)
     window.removeEventListener(UNAUTHORIZED_EVENT, hear)
     vi.unstubAllGlobals()
+    forgetRevokedBootstrap()
   })
 
   it.each([
@@ -62,6 +64,15 @@ describe('requests that change the session', () => {
       expect(events).toEqual([{ type: SESSION_CHANGED_EVENT, signedOut }])
     },
   )
+
+  it('a successful sign-in clears the revoke-all recovery credential', async () => {
+    vi.stubGlobal('fetch', answer(true))
+    revokedBootstrap.value = 'SINGLE-USE-RECOVERY'
+
+    await api.login('the recovery token')
+
+    expect(revokedBootstrap.value).toBe('')
+  })
 
   it('an ordinary request changes nothing', async () => {
     vi.stubGlobal('fetch', answer(true))

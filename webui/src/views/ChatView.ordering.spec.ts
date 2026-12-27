@@ -999,6 +999,53 @@ describe('ChatView round 7: lost receipts, scoped errors and pending order (R1â€
     wrapper.unmount()
   })
 
+  it('a first page that lands after unmount does not open a stream', async () => {
+    chatApi.messages.mockReset()
+    const late = deferred<ChatMessagePage>()
+    chatApi.messages.mockReturnValueOnce(late.promise)
+    const wrapper = mount(ChatView, { attachTo: document.body })
+    await flushPromises()
+
+    wrapper.unmount()
+    late.resolve(page(A, [row(10, A, 'late')]))
+    await flushPromises()
+
+    expect(FakeEventSource.all).toHaveLength(0)
+  })
+
+  it('a 401 that lands after a sign-out cleared every draft does not write the text back', async () => {
+    const wrapper = await mountView()
+    const answer = deferred<{ session_key: string; reply: string; trace_id: string }>()
+    chatApi.talk.mockReturnValueOnce(answer.promise)
+    await textarea(wrapper).setValue('expired')
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+
+    const { clearAllDrafts } = await import('@/lib/drafts')
+    clearAllDrafts()
+    answer.reject(await apiError(401, 'account no longer exists'))
+    await flushPromises()
+
+    expect(localStorage.getItem(`soapbot.draft.3.${A}`)).toBeNull()
+    wrapper.unmount()
+  })
+
+  it('a failed bootstrap shows why and retries the initial load', async () => {
+    chatApi.me.mockRejectedValueOnce(new Error('backend down'))
+    const wrapper = await mountView()
+
+    expect(wrapper.text()).toContain('backend down')
+    expect(wrapper.find('.sessions').exists()).toBe(false)
+    const retries = wrapper.findAll('.chat__retry')
+    expect(retries.length).toBeGreaterThan(0)
+
+    await retries[0]!.trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('backend down')
+    expect(bodies(wrapper)).toEqual([`${A} base`])
+    wrapper.unmount()
+  })
+
   it('R1: a talk send refused with 401 puts its text into the draft before the login redirect', async () => {
     const wrapper = await mountView()
     chatApi.talk.mockRejectedValueOnce(await apiError(401, 'account no longer exists'))

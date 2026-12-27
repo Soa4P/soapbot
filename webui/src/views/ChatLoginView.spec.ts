@@ -10,6 +10,8 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { mountKept, unmountKept } from '@/test/keepAliveShell'
+
 const chatApi = vi.hoisted(() => ({
   login: vi.fn(),
   register: vi.fn(),
@@ -63,6 +65,33 @@ describe('ChatLoginView', () => {
     expect(router.replace).toHaveBeenCalledWith('/chat')
     expect((wrapper.find('input[name="password"]').element as HTMLInputElement).value).toBe('')
     wrapper.unmount()
+  })
+
+  it('forgets the password, one-use invite and error when the page is deactivated', async () => {
+    chatApi.register.mockRejectedValueOnce(new Error('bad invite'))
+    const view = mountKept(ChatLoginView)
+    try {
+      await view.wrapper.findAll('[role="tab"]')[1]!.trigger('click')
+      await view.wrapper.find('input[name="username"]').setValue('alice')
+      await view.wrapper.find('input[name="invite"]').setValue('one-use-invite')
+      await view.wrapper.find('input[name="password"]').setValue('correct horse battery')
+      await view.wrapper.find('form').trigger('submit')
+      await flushPromises()
+      expect(view.wrapper.find('[role="alert"]').exists()).toBe(true)
+
+      await view.leave()
+      await view.enter()
+      expect(
+        (view.wrapper.find('input[name="password"]').element as HTMLInputElement).value,
+      ).toBe('')
+      expect(
+        (view.wrapper.find('input[name="invite"]').element as HTMLInputElement).value,
+      ).toBe('')
+      expect(view.wrapper.find('[role="alert"]').exists()).toBe(false)
+    } finally {
+      view.unmount()
+      unmountKept()
+    }
   })
 
   it('does not let the mode change while a sign-in is in flight', async () => {

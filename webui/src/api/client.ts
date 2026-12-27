@@ -12,6 +12,7 @@
  */
 
 import { locale, t } from '@/i18n'
+import { forgetRevokedBootstrap } from '@/lib/bootstrapNotice'
 import { sessionChanged } from '@/lib/identity'
 
 /** Long enough for a slow provider probe (the server gives up at 15–20 s), short enough
@@ -156,6 +157,9 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     // Before the caller gets its answer: the chat sign-in page navigates on success,
     // and the page it lands on must already be the new session's.
     sessionChanged()
+    // A new session replaces the revoke-all recovery credential: it has done its job, and
+    // leaving it on screen would invite copying a spent single-use token.
+    if (signedOut === false) forgetRevokedBootstrap()
     window.dispatchEvent(new CustomEvent(SESSION_CHANGED_EVENT, { detail: { signedOut } }))
   }
 
