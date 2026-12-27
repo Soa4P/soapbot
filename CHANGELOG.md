@@ -75,6 +75,24 @@
   仍自报 `inconclusive`）报 6 条，与 #253 加固后的复扫是同一批 advisory 跨文件误报；#254、#255 的改动
   没有带进新的发现。不据此宣称已通过完整安全扫描。
 
+### 依赖：webui 开发链两条新公告（parse5、postcss-selector-parser）
+
+- **原来的错误表现**：`npm audit` 在 webui 报 2 条新通告（`npm audit --omit=dev` 为 0——两条都在
+  开发链上，不进入 `dist`）：`parse5` 8.1.0（high，GHSA-wp8c-jm64-5g84，低代理对配对不当时触发
+  未捕获异常、可被畸形 HTML 造成拒绝服务，修复 8.1.1），仅经 `jsdom`（devDependencies，测试环境）
+  引入；`postcss-selector-parser` 7.1.7（moderate，GHSA-67xj-gfww-g738，选择器解析的二次复杂度
+  可耗尽 CPU，修复 7.1.8 / 6.1.6），仅经 `eslint-plugin-vue`（devDependencies，lint）引入。
+  每周 `audit.yml` 的 `npm audit --audit-level=moderate` 下一次会因此变红。
+- **处理**：`npm audit fix` 只改 `webui/package-lock.json`（`package.json` 的版本范围不变，
+  不需要 `overrides`）：`parse5` 8.1.0 → 8.1.1；`postcss-selector-parser` 7.1.7 → 7.2.1
+  （7.2 起不再依赖 `cssesc`，随节点移除 `cssesc` 3.0.0）。`npm audit` 0 漏洞；`lint` / `typecheck` /
+  `check:i18n` / `check:api` / `test`（187 项）/ `build` 通过，重新构建后入库 `dist` 无变化。
+- **同轮扫描**：`pip-audit` 对 `requirements.txt`、`requirements.lock`、`.venv`（另以 OSV 交叉核对
+  `requirements.lock`）只报已知的 pillow CVE-2026-137940——pyproject 最新仍是 13.0.0，没有修复版
+  本可升，#255 的审计例外继续生效；desktop `npm audit` 0；`cargo audit --no-fetch` 仍是 4 条
+  unmaintained；updatepilot 的 `constraints.txt` 0；sqlite.org 最新仍 3.55.0（CVE-2026-152923 等
+  3.56.0）。
+
 ### 文档：发布流程与配置写入两处过期表述
 
 - **原来的情况**：CONTRIBUTING.md 写着「发布走 tag……`ci.yml` 的 `release` job 会把 wheel 与未签名
