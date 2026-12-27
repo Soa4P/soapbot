@@ -189,3 +189,110 @@ def test_no_extra_index_url_is_configured_anywhere() -> None:
             if needle.search(line):
                 offenders.append(f"{path.relative_to(REPO)}:{number}")
     assert offenders == [], offenders
+
+
+# ------------------------------------------------- audit exceptions (dependency)
+
+
+def _ignored_vulns(workflow: Path) -> tuple[set[str], bool]:
+    """The advisory ids a workflow ignores, and whether any ignore carries none.
+
+    Every spelling ``pip-audit`` accepts is read: the flag with a space or an ``=``,
+    and any advisory-id shape (CVE, GHSA, PYSEC). Matching one spelling only would
+    make "exactly the reviewed set" a statement about this regex, not about the
+    workflows. An ignore with no readable id — the environment variable that carries
+    the same list, or a flag with nothing after it — is reported through the second
+    element: it silences something and the test cannot know what, so it may not exist.
+    """
+    import re
+
+    ignore = re.compile(r"--ignore-vuln[=\s]+([A-Za-z0-9:._-]+)|(PIP_AUDIT_IGNORE_VULNS)")
+    ids: set[str] = set()
+    opaque = False
+    for line in workflow.read_text(encoding="utf-8").splitlines():
+        if line.lstrip().startswith("#"):
+            continue
+        for match in ignore.finditer(line):
+            if match.group(1) is None:
+                opaque = True
+            else:
+                ids.add(match.group(1))
+    return ids, opaque
+
+
+def _pinned(package: str) -> str:
+    import re
+
+    text = (REPO / "requirements.txt").read_text(encoding="utf-8")
+    match = re.search(rf"^{re.escape(package)}==(\S+)$", text, flags=re.MULTILINE)
+    assert match is not None, f"{package} 不在 requirements.txt 里"
+    return match.group(1)
+
+
+#: The reviewed audit exceptions: advisory -> (package, last version it affects).
+#:
+#: CVE-2026-137940 (GHSA-rr9w-vmjp-9cg9, 2026-12-22): Pillow's ImageMath integer divide
+#: and modulo trap on INT32_MIN with a -1 divisor. Every release through 13.0.0 is
+#: affected and none was fixed when it was published, so an upgrade was not an option.
+#: ``PIL.ImageMath`` is the only module that reaches that C code, and nothing in this
+#: repository uses it — that is the whole reason the exception is acceptable, which is
+#: why the next two tests exist rather than just a comment.
+AUDIT_EXCEPTIONS = {"CVE-2026-137940": ("pillow", "13.0.0")}
+
+#: The only entry point into the code each exception lives in.
+EXCEPTION_ENTRY_POINTS = {"CVE-2026-137940": "ImageMath"}
+
+
+def test_the_workflows_ignore_exactly_the_reviewed_advisories() -> None:
+    """An audit exception is a decision, not a flag added to get a pipeline green.
+
+    Every workflow file is read, in every spelling, so the claim is about the
+    workflows and not about the pattern looking for it. The blocking step and the
+    weekly job must carry the same set: they audit different things (the installed
+    environment and the pinned list), but an exception is about one advisory, so it
+    is the same in both or one of them is not saying what it seems to say.
+    """
+    workflows = REPO / ".github" / "workflows"
+    seen = {path.name: _ignored_vulns(path) for path in sorted(workflows.glob("*.yml"))}
+    opaque = sorted(name for name, (_, unreadable) in seen.items() if unreadable)
+    assert opaque == [], f"这些工作流里有读不出编号的豁免：{opaque}"
+    ignored = {vuln for ids, _ in seen.values() for vuln in ids}
+    assert ignored == set(AUDIT_EXCEPTIONS)
+    assert seen["ci.yml"][0] == seen["audit.yml"][0]
+
+
+def test_an_ignored_advisory_cannot_be_reached() -> None:
+    """The reason each exception stands is that nothing here runs the affected code.
+
+    A module that starts using the entry point makes that untrue, so the exception has
+    to be looked at again — before that module merges, not after an incident. The scan
+    is a plain substring over every Python file outside ``tests``, comments included
+    (the same convention as the ``request.url`` gate): a mention is cheap to reword,
+    and a scan that parses imports misses the aliases. It is a guard against an
+    ordinary import slipping in, not against code written to hide one — someone who
+    can write that here has no need of this advisory.
+    """
+    entry_points = tuple(EXCEPTION_ENTRY_POINTS.values())
+    offenders: list[str] = []
+    for root in (REPO / "src", REPO / "scripts", REPO / "examples"):
+        for path in sorted(root.rglob("*.py")):
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            for number, line in enumerate(lines, 1):
+                if any(entry in line for entry in entry_points):
+                    offenders.append(f"{path.relative_to(REPO)}:{number}")
+    assert offenders == [], offenders
+
+
+def test_an_exception_is_dropped_once_the_pin_moves() -> None:
+    """Each exception exists because there was no fixed release to move to.
+
+    The table records the last version the advisory affects. A pin that leaves it means
+    the dependency was upgraded, so the ignore is now only hiding the audit.
+    """
+    for vuln, (package, last_affected) in AUDIT_EXCEPTIONS.items():
+        pin = _pinned(package)
+        assert pin == last_affected, (
+            f"{package} 的钉住版本从 {last_affected} 变成了 {pin}：高于它则已含 {vuln} 的修复，"
+            "请从 ci.yml 与 audit.yml 删掉 --ignore-vuln 并删掉本表这一项；"
+            "否则依赖仍受影响，例外继续成立，只需更新本表里的版本"
+        )

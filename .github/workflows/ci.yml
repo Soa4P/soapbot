@@ -92,9 +92,17 @@ jobs:
         # in CI, so that "gate" skipped on every run — a check that cannot fail is not a
         # gate, and the project shipped with no dependency scan at all. Measured before
         # making this blocking: the pinned runtime set reports no known advisories.
+        #
+        # One reviewed exception, kept narrow on purpose (CONTRIBUTING.md, 「依赖更新」):
+        # CVE-2026-137940 / GHSA-rr9w-vmjp-9cg9 — Pillow's ImageMath integer divide and
+        # modulo trap on INT32_MIN with a -1 divisor. It covers every release through
+        # 13.0.0 and had no fixed release when published (2026-12-22), so there was
+        # nothing to move to. Nothing in this repository calls ImageMath, the only way
+        # into that code. tests/test_requirements_lock.py pins both halves: that no
+        # module starts using it, and that the pin leaving 13.0.0 ends the exception.
         run: |
           python -m pip install --quiet pip-audit
-          python -m pip_audit --progress-spinner off
+          python -m pip_audit --progress-spinner off --ignore-vuln CVE-2026-137940
 
       - name: Dependency manifests agree
         run: python scripts/check_deps.py
