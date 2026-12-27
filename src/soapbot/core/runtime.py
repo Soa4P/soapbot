@@ -11,6 +11,7 @@ tests without booting FastAPI.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import logging
 import time
@@ -184,6 +185,17 @@ class BotRuntime:
         does not exist — the runner only fires on sessions past the idle window.
         """
         self._unsubscribers: list[Any] = []
+        self._inflight: set[asyncio.Task[Any]] = set()
+        """Child tasks currently running :meth:`dispatch`.
+
+        Each dispatch runs in its own task so cancelling a timed-out dispatch stops only
+        that handler, not an enclosing HTTP request task that also has a response and
+        audit entry to write. ``drain`` waits for these before resources close; a
+        handler slower than the drain timeout is cancelled and awaited instead of being
+        left to resume against a closed database / HTTP pool.
+        """
+        self._subscribed: set[str] = set()
+        """Adapter names whose event subscription is currently installed."""
         self._running = False
         self.metrics: dict[str, Any] = {
             "inbound": 0,
@@ -208,10 +220,20 @@ class BotRuntime:
         self.adapters[adapter.meta.name] = adapter
         unsub = adapter.on_event(self._on_event)
         self._unsubscribers.append(unsub)
+        self._subscribed.add(adapter.meta.name)
 
     async def start(self) -> None:
         self._running = True
         self.metrics["started_at"] = time.time()
+        # A runtime stopped and started again lost its event subscriptions (stop()
+        # clears them) while keeping its adapters: re-subscribe, or the restarted bot
+        # receives nothing. Tracked per adapter so an adapter added while stopped does
+        # not make start() believe every other adapter is still subscribed.
+        for adapter in self.adapters.values():
+            if adapter.meta.name in self._subscribed:
+                continue
+            self._unsubscribers.append(adapter.on_event(self._on_event))
+            self._subscribed.add(adapter.meta.name)
         # The durable trace sink starts before any adapter, so the retention pass runs
         # at boot (a deployment that was down for months shrinks its table once) and
         # no message can be processed before there is somewhere to enqueue it.
@@ -260,6 +282,42 @@ class BotRuntime:
                 await self.passive.drain(timeout=timeout)
             except Exception as exc:  # pragma: no cover
                 logger.warning("passive observer drain failed: %s", exc)
+        # Direct callers of dispatch() (the web talk endpoint, a plugin command's runtime
+        # send) are not adapter handler tasks, so adapter.drain_handlers never saw them.
+        # Wait for every in-flight dispatch; whatever is still running after the timeout
+        # is cancelled and awaited, so it cannot resume after the database and HTTP pool
+        # have been closed.
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        while True:
+            current = asyncio.current_task()
+            pending = [
+                task for task in self._inflight if task is not current and not task.done()
+            ]
+            if not pending:
+                return
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                # Cancel only the dispatch child tasks and wait for them with a bounded
+                # grace period: a handler that swallows CancelledError must not hang
+                # shutdown forever. Re-read once to catch work spawned while cancelling.
+                for task in pending:
+                    task.cancel()
+                _, still = await asyncio.wait(pending, timeout=1.0)
+                late = [
+                    task
+                    for task in self._inflight
+                    if task is not asyncio.current_task() and not task.done()
+                ]
+                for task in late:
+                    task.cancel()
+                if still or late:
+                    logger.warning(
+                        "runtime drain timed out with %d dispatch task(s) still running",
+                        len(still) + len(late),
+                    )
+                return
+            await asyncio.wait(pending, timeout=remaining)
 
     async def stop(self) -> None:
         self._running = False
@@ -283,6 +341,15 @@ class BotRuntime:
             with contextlib.suppress(Exception):
                 unsub()
         self._unsubscribers.clear()
+        self._subscribed.clear()
+        # The notifier subscribes to the process-global approval bus; without this the
+        # old notifier (and through it this runtime, its database and adapters) stayed
+        # referenced after shutdown and received later approval events.
+        notifier = getattr(self, "approval_notifier", None)
+        if notifier is not None:
+            with contextlib.suppress(Exception):
+                notifier.stop()
+            self.approval_notifier = None
 
     # ------------------------------------------------------------------ dispatch
     async def _on_event(self, event: IncomingMessage) -> None:
@@ -325,6 +392,26 @@ class BotRuntime:
         await self.dispatch(event)
 
     async def dispatch(self, event: IncomingMessage) -> PipelineContext | None:
+        """Run one message in its own task, tracked so ``drain`` can cancel just it."""
+        task = asyncio.create_task(self._dispatch(event))
+        self._inflight.add(task)
+        try:
+            return await task
+        except asyncio.CancelledError:
+            # A handler task cancelled by its adapter/drain must take the child down
+            # with it. Cancelling only the outer wrapper used to leave the child
+            # running untracked after finally discarded it. Keep it in _inflight until
+            # it is actually done so a later drain can still see it.
+            if not task.done():
+                task.cancel()
+                with contextlib.suppress(Exception):
+                    await asyncio.wait({task}, timeout=1.0)
+            raise
+        finally:
+            if task.done():
+                self._inflight.discard(task)
+
+    async def _dispatch(self, event: IncomingMessage) -> PipelineContext | None:
         """Run one message through the pipeline and its observers. Returns the context.
 
         Split out of ``_on_event`` so a caller that already has an event — a test, the
@@ -343,7 +430,7 @@ class BotRuntime:
             mapped = await self.session_mapper(event)
             if mapped:
                 event.session_key_override = mapped
-        async with self.locks.get(event.session_key):
+        async with self.locks.hold(event.session_key):
             ctx = PipelineContext(event=event, adapter=adapter, locale=self.locale)
             try:
                 await self.pipeline.run(ctx)

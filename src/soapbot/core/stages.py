@@ -10,6 +10,7 @@ import logging
 import re
 import time
 from collections import OrderedDict
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from soapbot.config import settings
@@ -202,6 +203,22 @@ class WakePolicy:
     """When True, only the leading token is checked (cheaper, stricter)."""
     require_at_in_group: bool = True
     """When True, a group message needs an ``at`` segment OR a wake word."""
+    # Appended after the original positional fields so existing WakePolicy(words, True)
+    # callers keep meaning prefix_only, not a truthy provider.
+    wake_words_provider: Callable[[], list[str]] | None = None
+    """Optional live source (persona store): a wake word saved through the panel must
+    take effect without a restart, so the stage asks for the current list per message."""
+
+    def current_wake_words(self) -> list[str]:
+        if self.wake_words_provider is not None:
+            try:
+                words = self.wake_words_provider()
+                if words and isinstance(words, list) and all(isinstance(word, str) for word in words):
+                    return words
+                logger.warning("wake word provider returned an empty/invalid list; using static words")
+            except Exception as exc:
+                logger.warning("wake word provider failed; using static words: %s", exc)
+        return self.wake_words
 
     def is_woken(self, ctx: PipelineContext) -> tuple[bool, str]:
         event = ctx.event
@@ -214,7 +231,7 @@ class WakePolicy:
                     return True, "at"
 
         text = event.text.lower()
-        for word in self.wake_words:
+        for word in self.current_wake_words():
             w = word.lower()
             if not w:
                 continue
@@ -370,8 +387,25 @@ class StripWakeWordStage(Stage):
 
     name = "strip_wake"
 
-    def __init__(self, wake_words: list[str] | None = None) -> None:
+    def __init__(
+        self,
+        wake_words: list[str] | None = None,
+        *,
+        provider: Callable[[], list[str]] | None = None,
+    ) -> None:
         self.wake_words = wake_words or []
+        self._provider = provider
+
+    def _current(self) -> list[str]:
+        if self._provider is not None:
+            try:
+                words = self._provider()
+                if words and isinstance(words, list) and all(isinstance(word, str) for word in words):
+                    return words
+                logger.warning("wake word provider returned an empty/invalid list; using static words")
+            except Exception as exc:
+                logger.warning("wake word provider failed; using static words: %s", exc)
+        return self.wake_words
 
     async def run(self, ctx: PipelineContext) -> StageResult:
         cleaned: list[MessageSegment] = []
@@ -392,7 +426,7 @@ class StripWakeWordStage(Stage):
                 # command silently stops working while the rest of the bot looks
                 # fine. (It surfaces only as an empty reply, which reads like a
                 # model failure, not a configuration one.)
-                for word in self.wake_words:
+                for word in self._current():
                     if not word or word in _COMMAND_PREFIXES:
                         continue
                     if text.lower().startswith(word.lower()):

@@ -4,7 +4,7 @@
 > 它记录的是「内核扎实但仓库为零提交」那一刻的状态，删掉会让之后的人无法判断
 > 哪些问题是曾经存在过的。
 
-**当前状态**：可 clone、可安装、可运行、可升级；本机（Windows）`3353 passed, 31 skipped`；
+**当前状态**：可 clone、可安装、可运行、可升级；本机（Windows）`3366 passed, 31 skipped`；
 CI 各平台的 skip 数不同（平台专用用例），总数以本机为准，job 日志里是各平台自己的数字；CI 六个
 必需检查全绿（`backend` 两个平台、`frontend`、`desktop`、`package`、`review`），另有两个
 按需 job：`desktop-bundle`（`workflow_dispatch`）出 Windows 安装包；**发布不在 CI**——更新签名私钥不进 CI，发版在本机签名后手工 `gh release create`（见 `docs/desktop-signing.md` §六）。
@@ -207,7 +207,7 @@ DNS 解析走 `loop.getaddrinfo`，不是同步的 `socket.getaddrinfo`：后者
 | **面板内编辑 MCP 服务器** | **本轮新增** | `tests/test_mcp_write.py`（18 项）+ `test_mcp_config_api.py`（14 项）；浏览器实测「新增→diff→确认→写入→落盘」 |
 | **语音（转写 + 合成）** | **本轮新增（后端）** | `tests/test_voice.py`（33 项） |
 | **多语言（对外文案 + 面板全 13 页）** | **已完成** | 后端 `tests/test_i18n.py`（20 项）、面板 `test_webui_i18n.py`（8 项）；12 个管理页浏览器逐页实测中英双向切换，第 13 页存档由 `test_webui_i18n.py` 保证键齐全与「模板无中文残留」，**未做浏览器实测** |
-| **系统设置页（12 页）** | **已完成** | `tests/test_settings_api.py`（20 项，含 S-AIM-08 的 MCP 错误脱敏）；浏览器实测保存→重启→生效 |
+| **系统设置页（12 页）** | **已完成** | `tests/test_settings_api.py`（21 项，含 S-AIM-08 的 MCP 错误脱敏）；浏览器实测保存→重启→生效 |
 | **多用户账号 + 只读聊天存档（13 页）** | **本轮新增（后端 + 网页 + 手机骨架）** | `tests/test_accounts.py`（17 项）、`test_accounts_api.py`（13 项）、`test_chat_api.py`（12 项）；`npm run verify` 全绿并重建 `dist`；**未做浏览器实测与 Flutter 真机构建**，见 [chat-archive.md](chat-archive.md) |
 | **外部仓库分析与去 AI 味规范** | **本轮新增（文档 / 工具）** | `tests/test_ai_flavor_check.py`（7 项）；两处链接拼写纠正由 GitHub API 核实，`dsh-longing` 适配为只读 `warmth-observer` 示例插件。**`Fangi8` 仍 404，待用户提供正确地址**；`ai_flavor_scan.py` 是可选自查工具，不进 CI |
 | **人格卡自主字段 / 温度 / WBI 字幕** | **本轮新增** | `tests/test_persona_autonomy_warmth.py`（17 项）；修好回滚丢 `extra` 的旧缺陷。挑音色管线已实现（voice/picker.py，候选表+缓存+回退，#55）；字幕已做六条真实视频实测（aid/cid 修复，#59） |
@@ -259,7 +259,7 @@ DNS 解析走 `loop.getaddrinfo`，不是同步的 `socket.getaddrinfo`：后者
 ## 五、如何自行验证
 
 ```bash
-python -m pytest -q                 # 本机 Windows：3353 passed, 31 skipped（CI 数字随平台 skip 不同）
+python -m pytest -q                 # 本机 Windows：3366 passed, 31 skipped（CI 数字随平台 skip 不同）
 python -m ruff check src tests
 python scripts/check_deploy.py      # 静态检查，0 阻断
 python scripts/check_contrast.py    # 配色对比度

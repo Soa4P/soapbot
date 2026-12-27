@@ -193,7 +193,13 @@ def build_pipeline(
     discarded as a duplicate even though the first copy was never processed.
     """
     policy = access or AccessPolicy()
-    default_wake = wake or WakePolicy(wake_words=_collect_wake_words(personas))
+    # Wake words are read per message from the live persona store: adding or removing
+    # one through the panel must take effect without a restart (the stage instance
+    # outlives the save, so a list snapshot froze the policy at build time).
+    default_wake = wake or WakePolicy(
+        wake_words=_collect_wake_words(personas),
+        wake_words_provider=lambda: _collect_wake_words(personas),
+    )
     audit_log = audit or get_audit_log()
     principal_resolver = resolver or PrincipalResolver()
     pipeline = Pipeline()
@@ -210,7 +216,12 @@ def build_pipeline(
     # an un-mentioned message in a collected group still has to be archived. The turn
     # is stopped by ``SkipReplyStage`` immediately after that archive step.
     pipeline.add(WakeStage(default_wake))
-    pipeline.add(StripWakeWordStage(wake_words=default_wake.wake_words))
+    pipeline.add(
+        StripWakeWordStage(
+            wake_words=default_wake.wake_words,
+            provider=default_wake.wake_words_provider,
+        )
+    )
     pipeline.add(SanitizeStage())
 
     # --- content screening, before anything is stored or sent to a model ---

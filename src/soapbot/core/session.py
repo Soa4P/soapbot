@@ -11,17 +11,51 @@ Two separate concerns, deliberately split:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
-from collections import defaultdict
+from collections.abc import AsyncIterator
 from typing import Any
 
 
 class SessionLockManager:
+    """Per-session locks that do not outlive their last user.
+
+    A plain ``defaultdict(asyncio.Lock)`` keeps one object per session key ever seen,
+    forever: a long-running bot sees churned private users and groups and the map grows
+    for the lifetime of the process. ``hold()`` reference-counts the lock it hands out
+    and drops it when the last waiter has left, so a session's lock exists only while
+    someone is using (or waiting on) it — and a waiter already queued cannot be split
+    from a newcomer by a deletion in between.
+    """
+
     def __init__(self) -> None:
-        self._locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+        self._locks: dict[str, asyncio.Lock] = {}
+        self._users: dict[str, int] = {}
 
     def get(self, session_key: str) -> asyncio.Lock:
-        return self._locks[session_key]
+        lock = self._locks.get(session_key)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._locks[session_key] = lock
+        return lock
+
+    @contextlib.asynccontextmanager
+    async def hold(self, session_key: str) -> AsyncIterator[None]:
+        lock = self.get(session_key)
+        self._users[session_key] = self._users.get(session_key, 0) + 1
+        try:
+            async with lock:
+                yield
+        finally:
+            remaining = self._users.get(session_key, 1) - 1
+            if remaining <= 0:
+                self._users.pop(session_key, None)
+                # Only when nobody is waiting: everyone inside `hold` already
+                # incremented `_users`, so zero means no queued waiter holds this object.
+                if self._locks.get(session_key) is lock and not lock.locked():
+                    self._locks.pop(session_key, None)
+            else:
+                self._users[session_key] = remaining
 
     def is_locked(self, session_key: str) -> bool:
         lock = self._locks.get(session_key)

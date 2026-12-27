@@ -349,7 +349,7 @@ async def write_authority(
     }
     path = _env_path()
     try:
-        config_write.write_env_updates(path, updates)
+        await config_write.write_env_updates_async(path, updates)
     except OSError as exc:
         raise HTTPException(status_code=500, detail=t("api.write_failed", locale)) from exc
 
@@ -439,7 +439,7 @@ async def write_group_scope(
     }
     path = _env_path()
     try:
-        config_write.write_env_updates(path, updates)
+        await config_write.write_env_updates_async(path, updates)
     except OSError as exc:
         raise HTTPException(status_code=500, detail=t("api.write_failed", locale)) from exc
 

@@ -255,6 +255,12 @@ class PluginLoader:
 
         self.session_ledger = SessionLedger()
         self._loaded: dict[str, LoadedPlugin] = {}
+        # Per-plugin lifecycle locks: load/unload/reload all await slow work (blocklist
+        # refresh, integrity hashing, worker handshake) between checking `_loaded` and
+        # mutating it. Without serialisation two concurrent /load requests both passed
+        # the pre-check and ran setup twice; per-plugin means one slow plugin does not
+        # block another plugin's lifecycle calls.
+        self._lifecycle_locks: dict[str, asyncio.Lock] = {}
         #: Plugins whose unload was scheduled by :meth:`revoke` (kept so tests and the
         #: audit detail can tell "revoked and stopped" from "revoked, still loaded").
         self._pending_unloads: set[str] = set()
@@ -872,7 +878,19 @@ class PluginLoader:
             return ""
         return blocked.get(key, "")
 
+    def _lifecycle_lock_for(self, name: str) -> asyncio.Lock:
+        lock = self._lifecycle_locks.get(name)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._lifecycle_locks[name] = lock
+        return lock
+
     async def load(self, name: str, *, force: bool = False) -> LoadedPlugin:
+        """Load one plugin; serialised per plugin with unload/reload."""
+        async with self._lifecycle_lock_for(name):
+            return await self._load(name, force=force)
+
+    async def _load(self, name: str, *, force: bool = False) -> LoadedPlugin:
         """Load one plugin by name. Explicit; never triggered by discovery."""
         from soapbot.plugins.supervisor import _running_as_windows_system
 
@@ -1029,7 +1047,7 @@ class PluginLoader:
             except PluginLoadError:
                 # The worker already imported the code; stopping it is the only
                 # correct response to "what ran is not what was approved".
-                await self.unload(name)
+                await self._unload(name)
                 raise
             self._attest(name, directory, manifest, integrity, isolated=True)
             return loaded
@@ -1482,6 +1500,11 @@ class PluginLoader:
 
     # ------------------------------------------------------------- unloading
     async def unload(self, name: str) -> None:
+        """Unload one plugin; serialised per plugin with load/reload."""
+        async with self._lifecycle_lock_for(name):
+            await self._unload(name)
+
+    async def _unload(self, name: str) -> None:
         """Tear a plugin down and remove every trace of it."""
         loaded = self._loaded.pop(name, None)
         if loaded is None:
@@ -1541,6 +1564,11 @@ class PluginLoader:
 
     # ---------------------------------------------------------------- reload
     async def reload(self, name: str) -> LoadedPlugin:
+        """Hot reload; serialised per plugin with load/unload."""
+        async with self._lifecycle_lock_for(name):
+            return await self._reload(name)
+
+    async def _reload(self, name: str) -> LoadedPlugin:
         """Hot reload: tear down the old instance, then load the new code.
 
         Order is deliberate. Loading first would leave two instances registering
@@ -1555,10 +1583,10 @@ class PluginLoader:
         previous_manifest = None
         if name in self._loaded:
             previous_manifest = self._loaded[name].manifest
-            await self.unload(name)
+            await self._unload(name)
 
         try:
-            loaded = await self.load(name, force=True)
+            loaded = await self._load(name, force=True)
         except PluginLoadError as exc:
             self.audit.record(
                 kind="plugin",

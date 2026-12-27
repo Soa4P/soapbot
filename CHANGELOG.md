@@ -10,6 +10,65 @@
 
 ## [Unreleased]
 
+### 修复：底层架构边界（锁生命周期、停机关闭、事件循环阻塞、事务化知识替换）
+
+一轮只读架构审查（后端）后逐条核实并修复的结构性问题：
+
+- **会话锁随会话永久增长**：`SessionLockManager` 用 `defaultdict(asyncio.Lock)` 为每个出现过的
+  会话键保留一把锁，长期运行的机器人换过多少私聊用户/群就留下多少把。改为 `hold()` 引用计数 +
+  上下文管理器，在最后一个持有者离开后删除锁对象；排队等待者仍与当前持有者严格串行。
+- **停机关闭后仍在跑的 `dispatch`**：`drain()` 只等适配器与观察者，不跟踪正在执行的
+  `dispatch` 任务；慢模型调用会在数据库/适配器关闭后继续写库或发消息。`BotRuntime` 现在登记
+  在途任务，`drain()` 先等在途任务（超时后取消并 gather），随后才释放其余资源。
+- **停机后无法重新启动**：`stop()` 清空订阅者，`start()` 之前再启动不会重新订阅适配器，
+  所有事件静默丢失。`start()` 检测空订阅列表并重新 `on_event` 注册；`stop()` 同时停止并
+  清空 `approval_notifier`。
+- **启动失败留下半初始化的全局资源**：lifespan 只在正常退出时调 `_shutdown()`，启动中途抛错
+  时调度器、适配器、MCP 客户端全部残留。启动改为 `except BaseException` 先清理再重抛。
+- **环境变量写入阻塞事件循环**：配置/安全/管理 API 在 async 处理器里直接调用带线程锁与
+  `flock`/`msvcrt` 的 `write_env_updates`，磁盘慢时整个事件循环停住。新增
+  `write_env_updates_async()` 经 `asyncio.to_thread` 执行，四处调用点全部改用异步包装。
+- **scrypt 哈希占用事件循环，邀请码兑换还在 SQLite 全局写锁内算哈希**：`create_owner`、
+  `authenticate` 与 `redeem_invite` 的密码哈希/校验移到工作线程；兑换邀请码先做只读预检
+  （未知/过期/已用完直接拒绝，避免白算 scrypt），哈希在写事务外完成，写事务内再次校验并消费
+  邀请码（`max_uses` 竞态仍由单写锁串行化）。
+- **知识库替换先删后算嵌入，失败会丢旧文档**：`ingest_document` 原来在事务内删旧行后调用
+  `add_document`，嵌入阶段被取消/失败时旧文档已经没了。改为先在事务外分块与嵌入，再在单个
+  写事务里检查是否存在、删除旧行并插入新块；被取消时旧内容完整保留，替换后触发 WAL
+  checkpoint；`_run_checkpoint` 读取实际结果并在 `busy != 0` 时告警（此前吞掉了不完整结果）。
+- **MCP 生命周期竞态与自死锁**：`McpClient.close()` 与 `_abort_handshake()` 都可能持有内部锁，
+  握手失败路径在持有锁时重入 `close()` 会死锁（实测测试挂起）。拆出 `_close_locked()` 供内部
+  调用；`McpManager` 增加 `_lifecycle_lock`，`ensure_tools`/`reload`/`close` 串行，重载先更新
+  映射再关闭旧客户端，避免在途调用落到已关闭对象或新客户端被旧重载覆盖。
+- **插件生命周期并发交错**：`PluginLoader` 的 `load`/`unload`/`reload` 无并发守卫，同一插件的
+  两次重载/unload 可交错执行（先卸载后加载、重复注册）。改为按插件名各持一把锁，公共入口加锁、
+  内部递归调用走无锁实现，保持单插件串行而不同插件并行。
+- **唤醒词冻结在管线构建时**：`WakePolicy` 与 `StripWakeWordStage` 只在创建时读一次人设唤醒词，
+  之后修改人设不生效。两者支持 provider 回调，`builder` 传入实时采集函数，策略判断与文本剥离
+  都读取当前唤醒词。
+- **调度器 tick 无法取消且预算清算在插件之后**：`RuntimeScheduler` 新增 `astop()` 取消并等待
+  当前 tick（最多超时，超时会告警），`app._shutdown()` 改用它并保留同步 `shutdown()` 回退；
+  `tick` 拆出 `_run_tick()`，把预算清扫挪到插件 cron 与直播检查之前，避免重插件拖慢后预算
+  任务延后。
+- **按 AI 审查再补**：`WakePolicy.wake_words_provider` 放到字段末尾（保留原位置参数顺序），
+  provider 抛错/返回空列表或非字符串时回退静态词表；`dispatch` 在独立子任务中运行，
+  外层被取消时同步取消子任务（未结束前保留在 `_inflight` 供后续 drain 看到），`drain()`
+  超时只取消该次处理而不是承载 HTTP 响应/审计的外层请求任务，截止前循环重读集合并有界
+  等待取消、仍存活时告警；
+  `start()` 按适配器名追踪订阅，停机后再 `add_adapter()` 不会阻止其余适配器重新订阅；
+  `create_owner` 恢复“已有账号先拒绝”的错误优先级（写事务内仍复验），`authenticate`
+  在 scrypt 前释放池连接；`_format_value` 拒绝 `\r`、`\u2028`、`\u2029`、`\x85` 等
+  `splitlines()` 会切分的全部行分隔符，防止经环境变量写入注入多行；mypy 3.12 下
+  `memory/db.py`、`memory/store.py` 三处新增类型错误清零；lifespan 启动失败清理捕获
+  `BaseException`，避免清理异常掩盖原始启动错误；`write_settings` 按 `Settings(**candidates)`
+  校验后的值格式化写入（JSON `12.0`/`True` 不再落成下次启动不可解析的 `12.0`/`true`）。
+- **测试**：新增 `tests/test_architecture_fixes.py` 12 项（会话锁释放与排队串行、`drain` 取消
+  超时在途任务、重启重新订阅适配器、`stop` 停止通知器、环境变量写入经工作线程、邀请兑换哈希
+  不在写锁内、密码哈希/校验不在事件循环线程、取消嵌入保留旧知识文档、唤醒词 provider 实时
+  生效且失败回退、环境变量值拒绝全部行分隔符）；`tests/test_settings_api.py` 新增 1 项
+  （规范化后的整数值写入文件）；全量 **3366 passed / 31 skipped**（本机 Windows 口径），
+  `ruff check` 通过、mypy 维护基线 80 条不变。**未做浏览器与真机 E2E。**
+
 ### 修复：面板逻辑漏洞（登录 401 弹框、身份纪元绑定丢失、切换会话丢文本、草稿与流重连）
 
 一轮只读交叉审查（前端）后逐条核实并修复的几处逻辑问题：

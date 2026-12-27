@@ -474,7 +474,7 @@ async def write_persona_binding(
     value = ",".join(pairs)
     path = _env_path()
     try:
-        config_write.write_env_updates(path, {"SOAPBOT_GROUP_PERSONAS": value})
+        await config_write.write_env_updates_async(path, {"SOAPBOT_GROUP_PERSONAS": value})
     except OSError as exc:
         raise HTTPException(status_code=500, detail=t("api.write_failed", locale)) from exc
 
