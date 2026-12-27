@@ -12,6 +12,7 @@
  */
 
 import { locale, t } from '@/i18n'
+import { sessionChanged } from '@/lib/identity'
 
 /** Long enough for a slow provider probe (the server gives up at 15–20 s), short enough
  * that a restarting panel does not leave a button spinning. */
@@ -21,6 +22,31 @@ const CSRF_COOKIE = 'soapbot_csrf'
 const MUTATING = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
 
 export const UNAUTHORIZED_EVENT = 'soapbot:unauthorized'
+
+/**
+ * A login, a registration or a logout was just answered. `detail.signedOut` says which:
+ * the session cookie now belongs to another identity, or to nobody. The shell reads the
+ * session again, so what it holds about the signed-in account is never a stale one.
+ */
+export const SESSION_CHANGED_EVENT = 'soapbot:session-changed'
+
+/**
+ * The requests whose answer sets or clears the session cookie — the same endpoints
+ * ``api/auth.py`` and ``api/accounts.py`` answer with ``_set_session`` or
+ * ``_clear_session`` — and whether that answer ends the session. Every page is kept
+ * alive per identity (``lib/identity.ts``), and this is where the identity changes
+ * from under them, whatever view sent the request: the chat sign-in page does not go
+ * through the auth store at all. ``/api/auth/refresh`` also sets a cookie, but for the
+ * same account; it is not a change of identity.
+ */
+const SESSION_PATHS = new Map<string, boolean>([
+  ['/api/auth/login', false],
+  ['/api/auth/logout', true],
+  ['/api/auth/revoke-all', true],
+  ['/api/accounts/owner', false],
+  ['/api/accounts/register', false],
+  ['/api/accounts/login', false],
+])
 
 /** The CSRF cookie is deliberately readable; the session cookie is not. */
 function csrfToken(): string {
@@ -101,6 +127,15 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
       detail = detail || `HTTP ${response.status}`
     }
     throw new ApiError(response.status, detail)
+  }
+
+  const signedOut =
+    (init.method ?? 'GET').toUpperCase() === 'POST' ? SESSION_PATHS.get(path) : undefined
+  if (signedOut !== undefined) {
+    // Before the caller gets its answer: the chat sign-in page navigates on success,
+    // and the page it lands on must already be the new session's.
+    sessionChanged()
+    window.dispatchEvent(new CustomEvent(SESSION_CHANGED_EVENT, { detail: { signedOut } }))
   }
 
   if (response.status === 204) return undefined as T

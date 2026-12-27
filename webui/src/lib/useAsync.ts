@@ -1,6 +1,7 @@
 import { onMounted, onUnmounted, ref, watch } from 'vue'
 
 import { ApiError } from '@/api/client'
+import { identityEpoch, onIdentityChange } from '@/lib/identity'
 import { refreshTick } from '@/lib/refresh'
 
 /**
@@ -14,9 +15,19 @@ import { refreshTick } from '@/lib/refresh'
  * re-fetch on mount with nothing shown in between, so 01→09 and back always cost two
  * round trips and two blank frames. Cached data is painted immediately and refreshed
  * in the background, so the page is never both stale *and* empty.
+ *
+ * An entry belongs to the identity that asked for it. The cache is shared by every
+ * page in the tab, so without that it was also shared between two accounts signing in
+ * on the same browser profile: the next account's overview painted the previous one's
+ * providers for as long as the entry lived. Entries are stamped with the identity
+ * epoch their request set out under, dropped on a change of identity, and never
+ * served to a later one. An answer that lands *after* the change describes the
+ * previous session, so it is neither applied nor cached.
  */
 const CACHE_TTL_MS = 15_000
-const cache = new Map<string, { at: number; data: unknown }>()
+const cache = new Map<string, { at: number; epoch: number; data: unknown }>()
+
+onIdentityChange(() => cache.clear())
 
 /** Drop everything; used by the global refresh button, which means "really reload". */
 export function clearAsyncCache(): void {
@@ -60,6 +71,13 @@ export function useAsync<T>(loader: () => Promise<T>, cacheKey?: string) {
   async function reload(): Promise<void> {
     if (disposed) return
     const mine = ++seq
+    // The identity this request set out under. An answer that lands after the session
+    // changed belongs to the page that asked, not to the next account's copy of it.
+    const epoch = identityEpoch.value
+    // Gone with its identity, too. The kept-alive pages are unmounted on a change
+    // (`AppShell` keys them by the epoch), so this is for a consumer that outlives
+    // one: it keeps what it had rather than take an answer about the previous session.
+    const stale = () => disposed || mine !== seq || epoch !== identityEpoch.value
     loading.value = true
     // A previous failure must not stay on screen while its replacement is loading;
     // the result of the new request is the only thing that can clear it otherwise.
@@ -67,14 +85,14 @@ export function useAsync<T>(loader: () => Promise<T>, cacheKey?: string) {
     errorStatus.value = 0
     try {
       const result = await loader()
-      if (disposed || mine !== seq) return
+      if (stale()) return
       data.value = result
-      if (cacheKey) cache.set(cacheKey, { at: Date.now(), data: result })
+      if (cacheKey) cache.set(cacheKey, { at: Date.now(), epoch, data: result })
     } catch (err) {
       // The failure path needs the same guard as the success path. A stale rejection
       // overwriting a fresh success is the worse of the two bugs: the page shows correct
       // data with a red banner, and the operator reports the data as wrong.
-      if (disposed || mine !== seq) return
+      if (stale()) return
       error.value = err instanceof ApiError ? err.message : String(err)
       errorStatus.value = err instanceof ApiError ? err.status : 0
     } finally {
@@ -86,7 +104,7 @@ export function useAsync<T>(loader: () => Promise<T>, cacheKey?: string) {
 
   onMounted(() => {
     const hit = cacheKey ? cache.get(cacheKey) : undefined
-    if (hit && Date.now() - hit.at < CACHE_TTL_MS) {
+    if (hit && hit.epoch === identityEpoch.value && Date.now() - hit.at < CACHE_TTL_MS) {
       // Show what we have, then confirm it. Marking ``loading`` while content is
       // already visible would reintroduce the skeleton on every page switch.
       data.value = hit.data as T

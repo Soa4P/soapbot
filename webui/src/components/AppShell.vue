@@ -2,10 +2,11 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { RouterLink, RouterView, useRoute } from 'vue-router'
 
-import { UNAUTHORIZED_EVENT } from '@/api/client'
+import { SESSION_CHANGED_EVENT, UNAUTHORIZED_EVENT } from '@/api/client'
 import LoginDialog from '@/components/LoginDialog.vue'
 import PageIntro from '@/components/PageIntro.vue'
 import { t } from '@/i18n'
+import { useIdentityEpoch } from '@/lib/identity'
 import { bumpRefresh } from '@/lib/refresh'
 import { uptime as fmtUptime } from '@/lib/format'
 import { usePolling } from '@/lib/polling'
@@ -96,10 +97,30 @@ function onUnauthorized(): void {
   void auth.handleUnauthorized()
 }
 
+// A login or a logout was answered somewhere in the app — by this store's dialog, or
+// by the chat sign-in page, which never talks to it. What the store holds about the
+// session is stale until it asks again; the header's pill and the role gates read it.
+function onSessionChanged(event: Event): void {
+  // An announcement without a detail is still a change of session; only the "which
+  // way" is lost, and that is answered the safe way: as a sign-in.
+  const { signedOut } = (event as CustomEvent<{ signedOut?: boolean } | null>).detail ?? {}
+  void auth.sessionAnswered(signedOut === true)
+}
+
+/**
+ * The identity the kept-alive pages below were built under. Its value is the key of
+ * the page tree: every change of it (a sign-in, a sign-out, another account on the
+ * same browser profile, a new role) unmounts every cached page, and what the next
+ * account sees is what the next account's session loads. Why that has to be here and
+ * not in each page: ``lib/identity.ts``.
+ */
+const identityEpoch = useIdentityEpoch(() => auth.status)
+
 onMounted(() => {
   void loadHealth()
   void auth.refresh()
   window.addEventListener(UNAUTHORIZED_EVENT, onUnauthorized)
+  window.addEventListener(SESSION_CHANGED_EVENT, onSessionChanged)
 })
 
 // 60 s, not 20: this is a process-alive indicator, not a live counter, and it is the one
@@ -108,6 +129,7 @@ usePolling(loadHealth, 60_000)
 
 onBeforeUnmount(() => {
   window.removeEventListener(UNAUTHORIZED_EVENT, onUnauthorized)
+  window.removeEventListener(SESSION_CHANGED_EVENT, onSessionChanged)
 })
 </script>
 
@@ -175,9 +197,11 @@ onBeforeUnmount(() => {
         <!-- KeepAlive: 十五个面板页切换时不再整页重挂载——状态与滚动位置保留，
              useAsync 的缓存让回访页面零请求渲染。离开页面只触发 deactivated，所以
              带定时器的页面一律用 usePolling / onReactivated 配对停与续；
-             polling.spec.ts 的结构门禁盯住自己 setInterval 的视图。 -->
+             polling.spec.ts 的结构门禁盯住自己 setInterval 的视图。
+             :key 绑定登录身份（lib/identity.ts）：换账号、登出或角色变化时整棵
+             缓存页重建，上一个账号的聊天记录、草稿与面板数据不会留给下一个账号。 -->
         <RouterView v-slot="{ Component }">
-          <KeepAlive>
+          <KeepAlive :key="identityEpoch">
             <component :is="Component" />
           </KeepAlive>
         </RouterView>
