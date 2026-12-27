@@ -849,6 +849,11 @@ class SafetyStage(Stage):
             ctx.extras["reply_truncated"] = True
 
         if not text:
+            # A reply that was only whitespace/invisible characters is no reply. Clear
+            # it too: callers test `ctx.model_reply` for truthiness, and the original
+            # "   " is truthy — the chat endpoint answered 200 with blank text instead
+            # of treating this as a halted turn.
+            ctx.model_reply = ""
             return StageResult(halt=True, reason="empty_after_safety")
 
         ctx.model_reply = text

@@ -96,7 +96,12 @@ def token_matches(presented: Any, expected: Any) -> bool:
     """Constant-time comparison; an empty expected token authorises nothing."""
     if not presented or not expected:
         return False
-    return hmac.compare_digest(str(presented), str(expected))
+    # Compared as UTF-8 bytes: ``hmac.compare_digest`` refuses str values that are not
+    # ASCII-only (raises TypeError), so a non-ASCII credential crashed the check
+    # instead of simply mismatching.
+    return hmac.compare_digest(
+        str(presented).encode("utf-8"), str(expected).encode("utf-8")
+    )
 
 
 def request_authorized(

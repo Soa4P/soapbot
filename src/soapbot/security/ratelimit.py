@@ -80,6 +80,30 @@ class SlidingWindowLimiter:
         bucket.append(ts)
         return LimitResult(allowed=True, remaining=self.limit - len(bucket))
 
+    def peek(self, key: str, *, now: float | None = None) -> LimitResult:
+        """Whether `key` is already over its limit, **without recording a hit**.
+
+        For callers that ask "is this actor in a denial burst right now" on every
+        message and record a hit only when a denial actually happens (``GuardStage``).
+        Calling :meth:`check` there counted every ordinary message against the denial
+        budget: nine messages inside one window tripped an enumeration lockout on a
+        perfectly normal conversation.
+        """
+        ts = time.time() if now is None else now
+        bucket = self._hits.get(key)
+        if bucket is None:
+            return LimitResult(allowed=True, remaining=self.limit)
+        # Recency order is what eviction reads; peeking counts as use too, or a hot key
+        # that only gets peeked would age out and hand itself a fresh budget.
+        self._hits.move_to_end(key)
+        cutoff = ts - self.window
+        while bucket and bucket[0] < cutoff:
+            bucket.popleft()
+        if len(bucket) >= self.limit:
+            retry_after = max(0.0, self.window - (ts - bucket[0]))
+            return LimitResult(allowed=False, remaining=0, retry_after=retry_after)
+        return LimitResult(allowed=True, remaining=self.limit - len(bucket))
+
     def _evict(self, now: float) -> None:
         """Make room for one new key: prune stale ones, then drop the least recent.
 

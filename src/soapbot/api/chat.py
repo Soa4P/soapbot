@@ -117,6 +117,16 @@ async def sessions(
         rows = await memory.list_sessions(
             limit=200, session_keys=await list_memberships(memory.db, account.id)
         )
+    # A granted web conversation with no messages yet is not in the aggregate (it reads
+    # the messages table), and the clients only open a session that is listed here —
+    # without this row a freshly granted member could never send the first message.
+    talk_key = web_session_key(account.id)
+    if (
+        getattr(settings, "chat_talk_enabled", False)
+        and await has_access(memory.db, account, talk_key)
+        and not any(row["session_key"] == talk_key for row in rows)
+    ):
+        rows.append({"session_key": talk_key, "message_count": 0, "last_at": 0})
     return {"sessions": rows, "scope": "all" if account.is_owner else "member"}
 
 
@@ -261,6 +271,14 @@ async def send_message(
         # The pipeline refused and said nothing (guard, dedup, ...). The reason is a
         # short stable token, not prose: the client maps it, the log keeps the detail.
         reason = (ctx.halt_reason or "refused")[:64]
+        if reason == "model_failed" or reason.startswith("stage_error:"):
+            # An internal failure is not a policy refusal: the user's message was not
+            # refused, the bot failed. Answer 5xx (the clients treat it as "outcome
+            # unknown" and reconcile against the archive) and do not fabricate a
+            # rejected row — that row would be a lie in the archive and would replay to
+            # the model as a refused turn.
+            logger.error("web talk internal failure trace=%s reason=%s", event.trace_id, reason)
+            raise HTTPException(status_code=502, detail="chat turn failed")
         # 被拒也要可见：PersistStage 之前的 halt（guard/dedup/whitelist）不会落用户行，
         # 发送方在时间线里只能看到「凭空消失」。这里补一条 rejected 行——仅限本
         # 已认证的 talk 路径（身份是登录账号，不是平台来的未验证文本），QQ 侧的

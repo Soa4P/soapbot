@@ -125,6 +125,12 @@ class PersistReplyStage(Stage):
         self.store = store
 
     async def run(self, ctx: PipelineContext) -> StageResult:
+        # A reply-only group (memory collection off) gets no assistant row either: the
+        # invariant is "not archived", and PersistStage already skipped the user row.
+        # Warmth is skipped with it, the same way PersistStage skips the apology penalty
+        # for a group that is not collected.
+        if not ctx.extras.get("memory_collect", True):
+            return StageResult()
         if not ctx.model_reply:
             return StageResult()
         send_ok = bool(ctx.extras.get("send_ok"))
@@ -379,6 +385,10 @@ class MemoryWriteStage(Stage):
         self.scene = scene
 
     async def run(self, ctx: PipelineContext) -> StageResult:
+        # A reply-only group (memory collection off) stores no long-term memories
+        # either; the archive skip is not a reason to let a second memory store grow.
+        if not ctx.extras.get("memory_collect", True):
+            return StageResult()
         segments = ctx.extras.get("clean_segments") or ctx.event.segments
         user_text = "".join(
             s.plain() for s in segments if s.type is SegmentType.TEXT

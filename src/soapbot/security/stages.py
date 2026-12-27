@@ -86,6 +86,21 @@ class GuardStage(Stage):
         authenticated = bool(getattr(ctx.event, "transport_authenticated", True))
         principal = self.resolver.resolve(ctx.event, authenticated=authenticated)
         ctx.extras["principal"] = principal
+        # Later stages (AuthorizationStage, `require()` inside command handlers) report
+        # a real permission denial back to this counter through a closure bound to this
+        # message's principal: it can only record that one denial (once per message),
+        # so a later stage or plugin holding the extras cannot push arbitrary principals
+        # into the abuse limiter. (The stage object itself is not exposed.)
+        denial_recorded = False
+
+        def _note_this_denial() -> None:
+            nonlocal denial_recorded
+            if denial_recorded:
+                return
+            denial_recorded = True
+            self.note_denial(principal)
+
+        ctx.extras["_note_denial"] = _note_this_denial
 
         if not authenticated:
             self.audit.record(
@@ -99,8 +114,10 @@ class GuardStage(Stage):
             )
             return self._deny(ctx, principal, "unauthenticated")
 
-        # Abuse gate: a burst of denials means enumeration, not a lost user.
-        limit = self._denials.check(f"{principal.scene}:{principal.user_id}")
+        # Abuse gate: a burst of denials means enumeration, not a lost user. Read the
+        # counter without recording: an ordinary message is not a denial (recording
+        # every message here locked out anyone who sent nine messages in a minute).
+        limit = self._denials.peek(f"{principal.scene}:{principal.user_id}")
         if limit.limited:
             self.audit.record(
                 kind="rate_limit",
@@ -143,6 +160,11 @@ class GuardStage(Stage):
             detail=reason,
             trace_id=ctx.event.trace_id,
         )
+        # This *is* a denial: count it towards the abuse budget. Anonymous/unauthenticated
+        # traffic carries no attributable identity (empty or shared user ids), so counting
+        # it would lump unrelated strangers into one bucket and drown the limiter log.
+        if getattr(principal, "authenticated", True) and principal.role is not Role.ANONYMOUS:
+            self.note_denial(principal)
         return StageResult(halt=True, reason=reason)
 
     def note_denial(self, principal: Principal) -> None:
@@ -252,6 +274,9 @@ class AuthorizationStage(Stage):
         )
         ctx.model_reply = self.notice
         ctx.extras["skip_model"] = True
+        note = ctx.extras.get("_note_denial")
+        if callable(note):
+            note()
         return StageResult()
 
 
@@ -302,6 +327,13 @@ class ModelQuotaStage(Stage):
             # No principal means Guard was not installed. The quota is a cost control,
             # not an authorization gate, so refusing here would be the wrong failure —
             # but it is also the one case where we cannot attribute the call.
+            return StageResult()
+
+        # A turn that will not call the model costs nothing: a free command
+        # (/help …), an injection refusal or an authorization notice sets `skip_model`.
+        # Charging those both burned the quota for commands and, once over it, replaced
+        # the command's own answer with the quota notice.
+        if ctx.extras.get("skip_model"):
             return StageResult()
 
         # Privileged users are exempt: an operator debugging the bot should not be
@@ -379,4 +411,10 @@ def require(
         detail=f"requires {permission} (role={principal.role})",
         trace_id=ctx.event.trace_id,
     )
+    # A permission refusal is the denial a burst is made of: count it for the guard's
+    # abuse budget (before this, nothing in production fed `note_denial`, so the
+    # counter only ever saw ordinary messages).
+    note = ctx.extras.get("_note_denial")
+    if callable(note):
+        note()
     return False, _DENY_NOTICE

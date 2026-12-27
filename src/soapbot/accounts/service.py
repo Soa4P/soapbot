@@ -239,6 +239,10 @@ async def create_invite(
     if max_uses < 1:
         raise AccountError("邀请至少要有 1 次可用次数")
     code = secrets.token_urlsafe(24)
+    # Deduplicated (order kept): repeating a key in the invite would insert two
+    # membership rows on redemption and fail the unique index with a 500, leaving the
+    # invite unspent and every retry failing the same way.
+    keys = list(dict.fromkeys(k.strip() for k in session_keys if k.strip()))
     async with db.write() as session:
         session.add(
             AccountInviteRow(
@@ -249,7 +253,7 @@ async def create_invite(
                 used=0,
                 created_by=created_by,
                 created_at=time.time(),
-                session_keys=",".join(k.strip() for k in session_keys if k.strip()),
+                session_keys=",".join(keys),
             )
         )
     return code
@@ -295,9 +299,13 @@ async def redeem_invite(
         session.add(row)
         await session.flush()
         invite.used += 1
+        # A comma-joined list can repeat a key (older invites, hand-written rows);
+        # inserting the same (account_id, session_key) twice fails the unique index.
+        seen_keys: set[str] = set()
         for key in (invite.session_keys or "").split(","):
             key = key.strip()
-            if key:
+            if key and key not in seen_keys:
+                seen_keys.add(key)
                 session.add(
                     ChatMembershipRow(
                         account_id=row.id,
