@@ -140,4 +140,36 @@ describe('useIdentityEpoch', () => {
     status.value = signedIn('bob')
     expect(epoch.value).toBe(before + 1)
   })
+
+  it('after an answered sign-in as the same account, a later sign-out still starts an epoch', () => {
+    const { status, epoch } = bind(signedIn('alice'))
+
+    sessionChanged()
+    const afterLogin = epoch.value
+
+    // The read that follows names the same account. The epoch was already started
+    // above, so this only re-binds — it must not leave the shell unbound, or the
+    // sign-out below would be swallowed as "never bound yet" and its pages kept.
+    status.value = signedIn('alice')
+    expect(epoch.value).toBe(afterLogin)
+
+    status.value = signedOut()
+    expect(epoch.value).toBe(afterLogin + 1)
+  })
+
+  it('a re-bind mark whose read never landed does not swallow the next real change', () => {
+    vi.useFakeTimers()
+    try {
+      const { status, epoch } = bind(signedIn('alice'))
+      sessionChanged()
+      const afterAnswer = epoch.value
+
+      // No status read lands after the answer; the pending mark must expire.
+      vi.advanceTimersByTime(1_100)
+      status.value = signedIn('bob')
+      expect(epoch.value).toBe(afterAnswer + 1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

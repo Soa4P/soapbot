@@ -82,4 +82,30 @@ describe('requests that change the session', () => {
     expect(identityEpoch.value).toBe(before)
     expect(events).toEqual([{ type: UNAUTHORIZED_EVENT, signedOut: undefined }])
   })
+
+  it('a refused chat sign-in is a form answer, not a session-expired signal', async () => {
+    vi.stubGlobal('fetch', answer(false))
+    const before = identityEpoch.value
+
+    await expect(chatApi.login('alice', 'wrong password')).rejects.toThrow()
+
+    // Its handler would open the panel's bootstrap-token dialog over the chat form.
+    expect(events).toEqual([])
+    expect(identityEpoch.value).toBe(before)
+  })
+
+  it('a refused chat registration raises no session-expired signal either', async () => {
+    vi.stubGlobal('fetch', answer(false))
+    await expect(chatApi.register('bad-invite', 'alice', 'correct horse battery')).rejects.toThrow()
+    expect(events).toEqual([])
+  })
+
+  it('a sign-out of an already-expired session raises no session-expired signal', async () => {
+    vi.stubGlobal('fetch', answer(false))
+
+    await expect(api.logout()).rejects.toThrow()
+
+    // The user asked to leave; opening the login dialog right after is not a reaction.
+    expect(events).toEqual([])
+  })
 })

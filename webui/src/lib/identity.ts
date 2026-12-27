@@ -76,12 +76,12 @@ function nextEpoch(): void {
  * page it lands on must not be the previous account's, even for the moment before
  * the store has read the new session.
  *
- * The shells then forget which identity they were bound to, so the status read that
- * follows the answer only re-binds. That read describes the cookie the rebuilt pages
- * already went out with; a second epoch for it would rebuild them all again. What it
- * cannot cover is the session changing once more *before* that read lands — another
- * tab signing in, a session expiring inside one round trip — which is why the
- * request layer, not the store, is what starts epochs.
+ * The shells then start a new epoch and mark their next status read as a re-bind: the
+ * read that follows the answer describes the cookie the rebuilt pages already went out
+ * with, so it must not start a second epoch. What it cannot cover is the session
+ * changing once more *before* that read lands — another tab signing in, a session
+ * expiring inside one round trip — which is why the request layer, not the store, is
+ * what starts epochs.
  */
 export function sessionChanged(): void {
   for (const rebind of rebinds) rebind()
@@ -99,20 +99,49 @@ export function sessionChanged(): void {
  */
 export function useIdentityEpoch(status: MaybeRefOrGetter<AuthStatus | null>): Ref<number> {
   let bound = toValue(status) === null ? undefined : identityKey(toValue(status))
+  /**
+   * Set by `sessionChanged`: an epoch has already started, and the status read that
+   * follows describes the session the rebuilt pages went out with. So that read must
+   * only bind, even when it names the same identity as before (a re-login as the same
+   * account) — the old code cleared `bound` instead, and a same-identity read then
+   * never re-bound it (the watcher saw no change), so the next real change to
+   * signed-out was swallowed as "still unbound".
+   */
+  let rebindPending = false
+  let rebindTimer: ReturnType<typeof setTimeout> | null = null
+  /**
+   * How long a re-bind mark waits for the status read that follows an answered
+   * request. The read normally lands in milliseconds; if it never lands (the store
+   * read failed, or a newer read superseded it), the mark must not stay set — a later
+   * real change would otherwise be consumed as "just re-binding" and skip its epoch.
+   * A read slower than this only costs a second rebuild at worst, which is a rebuild.
+   */
+  const REBIND_PENDING_MS = 1_000
   const rebind = () => {
-    bound = undefined
+    rebindPending = true
+    if (rebindTimer !== null) clearTimeout(rebindTimer)
+    rebindTimer = setTimeout(() => {
+      rebindTimer = null
+      rebindPending = false
+    }, REBIND_PENDING_MS)
   }
   rebinds.add(rebind)
   onScopeDispose(() => {
     rebinds.delete(rebind)
+    if (rebindTimer !== null) clearTimeout(rebindTimer)
   })
   watch(
-    () => identityKey(toValue(status)),
-    (key) => {
-      if (bound === undefined || key === bound) {
+    // The whole object, not only its key: every status read stores a fresh object, so
+    // this fires even when the identity did not change and can consume `rebindPending`.
+    () => toValue(status),
+    (next) => {
+      const key = identityKey(next)
+      if (rebindPending || bound === undefined) {
+        rebindPending = false
         bound = key
         return
       }
+      if (key === bound) return
       bound = key
       nextEpoch()
     },

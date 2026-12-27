@@ -10,6 +10,61 @@
 
 ## [Unreleased]
 
+### 修复：面板逻辑漏洞（登录 401 弹框、身份纪元绑定丢失、切换会话丢文本、草稿与流重连）
+
+一轮只读交叉审查（前端）后逐条核实并修复的几处逻辑问题：
+
+- **聊天登录页输错密码会弹出面板的启动令牌对话框**：`request()` 对每个 401 都派发
+  `UNAUTHORIZED_EVENT`；聊天登录（`/api/accounts/login`、`/api/accounts/register`）的 401 只是
+  「用户名或密码不对」，全局 401 处理器却因此打开面板的 bootstrap 对话框盖在聊天登录表单上；
+  会话已过期时点退出（`/api/auth/logout` 返回 401）同样会立即弹出该对话框。处理：`client.ts`
+  对这三条路径不再派发「会话过期」事件（表单自己显示原因），`handleUnauthorized` 在 `await refresh()`
+  之后再次检查「主动退出」标志，避免刷新途中才确认的退出仍被弹框。
+- **同一账号重新登录后，身份纪元的绑定被永久清空**：`sessionChanged()` 原先把 `bound` 置为
+  `undefined`，依赖下一次状态读取来重新绑定；但若读到的是同一账号（键未变），watcher 不触发，
+  `bound` 一直为空——之后真正登出时被当作「首次绑定」吞掉，缓存页不重建，上一账号的内容留下。
+  改为 `rebindPending` 标志 + 监听整个 status 对象（每次读取都是新对象），同一账号的重读只消费
+  标志、不重复开纪元，之后的真实变化照常开。
+- **切换会话丢掉失败的 talk 文本**：气泡已标记 `send_failed` 或还在 `unconfirmed` 时切走会话，
+  `openSession` 清空消息与计时器，若服务端没归档过这条，文本永久丢失。现在切走前把
+  `send_failed` 的文本存入该会话草稿；`unconfirmed` 的先读一次尾部核对是否已归档，未归档才存
+  （已归档的不留重复草稿）；草稿槽已有其他文字时**追加**而不是静默丢弃（`keepUndeliveredTalk`
+  原先在槽被占时丢弃晚到的失败文本，一并改为追加）。
+- **已保存的草稿在成功提交后没有清除**：草稿只在切换会话时写入 localStorage，提交成功后
+  `NoteComposer` 只清了输入框——硬刷新会把已发出的旧文本复活成未发送输入。现在 talk / note 成功
+  归档后（输入框为空时）清掉该会话的存储草稿；发送被 401 拒绝时把文本存入草稿，不再随气泡一起消失。
+- **页头退出与 revoke-all 不清 `soapbot.draft.*`**：原先只有聊天页自己的退出按钮会清。抽出
+  `webui/src/lib/drafts.ts` 的 `clearAllDrafts()`，在 auth store 的 `sessionAnswered(true)` 与
+  `logout()` 里统一清理，聊天页退出也改用同一函数。
+- **`saving` 跨会话共享**：A 会话的请求在途时切到 B，B 的输入框被禁用并显示「发送中」；按
+  `savingKey` 只对发起请求的会话生效，且只有最新的操作能清除忙碌状态。
+- **SSE 被浏览器放弃后永不重连**：EventSource 遇到 HTTP 错误（如 API 重启时代理的 502）会进入
+  CLOSED 且不再自试，原 `onerror` 只把徽标设为「重连中」，新消息从此不再到达。现在检测
+  `readyState === 2` 时关闭并在 3 秒后重建流，切换会话 / 停用 / 卸载会清掉计时器。
+- **停用视图的迟到 401 把用户从别的页面拉走**：`openSession` 与 `bootstrap` 的 401 分支以前无条件
+  `router.replace('/chat/login')`；KeepAlive 停用期间 `isCurrent` 仍成立，会把刚导航到别页的用户
+  拉回登录页。停用（`streamHeld`）时不再跳转，交给全局 401 处理。
+- **按 AI 审查再补**：
+  - 登出与迟到的草稿写回竞态：`keepUndeliveredTalk` 在等待尾部读取期间若发生登出（清空全部草稿），
+    迟到回来仍会 `saveDraft` 把明文写回。`lib/drafts.ts` 增加 `draftsEpochNow()` / 清空时递增的纪元，
+    等待前捕获、写回前比对（并检查 `unmounted`），不匹配就不写。
+  - 登出请求失败时不再清草稿：`logout()` 只在服务端确认登出后清空（`sessionAnswered(true)` 同样只在
+    应答成功时触发），网络失败而会话仍活着时保留用户的草稿。
+  - `parkDraftText` 的去重由子串改为整段边界比较（草稿里有 "okay" 时失败消息 "ok" 不会再被误判
+    已存在；多行消息也能正确判重）。
+  - `restoreNote` 同样加纪元检查：失败备注的归档核对在登出之后才回来时，不再把文本写回草稿或
+    unsaved 重试项（与 `keepUndeliveredTalk` 的竞态修复对齐）。
+  - `QUIET_401` 与 `SESSION_PATHS` 都按去掉 `?query`/`#hash` 后的路径匹配；SSE 重建改为指数退避
+    （3s 起、上限 30s，`onopen` 重置）。
+  - `rebindPending` 增加 1 秒超时释放：应答后的状态读取若始终没有落地，下一次真实变化仍会开纪元
+    （此前会滞留吞掉下一次变化）。
+- **测试**：WebUI 191 → **207 项**（`ChatView.ordering.spec.ts` 30 → 38：切走时保留失败气泡文本、
+  槽被占时追加（含整段去重）、成功提交清除草稿、401 保存草稿、CLOSED 流重建、登出后迟到读不回写
+  草稿、失败备注的核对在登出后落地不回写草稿；`api/client.spec.ts` 7 → 10；`lib/identity.spec.ts`
+  8 → 10；`stores/auth.spec.ts` 21 → 24：刷新途中确认退出不弹框、登出清草稿、登出失败保留草稿）。
+  `lint` / `typecheck` / `check:i18n` / `check:api` / `build` 通过并重建入库 `dist`；后端无变化
+  （3353 passed / 31 skipped）。**未做浏览器实测。**
+
 ### 修复：后端逻辑漏洞（守卫拒绝计数、配额与命令、采集开关、历史回放、非 ASCII 凭据等）
 
 一轮只读交叉审查（后端）后逐条核实并修复：
