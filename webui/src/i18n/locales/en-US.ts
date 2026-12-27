@@ -1292,6 +1292,7 @@ export default {
   'accounts.status.enable': 'Enable',
   'accounts.status.error': 'The action failed',
   'accounts.empty': 'No accounts yet. Create the first owner with the one-time token.',
+  'accounts.ownerOnly': 'This page is for the owner only: accounts, invites, conversation grants and QQ bindings are managed by the owner.',
   'accounts.loading': 'Loading accounts…',
   'accounts.invite.title': 'Sign an invite code',
   'accounts.invite.hint': 'An invite is single-use and only its SHA-256 is stored; the plaintext is shown once.',
