@@ -199,15 +199,12 @@ gh pr merge <N> --admin --squash --delete-branch
 - Windows 的差异只有 CI 的 `windows-latest` 能跑出来，本地绿不等于能合并；
 - 自己批自己等于没有批准，所以 `require_last_push_approval` 必须开着。
 
-发布走 tag，不手工上传：
-
-```bash
-git tag v0.1.0
-git push origin v0.1.0
-```
-
-`.github/workflows/ci.yml` 的 `release` job 会把 wheel 与未签名安装包挂到 GitHub
-Release 上。
+发布不在 CI 里。推 tag 不触发任何工作流（`ci.yml` 的 `on.push` 只列分支），
+`tests/test_workflow_pinning.py` 还钉住工作流不得出现 `contents: write` 或
+`gh release create`——更新签名私钥不进 CI，CI 能发出去的只有没签名的那一半。
+发版是本机动作：版本号改一次（`scripts/check_version_consistency.py` 核对
+`VERSION=` 与各声明点、CHANGELOG 段落一致），本机打包签名后 `gh release create`。
+完整步骤见 `docs/desktop-signing.md` §六「本机发一版更新的步骤」。
 
 ## 代码约定
 
