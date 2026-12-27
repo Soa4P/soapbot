@@ -270,7 +270,7 @@ void main() {
       expect(find.text('被拒绝 (abuse_rate_limited)'), findsOneWidget);
     });
 
-    testWidgets('a network failure keeps the bubble marked send-failed', (tester) async {
+    testWidgets('a network failure keeps the bubble as unconfirmed, not failed', (tester) async {
       final api = ChatApi(
         baseUrl: 'http://test',
         client: MockClient((request) async {
@@ -302,9 +302,11 @@ void main() {
       await tester.tap(find.byIcon(Icons.send));
       await tester.pumpAndSettle();
 
-      // Nothing reached the server, so the bubble stays — visibly failed, not gone.
+      // The server may already have archived it before the answer was lost: the
+      // bubble says unconfirmed, not failed, until the archive row clears it.
       expect(find.text('发不出去'), findsOneWidget);
-      expect(find.text('发送失败'), findsOneWidget);
+      expect(find.text('结果待确认'), findsOneWidget);
+      expect(find.text('发送失败'), findsNothing);
     });
   });
 }

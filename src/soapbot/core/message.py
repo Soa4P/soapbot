@@ -212,6 +212,14 @@ class IncomingMessage:
     means "use the derived key"; unset it never happens by accident.
     """
 
+    client_id: str = ""
+    """Client-generated send id for web talk (schema v8).
+
+    Echoed on the archived row, its receipt and every stream page so a client whose
+    POST answer was lost can find the row without matching on text. Empty for every
+    platform event.
+    """
+
     def __post_init__(self) -> None:
         """Bound and sanitise the message at construction, once.
 
@@ -229,6 +237,7 @@ class IncomingMessage:
         self.group_name = scrub_surrogates(self.group_name)
         self.sender.nickname = scrub_surrogates(self.sender.nickname)
         self.sender.card = scrub_surrogates(self.sender.card)
+        self.client_id = scrub_surrogates(self.client_id)
 
         max_segments = settings.max_segments
         if len(self.segments) > max_segments:

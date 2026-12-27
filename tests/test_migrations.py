@@ -156,6 +156,26 @@ async def test_reopening_a_database_does_not_re_migrate(tmp_path) -> None:
         await second.engine.dispose()
 
 
+async def test_the_client_id_migration_adds_the_column_and_keeps_existing_rows(engine) -> None:
+    """A v7 database gains ``messages.client_id`` without rewriting its rows."""
+    async with engine.begin() as conn:
+        await conn.execute(text("CREATE TABLE messages (id INTEGER PRIMARY KEY, content TEXT)"))
+        await conn.execute(text("INSERT INTO messages (id, content) VALUES (1, 'kept')"))
+        await migrations.current_version(conn)
+        await migrations._set_version(conn, 7)
+
+    async with engine.begin() as conn:
+        assert await migrations.migrate(conn, target=SCHEMA_VERSION) == SCHEMA_VERSION
+        columns = {
+            row[1] for row in (await conn.execute(text("PRAGMA table_info(messages)"))).all()
+        }
+        assert "client_id" in columns
+        row = (await conn.execute(text("SELECT content, client_id FROM messages WHERE id = 1"))).first()
+        assert row is not None
+        assert row[0] == "kept"
+        assert row[1] is None
+
+
 async def test_the_trace_log_migration_matches_the_orm(tmp_path) -> None:
     """A database upgraded from v6 gets ``trace_log`` from two places: ``create_all``
     and the v7 step. The step's hand-written DDL therefore never runs on a normal

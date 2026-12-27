@@ -196,6 +196,9 @@ async def add_note(
 class TalkRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     content: str = Field(..., min_length=1, max_length=MAX_NOTE_LENGTH)
+    #: Client-generated id echoed on the archived row; lets a client whose POST answer
+    #: was lost find that row without matching on text. Optional for older clients.
+    client_id: str = Field("", max_length=64, pattern=r"^[A-Za-z0-9_-]*$")
 
 
 def web_session_key(account_id: int) -> str:
@@ -245,6 +248,7 @@ async def send_message(
         sender=Sender(user_id=f"account-{account.id}", nickname=account.username),
         segments=[MessageSegment.text(payload.content)],
         self_id="soapbot",
+        client_id=payload.client_id,
         # In-process by construction, and the identity was proven by the password
         # check in ``_account`` — the same guarantee a platform socket gives its
         # platform ids. This is the trust decision the talk flag exists to make.
@@ -273,6 +277,7 @@ async def send_message(
                     user_id=f"account-{account.id}",
                     user_name=account.username,
                     message_id=event.message_id,
+                    client_id=payload.client_id,
                     trace_id=event.trace_id,
                     state="rejected",
                     reason=reason,

@@ -148,7 +148,7 @@ describe('ChatView paging and talk', () => {
     })
     await wrapper.find('form').trigger('submit')
     await flushPromises()
-    expect(chatApi.talk).toHaveBeenCalledWith('ping')
+    expect(chatApi.talk).toHaveBeenCalledWith('ping', expect.any(String))
 
     const contents = wrapper.findAll('.bubble__body').map((n) => n.text())
     expect(contents).toContain('ping')
@@ -224,18 +224,36 @@ describe('ChatView paging and talk', () => {
     wrapper.unmount()
   })
 
-  it('marks the bubble send-failed when the request never reaches the server', async () => {
+  it('marks an unconfirmed outcome when the request never gets an answer', async () => {
     chatApi.talk.mockRejectedValueOnce(new TypeError('network down'))
     const wrapper = await mountView()
     await wrapper.find('textarea').setValue('undelivered')
     await wrapper.find('form').trigger('submit')
     await flushPromises()
 
-    // No server row exists, so the optimistic bubble stays but is visibly failed.
-    const failed = wrapper.findAll('.bubble__tag--muted').map((n) => n.text())
-    expect(failed).toContain('Send failed')
+    // The server may have archived the row before the answer was lost: show the
+    // bubble as unconfirmed (not failed), and let the archive row clear it.
+    const tags = wrapper.findAll('.bubble__tag--muted').map((n) => n.text())
+    expect(tags).toContain('Result unconfirmed')
+    expect(tags).not.toContain('Send failed')
     const contents = wrapper.findAll('.bubble__body').map((n) => n.text())
     expect(contents).toContain('undelivered')
+    wrapper.unmount()
+  })
+
+  it('marks a 4xx refusal as send-failed (the request never reached the pipeline)', async () => {
+    const ApiError = (await import('@/api/client')).ApiError as unknown as new (
+      status: number,
+      detail?: string,
+    ) => Error & { status: number }
+    chatApi.talk.mockRejectedValueOnce(new ApiError(400, 'content is empty'))
+    const wrapper = await mountView()
+    await wrapper.find('textarea').setValue('bad')
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+
+    const tags = wrapper.findAll('.bubble__tag--muted').map((n) => n.text())
+    expect(tags).toContain('Send failed')
     wrapper.unmount()
   })
 

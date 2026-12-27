@@ -14,9 +14,9 @@ The state that makes this subtle
 ``migrations.migrate()`` treats "no version row" as "a database ``create_all`` has just
 built", and stamps it at the target version without running any step. That is correct at
 startup, where ``create_all`` has just produced the target schema. It is catastrophic for
-a database that predates versioning and holds real conversation history: stamping it at 5
-would skip the v2..v5 indexes and tables, and the new code would fail on the first query
-naming a column that was never added.
+a database that predates versioning and holds real conversation history: stamping it at
+the current version would skip every step's indexes, columns and tables, and the new
+code would fail on the first query naming a column that was never added.
 
 So this module distinguishes five states, and only one of them may be stamped:
 
@@ -39,7 +39,7 @@ would both mislead and risk writing over evidence.
 ``missing`` and ``empty`` are refused rather than initialised because this command's
 contract is "migrate an existing database", not "create one". Creating one here would
 leave a file containing only ``schema_version`` and no business tables — it opens, it
-reports version 5, and every query fails. The fix for that state is to start the service
+reports the current version, and every query fails. The fix for that state is to start the service
 once, which is what builds the schema.
 
 Read-only means read-only
@@ -236,8 +236,8 @@ def run(args: Any) -> int:
 
     if state in {"missing", "empty"}:
         # Never create the file here. ``engine.begin()`` on a missing SQLite path creates
-        # an empty database, and stamping it would leave a file that reports version 5
-        # while containing no business tables.
+        # an empty database, and stamping it would leave a file that reports the current
+        # version while containing no business tables.
         reason = "文件不存在" if state == "missing" else "文件存在但没有任何表（空库）"
         print(
             f"没有可迁移的数据库：{db_path}（{reason}）。\n"
