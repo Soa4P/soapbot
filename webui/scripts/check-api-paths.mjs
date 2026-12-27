@@ -84,6 +84,113 @@ function frontendPaths() {
   return found
 }
 
+/**
+ * The other direction, for one family of routes: every answer that sets or clears the
+ * session cookie must be one the panel treats as a change of identity (`SESSION_PATHS`
+ * in `src/api/client.ts`). The panel keeps every page alive per signed-in account
+ * (`src/lib/identity.ts`), and the request layer is what starts a new identity — by
+ * looking the request path up in that table, literally and only for POST. A new login
+ * endpoint, a renamed one, a path with parameters, or one that moved to another verb
+ * would change the cookie and leave the previous account's pages on screen, with
+ * nothing failing. So the comparison is on the raw path and verb, exactly as the
+ * client matches them; a route this gate cannot express as a literal POST is a failure,
+ * not a pass with :p.
+ *
+ * Read statically like the rest. A route changes the cookie when its handler calls
+ * `_set_session` / `_clear_session`, itself or through a helper in the same module
+ * that does (`accounts._issue`); the value says which of the two.
+ */
+function routeDecorators(lines, owner) {
+  // `owner` is "router" or "app"; the decorator may wrap over several lines.
+  const head = new RegExp(`^@${owner}\\.(get|post|put|patch|delete)\\(`)
+  const found = []
+  for (let i = 0; i < lines.length; i += 1) {
+    const match = lines[i].match(head)
+    if (!match) continue
+    let text = lines[i]
+    let depth = (text.match(/\(/g) || []).length - (text.match(/\)/g) || []).length
+    let j = i
+    while (depth > 0 && j + 1 < lines.length) {
+      j += 1
+      text += `\n${lines[j]}`
+      depth += (lines[j].match(/\(/g) || []).length - (lines[j].match(/\)/g) || []).length
+    }
+    const path = text.match(/["']([^"']*)["']/)
+    if (path) found.push({ method: match[1], path: path[1], line: i, end: j })
+  }
+  return found
+}
+
+function sessionChangingRoutes() {
+  const found = new Map()
+  const modules = []
+  for (const name of readdirSync(apiDir)) {
+    if (!name.endsWith('.py')) continue
+    const text = readFileSync(join(apiDir, name), 'utf8')
+    const prefixMatch = text.match(/APIRouter\([^)]*prefix="([^"]*)"/)
+    modules.push({ text, prefix: prefixMatch ? prefixMatch[1] : '', owner: 'router' })
+  }
+  // Routes can also hang off the app itself; the client calls them the same way.
+  const appText = readFileSync(join(repoRoot, 'src', 'soapbot', 'app.py'), 'utf8')
+  modules.push({ text: appText, prefix: '', owner: 'app' })
+
+  for (const { text, prefix, owner } of modules) {
+    const lines = text.split('\n')
+    const start = owner === 'router' ? /^@router\./ : /^@app\./
+    // The lines a route decorator or a def owns: everything up to the next top-level
+    // statement. Signatures wrap at column 0 with `)`; decorators stack with their
+    // handler's `def` line before any body line.
+    const owned = (from) => {
+      const body = []
+      for (let j = from; j < lines.length; j += 1) {
+        const line = lines[j]
+        if (start.test(line)) break
+        if (line === '' || /^\s/.test(line) || /^\)/.test(line)) {
+          body.push(line)
+        } else if (
+          (/^@/.test(line) || /^(?:async )?def /.test(line)) &&
+          body.every((seen) => seen === '' || seen.startsWith('@'))
+        ) {
+          body.push(line)
+        } else {
+          break
+        }
+      }
+      return body.join('\n')
+    }
+    const setters = new Set()
+    for (let i = 0; i < lines.length; i += 1) {
+      const head = lines[i].match(/^(?:async )?def ([A-Za-z_][A-Za-z0-9_]*)\(/)
+      if (head && /_set_session\(|_clear_session\(/.test(owned(i + 1))) setters.add(head[1])
+    }
+    for (const route of routeDecorators(lines, owner)) {
+      // After the whole decorator, however many lines it took, so `owned` starts at
+      // the handler and does not stop on the decorator's own continuation lines.
+      const chunk = owned(route.end + 1)
+      const direct = /_set_session\(|_clear_session\(/.test(chunk)
+      const viaHelper = [...setters].some((fn) => new RegExp(`\\b${fn}\\(`).test(chunk))
+      if (!direct && !viaHelper) continue
+      found.set(`${prefix}${route.path}`, {
+        signedOut: /_clear_session\(/.test(chunk),
+        method: route.method,
+      })
+    }
+  }
+  return found
+}
+
+/** What `client.ts` declares: path -> whether its answer ends the session. */
+function declaredSessionPaths() {
+  const text = readFileSync(join(webuiRoot, 'src', 'api', 'client.ts'), 'utf8')
+  const block = text.match(/const SESSION_PATHS = new Map<string, boolean>\(\[([\s\S]*?)\n\]\)/)
+  if (!block) return null
+  const declared = new Map()
+  for (const match of block[1].matchAll(/\[\s*'(\/api\/[^']+)'\s*,\s*(true|false)\s*,?\s*\]/g)) {
+    declared.set(match[1], match[2] === 'true')
+  }
+  return declared
+}
+
 const routes = backendRoutes()
 const calls = frontendPaths()
 
@@ -108,4 +215,50 @@ if (missing.length) {
   process.exit(1)
 }
 
-console.log(`api paths ok: ${calls.size} called, ${routes.size} served`)
+// `/api/auth/refresh` sets a cookie for the same account: not a change of identity.
+const SAME_IDENTITY = new Set(['/api/auth/refresh'])
+const sessionRoutes = sessionChangingRoutes()
+const declared = declaredSessionPaths()
+if (sessionRoutes.size === 0 || declared === null) {
+  console.error(
+    'could not read the session-changing routes or SESSION_PATHS — did api/ or client.ts move?',
+  )
+  process.exit(1)
+}
+// The client matches `SESSION_PATHS` on the literal path and only on POST. A route
+// with parameters, another verb, or a table entry with `:p` in it would pass a
+// normalised comparison while never matching at runtime — refuse to pretend.
+const inexpressible = []
+for (const [path, route] of sessionRoutes) {
+  if (path.includes('{') || path.includes(':')) {
+    inexpressible.push(`${path}  has path parameters; SESSION_PATHS matches a literal path`)
+  }
+  if (route.method !== 'post') {
+    inexpressible.push(`${path}  is a ${route.method.toUpperCase()} route; the client watches POST only`)
+  }
+}
+for (const [path] of declared) {
+  if (path.includes('{') || path.includes(':') || path.includes('?')) {
+    inexpressible.push(`${path}  in SESSION_PATHS is not a literal path; request() would never match it`)
+  }
+}
+const untracked = [...sessionRoutes].filter(([path]) => !SAME_IDENTITY.has(path) && !declared.has(path))
+const gone = [...declared].filter(([path]) => !sessionRoutes.has(path))
+const wrongWay = [...declared].filter(
+  ([path, signedOut]) => sessionRoutes.has(path) && sessionRoutes.get(path).signedOut !== signedOut,
+)
+if (inexpressible.length || untracked.length || gone.length || wrongWay.length) {
+  console.error('the panel does not treat every session-changing answer as a change of identity:')
+  for (const item of inexpressible) console.error(`  - ${item}`)
+  for (const [path] of untracked) console.error(`  - ${path}  sets or clears the cookie but is not in SESSION_PATHS`)
+  for (const [path] of gone) console.error(`  - ${path}  is in SESSION_PATHS but no longer changes the cookie`)
+  for (const [path, signedOut] of wrongWay) {
+    console.error(`  - ${path}  is in SESSION_PATHS as signedOut=${signedOut}, the server does the other`)
+  }
+  process.exit(1)
+}
+
+console.log(
+  `api paths ok: ${calls.size} called, ${routes.size} served; ` +
+    `session-changing answers tracked: ${declared.size}`,
+)

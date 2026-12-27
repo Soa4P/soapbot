@@ -69,12 +69,28 @@ export const useAuthStore = defineStore('auth', () => {
    */
   let refreshSeq = 0
 
+  /**
+   * True from a sign-out the server confirmed until the next sign-in.
+   *
+   * Signing out rebuilds every page for the identity that is gone (``lib/identity.ts``).
+   * Each rebuilt page then asks for its data and is answered 401 — correctly, and
+   * visibly enough through the shell's "not authenticated" banner and the page's own
+   * empty state. The 401 handler has nothing to add to that; without this flag it
+   * opened the login dialog over the page the user had just chosen to leave.
+   *
+   * It is cleared the moment any status read shows a session, so a sign-in through the
+   * chat page (which never calls `login()` here) restores the handler just the same.
+   */
+  let signedOutOnPurpose = false
+
   async function refresh(): Promise<void> {
     const mine = ++refreshSeq
     try {
       const next = await api.authStatus()
       if (mine !== refreshSeq) return
       status.value = next
+      // Whoever is signed in now signed in on purpose, after the sign-out or without one.
+      if (authenticated.value) signedOutOnPurpose = false
     } catch (err) {
       if (mine !== refreshSeq) return
       // 401 here means the stored token is dead; the request layer already cleared it.
@@ -83,6 +99,20 @@ export const useAuthStore = defineStore('auth', () => {
         error.value = err instanceof ApiError ? err.message : String(err)
       }
     }
+  }
+
+  /**
+   * The API has answered a request that set or cleared the session cookie — from this
+   * store's dialog, or from the chat sign-in page, which does not go through the store.
+   * What the store held about the session is stale until it asks again.
+   *
+   * The flag is set from the answer itself, for both kinds: a sign-in the server
+   * accepted restores the 401 handler even if the read below then fails, and a
+   * sign-out quiets it even if that read never completes.
+   */
+  async function sessionAnswered(signedOut: boolean): Promise<void> {
+    signedOutOnPurpose = signedOut
+    await refresh()
   }
 
   /**
@@ -107,6 +137,9 @@ export const useAuthStore = defineStore('auth', () => {
    * indistinguishable from the loop above, and the operator can always press the button.
    */
   async function handleUnauthorized(): Promise<void> {
+    // The pages were just rebuilt for an empty session; their 401s are the expected
+    // answer, not a session that expired under the user.
+    if (signedOutOnPurpose) return
     // A sign-in is in flight: that 401 belongs to the session before it. Opening the
     // dialog over a login that is about to succeed (or is about to report its own
     // failure) is the flash this handler used to cause.
@@ -129,6 +162,7 @@ export const useAuthStore = defineStore('auth', () => {
       await api.login(initToken.trim())
       // The response still carries access_token for scripts. The panel ignores it:
       // login set the HttpOnly cookie, and /api/auth/status is the source of truth.
+      signedOutOnPurpose = false
       dialogOpen.value = false
       await refresh()
       return true
@@ -161,6 +195,11 @@ export const useAuthStore = defineStore('auth', () => {
       // local credential to clear, so refresh() below shows whatever the server
       // actually decided instead of pretending the logout succeeded.
     } finally {
+      // Set here too, not only through the shell's relay of the answered request:
+      // this is the one place every sign-out from the panel's own controls goes
+      // through. If the server could not be reached and the session is still alive,
+      // `refresh()` below reads it back and releases the flag.
+      signedOutOnPurpose = true
       status.value = null
       void refresh()
     }
@@ -191,6 +230,7 @@ export const useAuthStore = defineStore('auth', () => {
     canManageMemory,
     refresh,
     handleUnauthorized,
+    sessionAnswered,
     login,
     logout,
     openDialog,

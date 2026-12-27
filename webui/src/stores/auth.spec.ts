@@ -14,7 +14,7 @@ vi.mock('@/api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/api/client')>()
   return {
     ...actual,
-    api: { ...actual.api, authStatus: vi.fn(), login: vi.fn() },
+    api: { ...actual.api, authStatus: vi.fn(), login: vi.fn(), logout: vi.fn() },
   }
 })
 
@@ -26,6 +26,7 @@ import { useAuthStore } from './auth'
 const mocked = api as unknown as {
   authStatus: ReturnType<typeof vi.fn>
   login: ReturnType<typeof vi.fn>
+  logout: ReturnType<typeof vi.fn>
 }
 
 function status(overrides: Partial<AuthStatus> = {}): AuthStatus {
@@ -59,6 +60,7 @@ describe('auth store 401 handling', () => {
     setActivePinia(createPinia())
     mocked.authStatus.mockReset()
     mocked.login.mockReset()
+    mocked.logout.mockReset()
   })
 
   it('keeps a failed login reason visible while the 401 handler opens the dialog', async () => {
@@ -130,6 +132,115 @@ describe('auth store 401 handling', () => {
     await store.handleUnauthorized()
 
     // The guard is re-entrancy, not a permanent lock: a later 401 must still recover.
+    expect(mocked.authStatus).toHaveBeenCalledTimes(2)
+  })
+
+  // Signing out rebuilds every page for the identity that is gone (`lib/identity.ts`),
+  // and each rebuilt page asks for its data and is answered 401. The handler must not
+  // read that as a session that expired under the user and pop the login dialog over
+  // the page they just chose to leave.
+  const anonymous = (): AuthStatus => status({ mode: 'none', subject: '', role: 'anonymous' })
+
+  it('after a sign-out on purpose, the 401s of the rebuilt pages do not open the dialog', async () => {
+    const store = useAuthStore()
+    mocked.authStatus.mockResolvedValue(anonymous())
+
+    // What the shell relays when the API answers the logout.
+    await store.sessionAnswered(true)
+    await store.handleUnauthorized()
+
+    expect(store.dialogOpen).toBe(false)
+    expect(store.authenticated).toBe(false)
+    // Nothing is left to recover, so the status was not read a second time.
+    expect(mocked.authStatus).toHaveBeenCalledTimes(1)
+  })
+
+  it('signing out through the store itself quiets the rebuilt pages without any relay', async () => {
+    const store = useAuthStore()
+    mocked.logout.mockResolvedValue({ ok: true, revoked: true })
+    mocked.authStatus.mockResolvedValue(anonymous())
+
+    // The panel's own sign-out button calls this, not sessionAnswered(): the flag has
+    // to be set here too, or a 401 from the rebuilt pages still opens the dialog.
+    await store.logout()
+    await Promise.resolve()
+    await store.handleUnauthorized()
+
+    expect(mocked.authStatus).toHaveBeenCalledTimes(1)
+    expect(store.dialogOpen).toBe(false)
+  })
+
+  it('a sign-out that could not reach the server leaves the session and its 401 handling alone', async () => {
+    const store = useAuthStore()
+    mocked.logout.mockRejectedValue(new ApiError(0, 'offline'))
+    mocked.authStatus.mockResolvedValue(status())
+
+    await store.logout()
+    await Promise.resolve()
+    // The session is still alive; the next expiry must reach the handler as usual.
+    mocked.authStatus.mockResolvedValue(anonymous())
+    await store.handleUnauthorized()
+
+    expect(store.dialogOpen).toBe(true)
+  })
+
+  it('a sign-in through the dialog restores the 401 handler', async () => {
+    const store = useAuthStore()
+    mocked.authStatus.mockResolvedValue(anonymous())
+    await store.sessionAnswered(true)
+
+    mocked.login.mockResolvedValue({})
+    mocked.authStatus.mockResolvedValue(status())
+    expect(await store.login('token')).toBe(true)
+
+    // Much later the new session expires: that one is not on purpose.
+    mocked.authStatus.mockResolvedValue(anonymous())
+    await store.handleUnauthorized()
+    expect(store.dialogOpen).toBe(true)
+  })
+
+  it('a sign-in elsewhere — the chat page never calls login() here — restores it the same', async () => {
+    const store = useAuthStore()
+    mocked.authStatus.mockResolvedValue(anonymous())
+    await store.sessionAnswered(true)
+    await store.handleUnauthorized()
+    expect(store.dialogOpen).toBe(false)
+
+    mocked.authStatus.mockResolvedValue(status())
+    await store.sessionAnswered(false)
+
+    mocked.authStatus.mockResolvedValue(anonymous())
+    await store.handleUnauthorized()
+    expect(store.dialogOpen).toBe(true)
+  })
+
+  it('a sign-in the server accepted restores the handler even when the read that follows fails', async () => {
+    const store = useAuthStore()
+    mocked.authStatus.mockResolvedValue(anonymous())
+    await store.sessionAnswered(true)
+
+    // The login POST was answered; the status read right after it did not get through.
+    mocked.authStatus.mockRejectedValue(new ApiError(500, 'boom'))
+    await store.sessionAnswered(false)
+
+    mocked.authStatus.mockResolvedValue(anonymous())
+    await store.handleUnauthorized()
+    expect(store.dialogOpen).toBe(true)
+  })
+
+  it('after a sign-out on loopback, the 401s of the rebuilt pages open no dialog either', async () => {
+    const store = useAuthStore()
+    // Loopback reads as signed in, so the flag is released as soon as the status is
+    // read. What keeps the dialog shut is the handler's own rule: a session that
+    // survived the refresh is no reason to open it.
+    mocked.authStatus.mockResolvedValue({ ...status(), mode: 'loopback', loopback: true })
+
+    await store.sessionAnswered(true)
+    await store.handleUnauthorized()
+
+    expect(store.dialogOpen).toBe(false)
+    expect(store.authenticated).toBe(true)
+    // The handler did run this time: one read by sessionAnswered, one by the handler.
     expect(mocked.authStatus).toHaveBeenCalledTimes(2)
   })
 

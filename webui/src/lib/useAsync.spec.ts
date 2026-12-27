@@ -5,13 +5,17 @@
  * or — worse — correct data with a red error banner on top, because a stale rejection
  * landed after a fresh success. These tests pin the ordering rules, not the markup:
  * only the newest request may write data, write an error, or clear the spinner.
+ *
+ * And the shared cache is per identity: an entry asked for under one account must
+ * never be painted for another that signs in on the same browser profile.
  */
 import { mount } from '@vue/test-utils'
 import { defineComponent } from 'vue'
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ApiError } from '@/api/client'
-import { useAsync } from './useAsync'
+import { sessionChanged } from '@/lib/identity'
+import { clearAsyncCache, useAsync } from './useAsync'
 
 interface Deferred<T> {
   promise: Promise<T>
@@ -30,12 +34,12 @@ function deferred<T>(): Deferred<T> {
 }
 
 /** `useAsync` registers `onMounted`, so it has to run inside a real component. */
-function mountHook(loader: () => Promise<string>) {
+function mountHook(loader: () => Promise<string>, cacheKey?: string) {
   let hook!: ReturnType<typeof useAsync<string>>
   const wrapper = mount(
     defineComponent({
       setup() {
-        hook = useAsync(loader)
+        hook = useAsync(loader, cacheKey)
         return () => null
       },
     }),
@@ -148,5 +152,71 @@ describe('useAsync request sequencing', () => {
 
     expect(hook.data.value).toBeNull()
     expect(hook.error.value).toBe('')
+  })
+})
+
+describe('useAsync cache is per identity', () => {
+  const KEY = 'spec.identity'
+  const settle = async () => {
+    await Promise.resolve()
+    await Promise.resolve()
+  }
+
+  // The cache is module-level and the TTL is longer than this file.
+  beforeEach(clearAsyncCache)
+
+  it('an entry asked for under one identity is not served to the next', async () => {
+    const first = vi.fn(async () => 'alice')
+    const a = mountHook(first, KEY)
+    await settle()
+    expect(a.hook.data.value).toBe('alice')
+    a.wrapper.unmount()
+
+    // Another account signed in on this browser profile.
+    sessionChanged()
+
+    const second = vi.fn(async () => 'bob')
+    const b = mountHook(second, KEY)
+    await settle()
+    expect(second).toHaveBeenCalledTimes(1)
+    expect(b.hook.data.value).toBe('bob')
+    b.wrapper.unmount()
+  })
+
+  it('an answer that lands after the change belongs to nobody: not applied, not kept', async () => {
+    // A component that outlives the change (it sits outside the kept-alive pages).
+    const slow = deferred<string>()
+    const loader = vi.fn(() => slow.promise)
+    const a = mountHook(loader, KEY)
+    expect(loader).toHaveBeenCalledTimes(1)
+
+    sessionChanged()
+    slow.resolve('alice')
+    await settle()
+    // Not applied to the page that asked: it describes the previous session.
+    expect(a.hook.data.value).toBeNull()
+    a.wrapper.unmount()
+
+    const next = vi.fn(async () => 'bob')
+    const b = mountHook(next, KEY)
+    await settle()
+    // And not kept for the next identity.
+    expect(next).toHaveBeenCalledTimes(1)
+    expect(b.hook.data.value).toBe('bob')
+    b.wrapper.unmount()
+  })
+
+  it('within one identity the cache still paints at once and confirms in the background', async () => {
+    const first = vi.fn(async () => 'alice')
+    const a = mountHook(first, KEY)
+    await settle()
+    a.wrapper.unmount()
+
+    const second = vi.fn(async () => 'alice')
+    const b = mountHook(second, KEY)
+    expect(b.hook.data.value).toBe('alice')
+    await settle()
+    expect(second).toHaveBeenCalledTimes(1)
+    b.wrapper.unmount()
   })
 })
