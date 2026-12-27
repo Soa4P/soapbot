@@ -235,6 +235,15 @@ class ChatApi {
       response = await _exchange(request).timeout(timeout ?? _timeout);
     } on TimeoutException {
       throw ApiException(0, '请求超时，请检查网络后重试');
+    } on ApiException {
+      // Already the type every screen handles — never rewrite it as "no connection".
+      rethrow;
+    } catch (err) {
+      // A link that drops before an answer (http.ClientException, SocketException)
+      // is a transport failure too. Every screen handles ApiException; a raw error
+      // escaped the `on ApiException` handlers as an unhandled Future error, and a
+      // chat that could not load looked like an empty session with no reason shown.
+      throw ApiException(0, '无法连接服务器，请检查网络后重试');
     }
     _rememberCookie(response);
     // The status decides before anything is decoded. A proxy or a captive portal

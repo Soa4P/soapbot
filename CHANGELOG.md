@@ -10,6 +10,27 @@
 
 ## [Unreleased]
 
+### 修复：移动端传输层错误逃逸成未处理异常，加载失败显示成「这个会话还没有消息」
+
+- **原来的错误表现**：移动端 `ChatApi._send` 只把超时转成 `ApiException`；连接在应答前断开
+  （`http.ClientException` / `SocketException`）原样抛出，而 `ChatScreen._load` 与 `_loadEarlier`
+  只捕获 `on ApiException`。初次打开会话时断网：错误成为未处理的异步异常，`_loading` 落到 false 后
+  列表为空、没有错误横幅，界面写着「这个会话还没有消息」——把加载失败显示成空会话（同一类问题
+  在 WebUI 的 `LoadFailures.spec` 里早已有守卫，移动端漏了这两处读）；「加载更早的消息」断开时
+  也不显示任何原因。
+- **处理**：`mobile/lib/api/client.dart` 的 `_send` 把超时以外的传输异常也转为
+  `ApiException(0, '无法连接服务器，请检查网络后重试')`（`ApiException` 本身原样重抛，不重写成连接
+  错误）；`mobile/lib/screens/chat_screen.dart` 在列表为空但 `_error` 非空时不再渲染「这个会话还没有
+  消息」，由错误横幅说明原因，已有行与「加载更早」按钮状态不变。
+- **按 AI 审查补齐**：① `_send` 先 `on ApiException { rethrow; }`，不让宽泛 catch 把已分类的错误
+  （如 401）改写为「无法连接」；② `_load` 与 `_loadEarlier` 再补一个通用 `catch`——服务端某行畸形时
+  `Message.fromJson` 的 cast 抛的是 `TypeError` 而非 `ApiException`，此前同样会逃逸成空会话；现在
+  显示「加载失败，请稍后重试」。
+- **测试**：新增 `mobile/test/transport_errors_test.dart` 3 项（首屏断链显示原因而不是空会话；
+  加载更早断链显示原因、保留已有行、按钮恢复可用；畸形行显示加载失败而不是空会话），三项在修复前
+  源码上确认失败；`flutter analyze` 无问题、`flutter test` 55 → **58 项**全通过。WebUI 与后端无变化
+  （全量基线 3341 passed / 31 skipped，WebUI 191 项）。
+
 ### 修复：第 15 页「账号与邀请」对非所有者没有门禁，且加载失败显示成「还没有账号」
 
 - **原来的错误表现**：这一页的每个接口（账号列表、邀请码、停用/启用、会话授权、QQ 绑定）在服务端
