@@ -10,6 +10,17 @@
 
 ## [Unreleased]
 
+### 文档：发布流程与配置写入两处过期表述
+
+- **原来的情况**：CONTRIBUTING.md 写着「发布走 tag……`ci.yml` 的 `release` job 会把 wheel 与未签名
+  安装包挂到 GitHub Release 上」，而那个 job 早已删除——推 tag 不触发任何工作流（`on.push` 只列
+  分支，`tests/test_workflow_pinning.py` 钉住 CI 不得出现 `contents: write` 或 `gh release create`），
+  发版是本机签名后 `gh release create`。`docs/architecture.md` 的 `api/` 一节写着「除知识库内容外，
+  配置类写入一律不做」，而同一文件 §6.1 已修订该条：Provider / MCP / 适配器的写入在
+  `config_write.py` 与 `config_adapters.py`（读取脱敏 → 校验候选并给行级 diff → 确认 → 原子写）。
+  两处都在 #254、#255 的 AI 审查里被点名。
+- **处理**：只改文字，对齐现状并指向 `docs/desktop-signing.md` §六；无代码与测试变化。
+
 ### 安全：依赖审计对 pillow CVE-2026-137940 的唯一例外
 
 - **原来的情况**：GHSA-rr9w-vmjp-9cg9 / CVE-2026-137940（2026-12-22 公布，MODERATE）——Pillow 的

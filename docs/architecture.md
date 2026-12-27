@@ -341,9 +341,11 @@ soapbot/
 
 **`api/` — 对外接口**
 
-鉴权（`auth.py`）、管理只读视图 + 知识库写入（`admin.py`）、插件管理
-（`plugins.py`）、B 站（`bilibili.py`）、安全审计（`security.py`）。
-除知识库内容外，配置类写入一律不做——见 `admin.py` 模块注释里的取舍说明。
+鉴权（`auth.py`）、管理视图 + 知识库内容与预算审批的写入（`admin.py`）、插件管理
+（`plugins.py`）、B 站（`bilibili.py`）、安全审计（`security.py`）。配置类写入不在
+`admin.py`（模块注释写明了取舍），而在 `config_write.py` 与 `config_adapters.py`：
+Provider / MCP / 适配器各有「读取（脱敏）→ 服务端用启动解析器校验候选文档并给出
+行级 diff → 确认 → 字段级原子写」，审计只记字段名，不热重载——见 §6.1。
 
 ---
 
