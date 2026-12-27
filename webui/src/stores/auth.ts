@@ -3,6 +3,7 @@ import { computed, ref } from 'vue'
 
 import { ApiError, api } from '@/api/client'
 import type { AuthStatus } from '@/api/client'
+import { clearAllDrafts } from '@/lib/drafts'
 
 /**
  * Session state for the panel.
@@ -112,6 +113,9 @@ export const useAuthStore = defineStore('auth', () => {
    */
   async function sessionAnswered(signedOut: boolean): Promise<void> {
     signedOutOnPurpose = signedOut
+    // Drafts are plaintext and readable by the next account on this browser profile:
+    // any answered sign-out (panel header, chat page, revoke-all) drops them all.
+    if (signedOut) clearAllDrafts()
     await refresh()
   }
 
@@ -147,7 +151,10 @@ export const useAuthStore = defineStore('auth', () => {
     recovering.value = true
     try {
       await refresh()
-      if (!authenticated.value && !busy.value) openDialog()
+      // Re-checked after the await: a sign-out may have been confirmed while the read
+      // was in flight (logout()'s own refresh replaces this one), and the dialog must
+      // not open right after the user asked to leave.
+      if (!authenticated.value && !busy.value && !signedOutOnPurpose) openDialog()
     } finally {
       recovering.value = false
     }
@@ -190,6 +197,12 @@ export const useAuthStore = defineStore('auth', () => {
   async function logout(): Promise<void> {
     try {
       await api.logout()
+      // Only after the server confirmed the sign-out: a failed request can mean the
+      // session is still alive (network down), and wiping the user's plaintext drafts
+      // for a sign-out that did not happen is data loss. On success the answered
+      // request's `sessionChanged` relay clears them too; this covers a store used
+      // without the shell.
+      clearAllDrafts()
     } catch {
       // fallback: server unreachable or the session was already dead. There is no
       // local credential to clear, so refresh() below shows whatever the server

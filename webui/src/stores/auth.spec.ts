@@ -155,6 +155,20 @@ describe('auth store 401 handling', () => {
     expect(mocked.authStatus).toHaveBeenCalledTimes(1)
   })
 
+  it('a sign-out that could not reach the server leaves stored drafts alone', async () => {
+    const store = useAuthStore()
+    localStorage.setItem('soapbot.draft.3.qq:group:1', 'half typed')
+    mocked.logout.mockRejectedValue(new ApiError(0, 'offline'))
+    mocked.authStatus.mockResolvedValue(status())
+
+    await store.logout()
+
+    // The session may still be alive; wiping plaintext for a sign-out that did not
+    // happen is data loss.
+    expect(localStorage.getItem('soapbot.draft.3.qq:group:1')).toBe('half typed')
+    localStorage.clear()
+  })
+
   it('signing out through the store itself quiets the rebuilt pages without any relay', async () => {
     const store = useAuthStore()
     mocked.logout.mockResolvedValue({ ok: true, revoked: true })
@@ -242,6 +256,37 @@ describe('auth store 401 handling', () => {
     expect(store.authenticated).toBe(true)
     // The handler did run this time: one read by sessionAnswered, one by the handler.
     expect(mocked.authStatus).toHaveBeenCalledTimes(2)
+  })
+
+  it('a sign-out confirmed while a 401 refresh is in flight opens no dialog after it lands', async () => {
+    const store = useAuthStore()
+    const firstRead = deferred<AuthStatus>()
+    mocked.authStatus.mockImplementationOnce(() => firstRead.promise)
+    mocked.authStatus.mockResolvedValue(anonymous())
+
+    const handled = store.handleUnauthorized()
+    // The logout's own answer arrives while the handler's status read is still out.
+    await store.sessionAnswered(true)
+    firstRead.resolve(anonymous())
+    await handled
+
+    expect(store.dialogOpen).toBe(false)
+  })
+
+  it('a sign-out clears every stored draft, from whichever surface it started', async () => {
+    const store = useAuthStore()
+    localStorage.setItem('soapbot.draft.3.qq:group:1', 'half typed')
+    localStorage.setItem('soapbot.draft.3.web:private:account-3', 'unsent')
+    localStorage.setItem('soapbot.something-else', 'keep')
+
+    mocked.logout.mockResolvedValue({ ok: true, revoked: true })
+    mocked.authStatus.mockResolvedValue(anonymous())
+    await store.logout()
+
+    expect(localStorage.getItem('soapbot.draft.3.qq:group:1')).toBeNull()
+    expect(localStorage.getItem('soapbot.draft.3.web:private:account-3')).toBeNull()
+    expect(localStorage.getItem('soapbot.something-else')).toBe('keep')
+    localStorage.clear()
   })
 
   it('a 401 while a sign-in is in flight leaves the sign-in alone', async () => {

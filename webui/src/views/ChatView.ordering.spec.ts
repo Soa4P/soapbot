@@ -62,6 +62,8 @@ class FakeEventSource {
   onerror: (() => void) | null = null
   onopen: (() => void) | null = null
   closed = false
+  /** EventSource.readyState: 0 connecting, 1 open, 2 closed. */
+  readyState = 0
 
   constructor() {
     FakeEventSource.all.push(this)
@@ -410,6 +412,33 @@ describe('ChatView notes: receipts versus the read (W02â€“W04)', () => {
     expect(wrapper.find('.chat__unsaved').exists()).toBe(false)
     expect(bodies(wrapper)).toEqual(['B base', 'first'])
     expect((textarea(wrapper).element as HTMLTextAreaElement).value).toBe('second')
+    wrapper.unmount()
+  })
+
+  it('W02: a note failure whose check lands after a sign-out puts nothing back', async () => {
+    const wrapper = await openNotes()
+    const receipt = deferred<{ note: ChatMessage; delivered: boolean }>()
+    chatApi.note.mockReturnValueOnce(receipt.promise)
+    await textarea(wrapper).setValue('for b')
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+
+    chatApi.messages.mockResolvedValueOnce(page(A, [row(10, A, 'A base')]))
+    await sessionRows(wrapper)[0]!.trigger('click')
+    await flushPromises()
+
+    // The archive check for the failed note is held open; the user signs out meanwhile.
+    const tail = deferred<ChatMessagePage>()
+    chatApi.messages.mockReturnValueOnce(tail.promise)
+    receipt.reject(new TypeError('network down'))
+    await flushPromises()
+    const { clearAllDrafts } = await import('@/lib/drafts')
+    clearAllDrafts()
+    tail.resolve(page(B, []))
+    await flushPromises()
+
+    expect(localStorage.getItem(`soapbot.draft.3.${B}`)).toBeNull()
+    expect(wrapper.find('.chat__unsaved').exists()).toBe(false)
     wrapper.unmount()
   })
 })
@@ -908,6 +937,141 @@ describe('ChatView round 7: lost receipts, scoped errors and pending order (R1â€
     expect(bodies(wrapper)).toEqual(['B base'])
     // A draft beside the archived message would only invite a second copy.
     expect(localStorage.getItem(`soapbot.draft.3.${A}`)).toBeNull()
+    wrapper.unmount()
+  })
+
+  it('R1: leaving a session with a failed talk bubble keeps its text as that session\'s draft', async () => {
+    const wrapper = await mountView()
+    chatApi.talk.mockRejectedValueOnce(await apiError(400, 'bad request'))
+    await submit(wrapper, 'keepme')
+    expect(mutedTags(wrapper)).toContain('Send failed')
+
+    chatApi.messages.mockResolvedValueOnce(page(B, [row(20, B, 'B base')]))
+    await sessionRows(wrapper)[1]!.trigger('click')
+    await flushPromises()
+
+    expect(bodies(wrapper)).toEqual(['B base'])
+    expect(localStorage.getItem(`soapbot.draft.3.${A}`)).toBe('keepme')
+    wrapper.unmount()
+  })
+
+  it('R1: a late failure appends to a draft that is already taken instead of dropping it', async () => {
+    const wrapper = await mountView()
+    const answer = deferred<{ session_key: string; reply: string; trace_id: string }>()
+    chatApi.talk.mockReturnValueOnce(answer.promise)
+    await textarea(wrapper).setValue('first send')
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+
+    // While the send is in flight the user types another draft and switches away.
+    await textarea(wrapper).setValue('second draft')
+    chatApi.messages.mockResolvedValueOnce(page(B, [row(20, B, 'B base')]))
+    await sessionRows(wrapper)[1]!.trigger('click')
+    await flushPromises()
+
+    answer.reject(await apiError(400, 'bad request'))
+    await flushPromises()
+
+    expect(localStorage.getItem(`soapbot.draft.3.${A}`)).toBe('second draft\nfirst send')
+    wrapper.unmount()
+  })
+
+  it('R1: a stored draft is cleared once its text is archived', async () => {
+    const wrapper = await mountView()
+    // A draft is stored on the way out and restored on the way back.
+    await textarea(wrapper).setValue('old')
+    chatApi.messages.mockResolvedValueOnce(page(B, [row(20, B, 'B base')]))
+    await sessionRows(wrapper)[1]!.trigger('click')
+    await flushPromises()
+    expect(localStorage.getItem(`soapbot.draft.3.${A}`)).toBe('old')
+
+    chatApi.messages.mockResolvedValueOnce(page(A, [row(10, A, 'A base')]))
+    await sessionRows(wrapper)[0]!.trigger('click')
+    await flushPromises()
+    expect((textarea(wrapper).element as HTMLTextAreaElement).value).toBe('old')
+
+    chatApi.talk.mockResolvedValueOnce({ session_key: A, reply: 'ok', trace_id: 't' })
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+
+    // A reload must not bring the sent text back as unsent input.
+    expect(localStorage.getItem(`soapbot.draft.3.${A}`)).toBeNull()
+    wrapper.unmount()
+  })
+
+  it('R1: a talk send refused with 401 puts its text into the draft before the login redirect', async () => {
+    const wrapper = await mountView()
+    chatApi.talk.mockRejectedValueOnce(await apiError(401, 'account no longer exists'))
+    await submit(wrapper, 'expired')
+
+    expect(replace).toHaveBeenCalledWith({ path: '/chat/login', query: { next: '/chat' } })
+    expect(localStorage.getItem(`soapbot.draft.3.${A}`)).toBe('expired')
+    wrapper.unmount()
+  })
+
+  it('a stream the browser gave up on (HTTP error) is recreated after a pause', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const wrapper = await mountView()
+    const first = liveStream()
+    first.readyState = 2 // EventSource.CLOSED
+    first.onerror?.()
+    await flushPromises()
+    expect(FakeEventSource.all).toHaveLength(1)
+
+    await vi.advanceTimersByTimeAsync(3_100)
+    await flushPromises()
+
+    expect(FakeEventSource.all).toHaveLength(2)
+    expect(FakeEventSource.live()).toHaveLength(1)
+    wrapper.unmount()
+  })
+
+  it('R1: a tail read that lands after a sign-out does not write the draft back', async () => {
+    const wrapper = await mountView()
+    const answer = deferred<{ session_key: string; reply: string; trace_id: string }>()
+    chatApi.talk.mockReturnValueOnce(answer.promise)
+    await textarea(wrapper).setValue('late')
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+
+    chatApi.messages.mockResolvedValueOnce(page(B, [row(20, B, 'B base')]))
+    await sessionRows(wrapper)[1]!.trigger('click')
+    await flushPromises()
+
+    // The tail read that decides whether the text needs a draft is held open; the
+    // user signs out meanwhile, which clears every draft.
+    const tail = deferred<ChatMessagePage>()
+    chatApi.messages.mockReturnValueOnce(tail.promise)
+    answer.reject(await apiError(0, 'timeout'))
+    await flushPromises()
+    const { clearAllDrafts } = await import('@/lib/drafts')
+    clearAllDrafts()
+    tail.resolve({ session_key: A, messages: [], next_after_id: 0 })
+    await flushPromises()
+
+    // Writing it now would undo the clear and leave plaintext for the next user.
+    expect(localStorage.getItem(`soapbot.draft.3.${A}`)).toBeNull()
+    wrapper.unmount()
+  })
+
+  it('R1: a failed message that is only a substring of the draft is still appended', async () => {
+    const wrapper = await mountView()
+    const answer = deferred<{ session_key: string; reply: string; trace_id: string }>()
+    chatApi.talk.mockReturnValueOnce(answer.promise)
+    await textarea(wrapper).setValue('ok')
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+
+    await textarea(wrapper).setValue('okay')
+    chatApi.messages.mockResolvedValueOnce(page(B, [row(20, B, 'B base')]))
+    await sessionRows(wrapper)[1]!.trigger('click')
+    await flushPromises()
+
+    answer.reject(await apiError(400, 'bad request'))
+    await flushPromises()
+
+    // "ok" is not "okay": a substring check dropped the failed message.
+    expect(localStorage.getItem(`soapbot.draft.3.${A}`)).toBe('okay\nok')
     wrapper.unmount()
   })
 })

@@ -48,6 +48,25 @@ const SESSION_PATHS = new Map<string, boolean>([
   ['/api/accounts/login', false],
 ])
 
+/**
+ * Requests whose 401 is a form-level answer, not "the session you were using has
+ * expired". A wrong username or password on the chat sign-in page, or a sign-out of a
+ * session that was already dead, must not dispatch `UNAUTHORIZED_EVENT`: its handler
+ * opens the panel's bootstrap-token dialog, which has no business appearing over the
+ * chat login form or right after a sign-out. The caller shows the reason itself.
+ * `/api/auth/login` is deliberately not here: the operator's token dialog relies on
+ * the event (its own busy guard stops the dialog from reopening mid-attempt).
+ * Matched on the path without a query string, so a future query parameter cannot
+ * silently take a request out of this set.
+ */
+const QUIET_401 = new Set(['/api/accounts/login', '/api/accounts/register', '/api/auth/logout'])
+
+/** The path part of a request path, without `?query` or `#hash`. */
+function pathOnly(path: string): string {
+  const end = path.search(/[?#]/)
+  return end < 0 ? path : path.slice(0, end)
+}
+
 /** The CSRF cookie is deliberately readable; the session cookie is not. */
 function csrfToken(): string {
   for (const part of document.cookie.split(';')) {
@@ -109,7 +128,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     window.clearTimeout(timer)
   }
 
-  if (response.status === 401) {
+  if (response.status === 401 && !QUIET_401.has(pathOnly(path))) {
     // The server clears the cookie on logout. A 401 here means it expired or was
     // revoked; showing the login dialog is the only useful local reaction.
     window.dispatchEvent(new CustomEvent(UNAUTHORIZED_EVENT))
@@ -130,7 +149,9 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   }
 
   const signedOut =
-    (init.method ?? 'GET').toUpperCase() === 'POST' ? SESSION_PATHS.get(path) : undefined
+    (init.method ?? 'GET').toUpperCase() === 'POST'
+      ? SESSION_PATHS.get(pathOnly(path))
+      : undefined
   if (signedOut !== undefined) {
     // Before the caller gets its answer: the chat sign-in page navigates on success,
     // and the page it lands on must already be the new session's.

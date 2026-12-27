@@ -6,6 +6,7 @@ import { ApiError, api, chatApi, type ChatAccount, type ChatMessage, type ChatSe
 import MessageBubble from '@/components/chat/MessageBubble.vue'
 import NoteComposer from '@/components/chat/NoteComposer.vue'
 import { t } from '@/i18n'
+import { clearAllDrafts, DRAFT_PREFIX, draftsEpochNow } from '@/lib/drafts'
 
 const router = useRouter()
 
@@ -21,6 +22,8 @@ const loadingSessions = ref(true)
 const loadingMessages = ref(false)
 const loadingEarlier = ref(false)
 const saving = ref(false)
+/** The session whose submit is in flight: a switch must not disable the new session's composer. */
+const savingKey = ref('')
 const error = ref('')
 const noteError = ref('')
 const query = ref('')
@@ -34,6 +37,13 @@ const draft = ref('')
 let source: EventSource | null = null
 let pendingId = -1
 let sessionsTimer: ReturnType<typeof setInterval> | null = null
+let streamRetry: ReturnType<typeof setTimeout> | null = null
+
+/** How long to wait before recreating a stream the browser gave up on (HTTP error → CLOSED). */
+const STREAM_RETRY_MS = 3_000
+/** The retry delay doubles while streams keep failing, up to this ceiling. */
+const STREAM_RETRY_MAX_MS = 30_000
+let streamRetryDelay = STREAM_RETRY_MS
 
 /**
  * Identity of the open view, for every async continuation.
@@ -93,8 +103,6 @@ function newClientId(): string {
 /** Notes whose save failed while their draft slot was taken: one retry entry each. */
 const unsavedNotes = ref<{ key: string; text: string }[]>([])
 
-const DRAFT_PREFIX = 'soapbot.draft.'
-
 /**
  * Account-scoped draft key (audit S-FE-06).
  *
@@ -123,6 +131,46 @@ function saveDraft(session: string, text: string): void {
   } catch {
     // degraded: storage 满或被禁时草稿不持久化，当前输入不受影响。
   }
+}
+
+/** Whether `text` is already parked in a draft as a whole segment, not a substring. */
+function draftHolds(existing: string, text: string): boolean {
+  const trimmed = text.trim()
+  if (!trimmed) return true
+  // Whole segment with newline boundaries: matches multi-line messages too, while
+  // "ok" is not considered present in "okay".
+  return (
+    existing === trimmed ||
+    existing.startsWith(`${trimmed}\n`) ||
+    existing.endsWith(`\n${trimmed}`) ||
+    existing.includes(`\n${trimmed}\n`)
+  )
+}
+
+/**
+ * Keep a talk send's text where the user will find it: in the composer when its
+ * session is open and the input is empty, otherwise in the session's stored draft.
+ * When a draft slot already holds other text, the new text is appended rather than
+ * silently dropped — a taken slot used to lose the failed message. A message already
+ * present as its own line is not repeated (a substring check dropped "ok" whenever
+ * the draft held "okay").
+ */
+function parkDraftText(key: string, text: string): void {
+  const trimmed = text.trim()
+  if (!trimmed) return
+  if (key === activeKey.value) {
+    if (draft.value.trim() === '') {
+      draft.value = text
+      saveDraft(key, text)
+    } else if (!draftHolds(draft.value, trimmed)) {
+      draft.value = `${draft.value}\n${text}`
+      saveDraft(key, draft.value)
+    }
+    return
+  }
+  const stored = loadDraft(key)
+  if (stored.trim() === '') saveDraft(key, text)
+  else if (!draftHolds(stored, trimmed)) saveDraft(key, `${stored}\n${text}`)
 }
 
 /** This account's conversation session; empty when talk is off. */
@@ -188,6 +236,12 @@ async function scrollToBottom(smooth = false): Promise<void> {
 }
 
 function closeStream(): void {
+  // A scheduled reconnect belongs to the stream being closed: a session switch or a
+  // deactivation must not leave a timer that reopens it later.
+  if (streamRetry !== null) {
+    clearTimeout(streamRetry)
+    streamRetry = null
+  }
   source?.close()
   source = null
 }
@@ -300,6 +354,18 @@ function applyRead(key: string, seq: number, rows: ChatMessage[]): number {
   return added
 }
 
+/** Recreate a stream the browser closed on an HTTP error, backing off while it keeps failing. */
+function scheduleStreamRetry(): void {
+  if (streamRetry !== null || streamHeld || unmounted) return
+  const delay = Math.min(streamRetryDelay, STREAM_RETRY_MAX_MS)
+  streamRetryDelay = Math.min(streamRetryDelay * 2, STREAM_RETRY_MAX_MS)
+  streamRetry = setTimeout(() => {
+    streamRetry = null
+    if (streamHeld || unmounted || !activeKey.value) return
+    openStream()
+  }, delay)
+}
+
 function openStream(): void {
   closeStream()
   const key = activeKey.value
@@ -323,14 +389,38 @@ function openStream(): void {
   }
   stream.onerror = () => {
     if (source !== stream) return
-    // EventSource retries on its own; closing here would turn a transient proxy
-    // restart into a permanently dead stream until the user reloads. The badge
-    // below tells the user the stream is down instead of silently stalling.
+    // EventSource retries transient drops on its own, but an HTTP error (a proxy's
+    // 502 while the API restarts) closes it for good — readyState CLOSED, no retry
+    // from the browser. The badge below says the stream is down; recreating it after
+    // a pause is what keeps new rows coming instead of a dead stream until reload.
     streamState.value = 'reconnecting'
+    if (stream.readyState === 2) {
+      // EventSource.CLOSED
+      closeStream()
+      scheduleStreamRetry()
+    }
   }
   stream.onopen = () => {
     if (source !== stream) return
     streamState.value = 'live'
+    streamRetryDelay = STREAM_RETRY_MS
+  }
+}
+
+/**
+ * Before leaving a session, keep the text of talk bubbles that exist only in this
+ * view: a definite failure (nothing was archived) is parked in that session's draft
+ * right away; an unconfirmed send is checked against the archive first, so text that
+ * was actually archived does not come back as an inviting duplicate.
+ */
+function parkUndeliveredBubbles(key: string): void {
+  const readBefore = cursor.value
+  for (const row of messages.value) {
+    if (row.id >= 0 || row.role !== 'user') continue
+    if (row.state === 'send_failed') parkDraftText(key, row.content)
+    else if (row.state === 'unconfirmed' && row.client_id) {
+      void keepUndeliveredTalk(key, readBefore, row.client_id, row.content, false)
+    }
   }
 }
 
@@ -339,7 +429,12 @@ async function openSession(key: string): Promise<void> {
     detailOpen.value = true
     return
   }
-  if (activeKey.value) saveDraft(activeKey.value, draft.value)
+  if (activeKey.value) {
+    // The bubbles that would go with this view (failed or still unconfirmed talk
+    // sends) hand their text back to the session's draft first.
+    parkUndeliveredBubbles(activeKey.value)
+    saveDraft(activeKey.value, draft.value)
+  }
   draft.value = loadDraft(key)
   activeKey.value = key
   detailOpen.value = true
@@ -371,7 +466,9 @@ async function openSession(key: string): Promise<void> {
   } catch (err) {
     if (!isCurrent(seq, key)) return
     if (err instanceof ApiError && err.status === 401) {
-      await router.replace({ path: '/chat/login', query: { next: '/chat' } })
+      // A deactivated view has no business pulling the user off the page they moved
+      // to; the 401 event already asks the global handler for the login state.
+      if (!streamHeld) await router.replace({ path: '/chat/login', query: { next: '/chat' } })
       return
     }
     error.value = err instanceof Error ? err.message : t('chat.messages.error')
@@ -512,6 +609,10 @@ async function keepUndeliveredTalk(
   text: string,
   definite: boolean,
 ): Promise<void> {
+  // Captured before the wait: a sign-out during the tail read clears every draft and
+  // bumps this epoch. Writing the text afterwards would undo that clear and leave
+  // plaintext for the next user of the browser profile.
+  const epoch = draftsEpochNow()
   if (!definite) {
     try {
       const tail = await chatApi.messages(key, { afterId: readBefore, limit: 100 })
@@ -523,12 +624,10 @@ async function keepUndeliveredTalk(
       // degraded: the archive cannot be checked; keeping the text beats losing it.
     }
   }
-  if (key === activeKey.value) {
-    // A → B → A: the session was reopened meanwhile, so this is a new view of it.
-    if (draft.value === '') draft.value = text
-    return
-  }
-  if (loadDraft(key) === '') saveDraft(key, text)
+  if (unmounted || draftsEpochNow() !== epoch) return
+  // Wherever the user is by now, the text goes to the session's draft — appended when
+  // that slot is taken, never silently dropped.
+  parkDraftText(key, text)
 }
 
 async function sendTalk(text: string): Promise<void> {
@@ -538,6 +637,7 @@ async function sendTalk(text: string): Promise<void> {
   const readBefore = cursor.value
   const clientId = newClientId()
   saving.value = true
+  savingKey.value = key
   noteError.value = ''
   const optimistic: ChatMessage = {
     id: pendingId--,
@@ -580,6 +680,10 @@ async function sendTalk(text: string): Promise<void> {
       settleTalk(optimistic, refusal ? 'rejected' : 'ok', refusal || undefined)
     }
     if (refusal || !result.reply) noteError.value = refusal || t('chat.talk.refused')
+    // The server took the turn (refused or answered, it archived a row): a stored
+    // draft for this session is spent. Only when the composer is empty — text typed
+    // while the request ran is not this send's to clear.
+    if (draft.value === '') saveDraft(key, '')
     try {
       await syncTail(key, seq)
     } catch {
@@ -589,7 +693,10 @@ async function sendTalk(text: string): Promise<void> {
   } catch (err) {
     if (err instanceof ApiError && err.status === 401) {
       messages.value = messages.value.filter((row) => row.id !== optimistic.id)
-      await router.replace({ path: '/chat/login', query: { next: '/chat' } })
+      // Expired session: the typed text goes back to this session's draft so signing
+      // back in to the same account does not lose it.
+      parkDraftText(key, text)
+      if (!streamHeld) await router.replace({ path: '/chat/login', query: { next: '/chat' } })
       return
     }
     // 4xx (validation, talk disabled) is a definite refusal before the pipeline ran;
@@ -637,7 +744,12 @@ async function sendTalk(text: string): Promise<void> {
       }
     }
   } finally {
-    saving.value = false
+    // Only the operation that is still the newest one may clear the busy state: a
+    // second session's submit can have started while this one ran.
+    if (savingKey.value === key) {
+      saving.value = false
+      savingKey.value = ''
+    }
   }
 }
 
@@ -676,7 +788,7 @@ async function bootstrap(): Promise<void> {
     if (first) await openSession(first.session_key)
   } catch (err) {
     if (err instanceof ApiError && err.status === 401) {
-      await router.replace({ path: '/chat/login', query: { next: '/chat' } })
+      if (!streamHeld) await router.replace({ path: '/chat/login', query: { next: '/chat' } })
       return
     }
     error.value = err instanceof Error ? err.message : t('chat.messages.error')
@@ -690,6 +802,7 @@ async function saveNote(text: string, key = activeKey.value): Promise<void> {
   const seq = viewSeq
   const readBefore = cursor.value
   saving.value = true
+  savingKey.value = key
   noteError.value = ''
   // A retry of an unsaved note takes its entry back; a second failure re-adds it.
   unsavedNotes.value = unsavedNotes.value.filter(
@@ -713,6 +826,9 @@ async function saveNote(text: string, key = activeKey.value): Promise<void> {
     // about what the read has delivered, so it must not move the cursor.
     messages.value = messages.value.filter((row) => row.id !== optimistic.id)
     insertArchived(result.note)
+    // The stored draft belonged to the text just archived; a reload must not bring
+    // it back as unsent input. Text typed while saving is not cleared.
+    if (draft.value === '') saveDraft(key, '')
   } catch (err) {
     if (isCurrent(seq, key)) {
       messages.value = messages.value.filter((row) => row.id !== optimistic.id)
@@ -721,7 +837,10 @@ async function saveNote(text: string, key = activeKey.value): Promise<void> {
     // Wherever the user is by now, the text belongs to the session it was written in.
     await restoreNote(key, seq, text, readBefore)
   } finally {
-    saving.value = false
+    if (savingKey.value === key) {
+      saving.value = false
+      savingKey.value = ''
+    }
   }
 }
 
@@ -742,6 +861,7 @@ async function restoreNote(
   text: string,
   readBefore: number,
 ): Promise<void> {
+  const epoch = draftsEpochNow()
   const mine = `web:${me.value?.id ?? ''}`
   const isCopy = (row: ChatMessage): boolean =>
     row.id > readBefore &&
@@ -756,6 +876,9 @@ async function restoreNote(
   } catch {
     // degraded: the archive cannot be checked; the note is offered again, not dropped.
   }
+  // A sign-out while the archive was being read cleared every draft: putting the
+  // failed note back now would revive plaintext for the next user of the profile.
+  if (unmounted || draftsEpochNow() !== epoch) return
   const archived =
     read?.some(isCopy) === true ||
     (isCurrent(seq, key) && messages.value.some(isCopy))
@@ -795,9 +918,7 @@ async function logout(): Promise<void> {
   }
   // Clear per-session drafts: they are plaintext and were keyed by session, not
   // account, so the next user of this browser profile would see them pre-filled.
-  for (const key of Object.keys(localStorage)) {
-    if (key.startsWith('soapbot.draft.')) localStorage.removeItem(key)
-  }
+  clearAllDrafts()
   await router.replace('/chat/login')
 }
 
@@ -985,7 +1106,7 @@ onActivated(() => {
       <NoteComposer
         v-model="draft"
         :disabled="!activeKey || loadingMessages"
-        :saving="saving"
+        :saving="saving && savingKey === activeKey"
         :mode="isTalkSession ? 'talk' : 'note'"
         @submit="isTalkSession ? sendTalk($event) : saveNote($event)"
       />
