@@ -55,6 +55,18 @@ _CLOSE_BUSY = 1013
 #: A client that authenticated but never sends hello would otherwise hold the single
 #: slot forever (a half-open TCP connection looks exactly like a slow peer).
 _HELLO_TIMEOUT = 10.0
+#: Transport keepalive. The contract's own heartbeat is end→client and says nothing about
+#: whether the *client* is still there; with keepalive off, a peer that vanished behind a
+#: proxy (no FIN delivered) kept the single slot until the kernel gave up on TCP — and the
+#: bot's reconnects were all answered 1013 "already connected" in the meantime.
+_PING_INTERVAL = 20.0
+_PING_TIMEOUT = 20.0
+#: How many recent actions the end keeps for diagnostics. The record used to grow for the
+#: life of the process and hold every ``send_message`` body — base64 images and voice
+#: included: message content retained in memory with no consumer reading it.
+RECEIVED_ACTION_WINDOW = 64
+#: Longest string kept in a recorded action; anything longer is replaced by a marker.
+RECEIVED_ACTION_STRING = 128
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 
@@ -145,7 +157,8 @@ class ProtocolEndService:
                 self.host,
                 self.port,
                 max_size=contract.MAX_FRAME_BYTES,
-                ping_interval=None,
+                ping_interval=_PING_INTERVAL,
+                ping_timeout=_PING_TIMEOUT,
                 # Header-only bearer, refused during the upgrade. The handler re-checks.
                 process_request=lambda connection, request: ws_auth.reject_handshake(
                     connection, request, self.token, allow_query=False
@@ -256,12 +269,15 @@ class ProtocolEndService:
             try:
                 async for raw in ws:
                     await self._on_frame(ws, raw)
-            except Exception:
-                logger.debug("protocol end: client loop ended", exc_info=True)
+            except Exception as exc:
+                logger.info("protocol end: client disconnected reason=%s", type(exc).__name__)
             finally:
+                # Conditional on still owning the slot: ``_push`` may already have
+                # released it (and a newer client may have taken it). Clearing
+                # unconditionally would wipe the new client's "connected" signal.
                 if self._ws is ws:
                     self._ws = None
-                self._connected.clear()
+                    self._connected.clear()
         finally:
             self._claiming = False
 
@@ -295,9 +311,18 @@ class ProtocolEndService:
             else:
                 await ws.close(code=_CLOSE_UNAUTHORIZED, reason=exc.code)
             return
-        self.received_actions.append({"action": action.action, "params": action.params})
+        self._record_action(action)
         result = await self._dispatch(action)
         await ws.send(json.dumps(result))
+
+    def _record_action(self, action: contract.Action) -> None:
+        """Keep a bounded, content-free trace of what the end was asked to do."""
+        self.received_actions.append(
+            {"action": action.action, "params": _compact(action.params)}
+        )
+        excess = len(self.received_actions) - RECEIVED_ACTION_WINDOW
+        if excess > 0:
+            del self.received_actions[:excess]
 
     async def _dispatch(self, action: contract.Action) -> dict[str, Any]:
         try:
@@ -427,11 +452,36 @@ class ProtocolEndService:
         ws = self._ws
         if ws is None:
             raise RuntimeError("no client is connected")
-        await ws.send(json.dumps(payload))
+        try:
+            await ws.send(json.dumps(payload))
+        except ConnectionClosed as exc:
+            # The client loop has not noticed yet: it is parked in ``recv``, and a peer
+            # that vanished without a FIN delivers nothing to a sender. Release the
+            # slot here instead of at the price of one more failed heartbeat, and speak
+            # the callers' language — ``ConnectionClosed`` is not a ``RuntimeError``, so
+            # a bridge that caught only RuntimeError treated a dead client as a fatal
+            # error and dropped its own connection to the platform.
+            if self._ws is ws:
+                self._ws = None
+                self._connected.clear()
+            raise RuntimeError("client is gone") from exc
 
     async def send_raw(self, payload: dict[str, Any]) -> None:
         """Send an already-built frame. Tests use this to drive malformed input."""
         await self._push(payload)
+
+
+def _compact(value: Any) -> Any:
+    """Copy an action's params without long strings: shape kept, content dropped."""
+    if isinstance(value, str):
+        if len(value) > RECEIVED_ACTION_STRING:
+            return f"<{len(value)} chars omitted>"
+        return value
+    if isinstance(value, dict):
+        return {str(key): _compact(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_compact(item) for item in value]
+    return value
 
 
 def _param_text(params: dict[str, Any], name: str) -> str:

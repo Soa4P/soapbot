@@ -122,6 +122,21 @@ class Capability(StrEnum):
     """
 
 
+#: Segment type → the capability an adapter needs to carry it as-is. A type missing
+#: here is always carried (text has no narrower form to fall back to).
+_SEGMENT_CAPABILITY: dict[SegmentType, Capability] = {
+    SegmentType.TEXT: Capability.TEXT,
+    SegmentType.IMAGE: Capability.IMAGE,
+    SegmentType.AT: Capability.AT,
+    SegmentType.REPLY: Capability.REPLY,
+    SegmentType.FACE: Capability.FACE,
+    SegmentType.RECORD: Capability.RECORD,
+    SegmentType.VIDEO: Capability.VIDEO,
+    SegmentType.FILE: Capability.FILE,
+    SegmentType.FORWARD: Capability.FORWARD,
+}
+
+
 @dataclass(slots=True)
 class AdapterMeta:
     name: str
@@ -435,29 +450,35 @@ class Adapter(ABC):
         return cap in self.capabilities
 
     def supports_segment(self, seg_type: SegmentType) -> bool:
-        mapping = {
-            SegmentType.TEXT: Capability.TEXT,
-            SegmentType.IMAGE: Capability.IMAGE,
-            SegmentType.AT: Capability.AT,
-            SegmentType.REPLY: Capability.REPLY,
-            SegmentType.FACE: Capability.FACE,
-            SegmentType.RECORD: Capability.RECORD,
-            SegmentType.VIDEO: Capability.VIDEO,
-            SegmentType.FILE: Capability.FILE,
-            SegmentType.FORWARD: Capability.FORWARD,
-        }
-        cap = mapping.get(seg_type)
+        cap = _SEGMENT_CAPABILITY.get(seg_type)
         return cap is None or self.supports(cap)
 
-    def degrade(self, segments: list[MessageSegment]) -> list[MessageSegment]:
+    def degrade(
+        self,
+        segments: list[MessageSegment],
+        *,
+        supported: Callable[[Capability], bool] | None = None,
+    ) -> list[MessageSegment]:
         """Replace unsupported segments with text placeholders.
 
         This is the whole point of capability declaration: a reply that used
         markdown/at/record on a limited platform must still be deliverable.
+
+        ``supported`` narrows the check for one call. An adapter whose *peer* advertises
+        a subset of what the adapter itself can render passes that subset here, so the
+        placeholder rule is applied once, in one place, instead of the adapter keeping a
+        second copy of the loop.
         """
         out: list[MessageSegment] = []
         for seg in segments:
-            if self.supports_segment(seg.type):
+            if supported is None:
+                # Default path keeps consulting ``supports_segment`` so an existing
+                # subclass override of that hook is not silently bypassed.
+                supported_here = self.supports_segment(seg.type)
+            else:
+                cap = _SEGMENT_CAPABILITY.get(seg.type)
+                supported_here = cap is None or supported(cap)
+            if supported_here:
                 out.append(seg)
             else:
                 placeholder = seg.plain()

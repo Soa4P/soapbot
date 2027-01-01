@@ -599,7 +599,18 @@ class OneBot11Backend(ProtocolBackend):
                 time_value=float(payload.get("time") or 0) or None,
                 segments=segments,
             )
-        except (RuntimeError, contract.ContractError):
-            # No soapbot client connected, or a segment the contract refused: the
-            # runtime keeps running; the next message may find a connected peer.
-            logger.debug("OneBot backend dropped an inbound message", exc_info=True)
+        except Exception as exc:
+            # No soapbot client connected, a segment the contract refused, or a client
+            # that vanished mid-send: the runtime keeps running either way — the next
+            # message may find a connected peer. Anything but cancellation belongs here:
+            # this coroutine *is* the reader for the OneBot socket, so one escaped
+            # exception (``ConnectionClosed`` used to, being no RuntimeError) reported
+            # the platform itself as gone and waited for it to dial again. Only the
+            # type is logged: a contract error quotes the segment it refused.
+            # Unexpected types (a TypeError from a future edit of the publish path) are
+            # still kept from killing the reader, but logged at warning so they are not
+            # silently lost at debug level.
+            expected = isinstance(exc, (RuntimeError, contract.ContractError))
+            (logger.debug if expected else logger.warning)(
+                "OneBot backend dropped an inbound message err=%s", type(exc).__name__
+            )
