@@ -481,10 +481,36 @@ class OneBot11Adapter(Adapter):
             self.health.online = True
             self.health.connected_at = time.time()
             self.health.last_error = ""
+            reader_task = asyncio.create_task(self._reader_loop(ws))
+            self._reader_task = reader_task
+            self._tasks.add(reader_task)
+            reader_task.add_done_callback(self._tasks.discard)
+            reader_task.add_done_callback(self._forget_reader)
             try:
                 await self._refresh_self_info()
-                await self._reader_loop(ws)
+                # Same liveness contract as the forward supervisor: a reverse socket
+                # can be half-open too (NapCat's WS stays up while the QQ session is
+                # logged out), and websockets' own ping/pong would still answer. Each
+                # liveness window issues one get_status while the socket stays quiet;
+                # on failure the socket is closed so the runtime dials again.
+                while not self._closed and not reader_task.done():
+                    await asyncio.wait({reader_task}, timeout=_LIVENESS_WINDOW_S)
+                    if reader_task.done():
+                        break
+                    if not await self._probe_alive():
+                        logger.warning(
+                            "onebot11 reverse liveness probe failed account=%s — "
+                            "closing silent socket",
+                            self.account_id,
+                        )
+                        with contextlib.suppress(Exception):
+                            await ws.close()
+                        break
             finally:
+                if not reader_task.done():
+                    reader_task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError, Exception):
+                        await reader_task
                 # S-MSG-09: without this the slot kept pointing at a closed socket, so
                 # the *next* reconnect was refused with 1013 "already connected" and the
                 # adapter stayed dead until the process restarted — a plain protocol-end

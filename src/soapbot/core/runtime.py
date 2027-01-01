@@ -272,11 +272,13 @@ class BotRuntime:
         payloads, so draining them in the other order would leave archives created
         after the observer was already drained.
         """
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
         adapters = list(self.adapters.values())
 
         async def _drain_one(adapter: Any) -> None:
             try:
-                await adapter.drain_handlers(timeout=timeout)
+                await adapter.drain_handlers(timeout=max(0.1, deadline - loop.time()))
             except Exception as exc:  # pragma: no cover - shutdown must not raise
                 logger.warning("adapter drain failed %s: %s", adapter.meta.name, exc)
 
@@ -287,16 +289,15 @@ class BotRuntime:
             await asyncio.gather(*(_drain_one(adapter) for adapter in adapters))
         if self.passive is not None:
             try:
-                await self.passive.drain(timeout=timeout)
+                await self.passive.drain(timeout=max(0.1, deadline - loop.time()))
             except Exception as exc:  # pragma: no cover
                 logger.warning("passive observer drain failed: %s", exc)
         # Direct callers of dispatch() (the web talk endpoint, a plugin command's runtime
         # send) are not adapter handler tasks, so adapter.drain_handlers never saw them.
         # Wait for every in-flight dispatch; whatever is still running after the timeout
         # is cancelled and awaited, so it cannot resume after the database and HTTP pool
-        # have been closed.
-        loop = asyncio.get_running_loop()
-        deadline = loop.time() + timeout
+        # have been closed. The deadline is shared with the adapter drain above: a fresh
+        # timeout per phase added up to 2× the configured budget.
         while True:
             current = asyncio.current_task()
             pending = [
@@ -406,7 +407,7 @@ class BotRuntime:
         # Discard on completion as well: when this wrapper is cancelled and the child
         # outlives the 1 s grace below, the finally keeps it in _inflight so a later
         # drain can see it — but nothing ever removed it once it did finish.
-        task.add_done_callback(self._inflight.discard)
+        task.add_done_callback(self._forget_inflight)
         try:
             return await task
         except asyncio.CancelledError:
@@ -422,6 +423,17 @@ class BotRuntime:
         finally:
             if task.done():
                 self._inflight.discard(task)
+
+    def _forget_inflight(self, task: asyncio.Task[Any]) -> None:
+        """Drop a finished child and retrieve its exception.
+
+        Without ``task.exception()`` a child that failed after its cancelled wrapper
+        stopped awaiting it would warn "Task exception was never retrieved" at exit.
+        """
+        self._inflight.discard(task)
+        if not task.cancelled():
+            with contextlib.suppress(Exception):
+                task.exception()
 
     async def _dispatch(self, event: IncomingMessage) -> PipelineContext | None:
         """Run one message through the pipeline and its observers. Returns the context.

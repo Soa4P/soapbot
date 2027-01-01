@@ -19,12 +19,13 @@ Behaviour preserved from the pre-convergence version:
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from soapbot.backup import ARCHIVE_FORMAT, BackupError, create_backup
+from soapbot.backup import ARCHIVE_FORMAT, BackupError, create_backup, verify_backup
 
 #: Re-exported for callers that read the format constant off this module.
 __all__ = ["ARCHIVE_FORMAT", "BackupError", "build", "main"]
@@ -81,6 +82,14 @@ def main(argv: list[str] | None = None) -> int:
         )
     except BackupError as exc:
         print(f"备份失败：{exc}")
+        return 1
+
+    # Verify the archive we just wrote: a backup nobody has checked is how an operator
+    # learns about a bad archive on the day they need it. The CLI does the same.
+    try:
+        verify_backup(report.path, passphrase=os.environ.get("SOAPBOT_BACKUP_PASSPHRASE", ""))
+    except BackupError as exc:
+        print(f"备份校验失败：{exc}")
         return 1
 
     print(f"备份完成：{report.path}")

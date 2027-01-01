@@ -26,6 +26,7 @@ the host, outbound validation stops host data reaching a chat.
 from __future__ import annotations
 
 import contextvars
+import json
 import logging
 from collections.abc import Awaitable, Callable
 from contextlib import contextmanager
@@ -163,6 +164,24 @@ class PluginRecordSanitiser(logging.Filter):
         record.msg = _redact_detail(record.getMessage())
         record.args = None
         return True
+
+
+def _validated_tool_parameters(parameters: Any) -> dict[str, Any]:
+    """A tool's JSON schema, bounded so one plugin cannot bloat every model request.
+
+    Applied on both the in-process and the isolated path: the schema is sent to the
+    model verbatim, and an unbounded (or non-JSON) one is a cost/DoS surface either
+    way. Raises ``ValueError``; the caller decides whether to fail the registration
+    (in-process author error) or skip one tool from a worker frame.
+    """
+    resolved = parameters or {"type": "object", "properties": {}}
+    try:
+        encoded = json.dumps(resolved, ensure_ascii=False, separators=(",", ":"))
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise ValueError("tool parameters must be JSON-serialisable") from exc
+    if len(encoded.encode("utf-8")) > 8192:
+        raise ValueError("tool parameters exceed 8 KiB")
+    return resolved
 
 
 class PluginContext:
@@ -381,12 +400,22 @@ class PluginContext:
                 )
                 min_role = Role.ADMIN
 
+        parameters = meta.get("parameters") or {"type": "object", "properties": {}}
+        # The ready frame may be up to 4 MiB; parameters go into every model request
+        # verbatim. Refuse this one tool with a warning instead of raising: the same
+        # frame carries the worker's other commands/tools, and one over-cap schema must
+        # not wipe the whole registration.
+        try:
+            parameters = _validated_tool_parameters(parameters)
+        except ValueError as exc:
+            logger.warning("plugin %s tool %s parameters refused: %s", plugin, safe, exc)
+            return
         self._tools[safe] = {
             "handler": _forward,
             # Same cap as the in-process ``tool()`` decorator: an isolated worker's
             # description would otherwise reach every model request in full.
             "description": str(meta.get("description") or "")[:300],
-            "parameters": meta.get("parameters") or {"type": "object", "properties": {}},
+            "parameters": parameters,
             "min_role": min_role,
             "plugin": plugin,
             "proxied": True,
@@ -459,6 +488,7 @@ class PluginContext:
         safe = validate_command_name(name)
         if safe in self._tools:
             raise ValueError(f"tool {safe!r} already registered by this plugin")
+        resolved_parameters = _validated_tool_parameters(parameters)
 
         def decorator(fn: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
             if not callable(fn):
@@ -466,7 +496,7 @@ class PluginContext:
             self._tools[safe] = {
                 "handler": fn,
                 "description": str(description)[:300],
-                "parameters": parameters or {"type": "object", "properties": {}},
+                "parameters": resolved_parameters,
                 "min_role": min_role,
                 "plugin": self.plugin,
             }
