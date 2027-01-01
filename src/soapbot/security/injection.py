@@ -490,9 +490,20 @@ def redact(text: str) -> str:
     out = re.sub(
         r"(?i)\bBearer\s+[A-Za-z0-9._\-]{8,}", "Bearer ***REDACTED***", out
     )
+    # A secret word ending a *compound* key counts as well: ``access_token=``,
+    # ``refresh_token=`` and ``client_secret=`` are the shapes real clients emit (an
+    # OneBot URL with ``?access_token=`` used to pass through here untouched, while
+    # ``token=`` right next to it was masked). The key must *end* with the word and be
+    # followed by ``=``/``:`` — ``max_tokens=`` and ``token_count=`` are counters, and
+    # masking them would hide the numbers an operator opens the log to read. A quoted
+    # key/value (JSON in a log line) is matched too. The value runs to the next quote
+    # or whitespace rather than stopping at ``&``/``;``/``,``: masking half of
+    # ``password=p@ss&word`` would still leave the tail in the log. Over-redacting the
+    # rest of a query string is the cheap side of this trade.
     out = re.sub(
-        r"(?i)\b(api[_-]?key|token|secret|password|passwd|authorization)\b"
-        r"(\s*[=:]\s*)(\S+)",
+        r"(?i)\b((?:[a-z0-9]+[_-])*"
+        r"(?:api[_-]?key|[a-z0-9]+[_-]key|token|secret|password|passwd|authorization))"
+        r"([\"']?\s*[=:]\s*[\"']?)([^\"'\s]+)",
         lambda m: f"{m.group(1)}{m.group(2)}***REDACTED***",
         out,
     )

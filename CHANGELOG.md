@@ -10,6 +10,45 @@
 
 ## [Unreleased]
 
+### 修复：连接边界（协议端重启后的事件丢弃、未认证 NOTICE、断连清理与凭据脱敏）
+
+全仓只读架构审查后逐条核实并修复的适配器/协议端问题。每一项都先复现再修：
+
+- **协议端重启后机器人「装聋」**：`adapters/protocol_v1.py` 的 `_seq` 只增不重置，而协议端的
+  `seq` 是进程内计数器，重启后从 1 重数；适配器把新端的头 N 条事件全判成「序号未前进」丢弃
+  （N 是重启前收过的全部事件），只能靠心跳约 30 秒追平一条。现握手成功后 `_seq = 0`——序号只守
+  一条连接，跨重连的重放由持久的 `_seen` 窗口去重。既有重连测试在重启前没推过消息，正好绕开。
+- **端能力解析了但从不使用**：`hello_ok.capabilities` 被读进 `_end_capabilities` 后没有任何
+  消费者，图片照样发给未声明 `send.image` 的端，整帧被 `unsupported_capability` 拒掉、整条回复
+  丢失。`send()` 现按端声明的集合降级（文本永不降级，引用同理），`get_self()` 在端未声明
+  `action.get_login_info` 时直接用握手身份，不再发起注定失败的调用。
+- **未认证传输的 NOTICE 绕过守卫直达插件**：NOTICE 按设计不过流水线，`core/runtime.py`
+  `_on_notice` 又不看 `transport_authenticated`，于是被传输拒绝背书的对端可以伪造 `group_id`
+  驱动插件钩子（及其发送面）。现在直接拒绝并写 `authz/notice/deny` 审计。
+- **OneBot 反向无 token 时回环监听被标为已认证**：`onebot11.py` 用监听地址判回环，默认绑定
+  下所有连接都被信任，而 docstring 与启动警告都承诺「事件标记为未认证、被守卫拒绝」。现在
+  只有**正向**回环管道保留免 token 信任。**行为变化**：`mode: reverse` + 无 token +
+  `allow_unauthenticated_reverse: true` 的部署，事件将按文档所述被守卫拒绝（设置 token 即恢复）。
+- **一个非对象 JSON 帧结束 reader**：`null`/`[]`/标量会走到 `payload.get` 抛 `AttributeError`，
+  `sender`/`time` 类型不对则抛 `AttributeError`/`ValueError`，都被 reader 当成连接错误——一次
+  畸形帧就换一次重连（反向要对端重拨）。现在先查深度再解析，非对象帧丢弃并告警，字段类型受检。
+- **连接地址连同 `?access_token=` 写进日志**：`onebot11.py` 每次重连都把完整 `ws_url` 记 INFO
+  日志（进面板环缓冲）。现在记录前去掉 query/userinfo。
+- **`redact()` 不认复合键**：键名匹配用了 `\b`，`token=`/`api_key=` 会遮，`access_token=`、
+  `refresh_token=`、`client_secret=`、`*_key=` 原样通过。现在接受以 secret 词结尾的复合键与 JSON
+  引号形态；`max_tokens=`/`tokens_used=` 这类计数保持可读（secret 词必须是键的最后一段）。
+- **协议端的半开客户端占着唯一槽位**：传输层 keepalive 关闭，对端无声消失时 `_ws` 不清理，
+  机器人每次重连都被 1013 拒绝，直到内核放弃 TCP。现在打开 ping/pong；`_push` 遇到
+  `ConnectionClosed` 立即释放槽位并转成 `RuntimeError`，`finally` 只在仍持有槽位时清理
+  （否则会抹掉新客户端的连接信号）。协议端的 `received_actions` 原先无限增长并保留完整
+  消息参数（含 base64 图片/语音），现在上限 64 条且超长字符串替换为长度标记。
+- **OneBot 桥一次推送失败就掉线**：`onebot_backend._forward_message` 只接 `RuntimeError` 与
+  契约错误，`ConnectionClosed` 不是 `RuntimeError` 的子类——soapbot 侧断开期间来一条消息，桥
+  自己到运行时的连接就被报为断开。现在转发路径捕获 `Exception`（取消仍向上传播）。
+- **测试**：新增 `tests/test_adapter_boundaries.py`（13 项）与 `tests/test_log_redaction.py`
+  （12 项）；全量 **3366 → 3391 passed / 31 skipped**（本机 Windows 口径）；`ruff check` 通过；
+  mypy 维护基线 80 条不变（Python 3.12 实测 79 条）；协议一致性 12/0/2。
+
 ### 修复：面板架构边界（身份纪元下的凭证与轮询生命周期）
 
 一轮只读架构审查（前端）后逐条核实并修复的结构性问题：

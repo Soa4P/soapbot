@@ -63,6 +63,21 @@ _DEDUP_WINDOW = 2048
 
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
+#: Adapter capability → the wire capability an end must advertise before the adapter
+#: sends that segment. ``hello_ok.capabilities`` is where the end says what it can do
+#: ("absent means unsupported", ``docs/protocol-contract.md``); the adapter used to
+#: parse the set and then send everything anyway, so an end without ``send.image``
+#: answered ``unsupported_capability`` and the *whole* reply was lost where the image
+#: should have become a text placeholder.
+_CAPABILITY_TO_WIRE: dict[Capability, contract.WireCapability] = {
+    Capability.IMAGE: contract.WireCapability.SEND_IMAGE,
+    Capability.AT: contract.WireCapability.SEND_AT,
+    Capability.REPLY: contract.WireCapability.SEND_REPLY,
+    Capability.FACE: contract.WireCapability.SEND_FACE,
+    Capability.RECORD: contract.WireCapability.SEND_RECORD,
+    Capability.FILE: contract.WireCapability.SEND_FILE,
+}
+
 
 class ProtocolV1Adapter(Adapter):
     """Client for soapbot protocol v1."""
@@ -224,7 +239,15 @@ class ProtocolV1Adapter(Adapter):
         if payload.get("type") == "error":
             raise RuntimeError(f"protocol end refused the handshake: {payload.get('code')}")
         hello_ok = contract.parse_hello_ok(payload)
+        # ``seq`` is the end's process-local counter, so a restarted end counts from 1
+        # again. Measured against the last value seen on the *previous* connection, every
+        # event was "not advancing" until the new end had counted that high — which, on
+        # an idle link, the end's own heartbeat manages once per interval. The counter
+        # therefore guards one connection only; a replay across reconnects is caught by
+        # the persistent ``_seen`` window instead.
+        self._seq = 0
         self._end_capabilities = hello_ok.capabilities
+        self.health.extra["end_capabilities"] = sorted(self._end_capabilities)
         self._self_id = hello_ok.user_id or self.account_id
         self._nickname = hello_ok.nickname
         # The version was accepted and the end named itself; from here the connection
@@ -402,6 +425,29 @@ class ProtocolV1Adapter(Adapter):
         )
 
     # ------------------------------------------------------------------- outbound
+    def _end_supports(self, cap: Capability) -> bool:
+        """Whether the connected end can carry ``cap`` right now.
+
+        The class-level ``capabilities`` is what this adapter can render on a complete
+        end; the end's ``hello_ok`` narrows it. Text is never narrowed: it is the one
+        segment the contract requires every end to carry, and degrading it would leave
+        nothing to send.
+        """
+        wire = _CAPABILITY_TO_WIRE.get(cap)
+        if wire is None:
+            return cap in self.capabilities
+        return wire.value in self._end_capabilities
+
+    def _end_advertises(self, action: str) -> bool:
+        """Whether the end declared the capability ``action`` is gated on.
+
+        An action with no capability mapping is treated as not advertised: the gate is
+        for the few optional actions above, and an unmapped future one should be refused
+        until someone decides which capability covers it.
+        """
+        wire = contract.wire_action_capability(action)
+        return bool(wire) and wire in self._end_capabilities
+
     async def _call(
         self, action: str, params: dict[str, Any], *, timeout: float = _ACTION_TIMEOUT_S
     ) -> contract.ActionResult:
@@ -419,7 +465,10 @@ class ProtocolV1Adapter(Adapter):
             self._pending.pop(action_id, None)
 
     async def send(self, message: OutgoingMessage) -> MessageReceipt:
-        segments = self.degrade(message.segments)
+        # Degraded against what *this end* advertised, not against the adapter's own
+        # full set: an image sent to an end without ``send.image`` is refused as a whole
+        # frame, whereas degraded here it arrives as its text placeholder.
+        segments = self.degrade(message.segments, supported=self._end_supports)
         try:
             wire = contract.segments_to_wire(segments)
         except contract.ContractError as exc:
@@ -429,7 +478,7 @@ class ProtocolV1Adapter(Adapter):
             "target": message.target_id,
             "segments": wire,
         }
-        if message.reply_to and Capability.REPLY in self.capabilities:
+        if message.reply_to and self._end_supports(Capability.REPLY):
             params["reply_to"] = message.reply_to
         try:
             result = await self._call("send_message", params)
@@ -441,7 +490,14 @@ class ProtocolV1Adapter(Adapter):
         return MessageReceipt(ok=bool(message_id), message_id=message_id)
 
     async def get_self(self) -> AccountInfo:
-        if not self._nickname and self._ws is not None:
+        # An end that did not declare ``action.get_login_info`` would answer
+        # ``unsupported_capability``; the handshake already named the account, so the
+        # call is skipped rather than attempted and swallowed.
+        if (
+            not self._nickname
+            and self._ws is not None
+            and self._end_advertises("get_login_info")
+        ):
             try:
                 result = await self._call("get_login_info", {})
             except Exception:

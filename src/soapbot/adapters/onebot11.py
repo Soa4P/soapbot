@@ -20,16 +20,19 @@ import asyncio
 import contextlib
 import json
 import logging
+import math
 import time
 import uuid
 from secrets import SystemRandom
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 from websockets.asyncio.client import connect as ws_connect
 from websockets.asyncio.server import serve as ws_serve
 
 from soapbot.core import ws_auth
 from soapbot.core.adapter import Adapter, AdapterMeta, Capability
+from soapbot.core.jsonguard import JsonTooDeepError, check_depth
 from soapbot.core.message import (
     EventType,
     IncomingMessage,
@@ -42,6 +45,34 @@ from soapbot.core.message import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _log_url(url: str) -> str:
+    """The URL minus the parts that can carry a credential.
+
+    OneBot implementations commonly take ``?access_token=`` (or userinfo) in the
+    WebSocket URL. Logging the address as configured wrote that token into the info
+    log on every reconnect — and so into the panel's log ring, where the general
+    redactor does not recognise an ``access_token=`` query parameter.
+    """
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname or ""
+        netloc = f"[{host}]" if ":" in host else host
+        if parts.port:
+            netloc = f"{netloc}:{parts.port}"
+        return urlunsplit((parts.scheme, netloc, parts.path, "", ""))
+    except ValueError:
+        return "?"
+
+
+def _timestamp(raw: Any) -> float:
+    """``time`` as a float, or now. An odd ``time`` on one frame is not worth the reader."""
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return time.time()
+    return value if math.isfinite(value) else time.time()
 
 #: First reconnect delay, doubled per failed attempt up to ``_RECONNECT_MAX_S``.
 #:
@@ -185,8 +216,15 @@ class OneBot11Adapter(Adapter):
         # A forward connection without a token used to be marked authenticated, so a
         # MITM (or a hijacked protocol end) could forge user_id/owner actions. Loopback
         # stays trusted without a token: the pipe never leaves the machine.
-        self._transport_authenticated = bool(access_token) or self._ws_host_loopback()
-        """Trusted only with a token or when the pipe cannot leave the machine."""
+        #
+        # That exemption is for the forward pipe only. In reverse mode ``_url`` is the
+        # *listen* address, so testing it for loopback trusted every connection on the
+        # default bind — while ``_start_reverse`` and its startup warning promise that a
+        # tokenless listener marks its events unauthenticated and the guard refuses them.
+        self._transport_authenticated = bool(access_token) or (
+            mode == "forward" and self._ws_host_loopback()
+        )
+        """Trusted only with a token, or on a loopback pipe the adapter dialed itself."""
 
     def _ws_host_loopback(self) -> bool:
         from urllib.parse import urlparse
@@ -239,7 +277,9 @@ class OneBot11Adapter(Adapter):
         self.health.connected_at = time.time()
         self.health.last_seen_at = time.time()
         self.health.last_error = ""
-        logger.info("onebot11 forward connected url=%s account=%s", url, self.account_id)
+        logger.info(
+            "onebot11 forward connected url=%s account=%s", _log_url(url), self.account_id
+        )
         task = asyncio.create_task(self._reader_loop(self._ws))
         self._tasks.add(task)
         # Tracked separately from ``_tasks``: the handler set also holds the supervisor,
@@ -516,9 +556,23 @@ class OneBot11Adapter(Adapter):
                 # quiet stretches.
                 self.health.last_seen_at = time.time()
                 try:
+                    # Depth first: ``json.loads`` raises RecursionError — not a
+                    # ValueError — on a few thousand nested brackets, and that would
+                    # end this reader like any other error below.
+                    check_depth(raw)
                     payload = json.loads(raw)
-                except json.JSONDecodeError:
+                except JsonTooDeepError:
+                    logger.warning("onebot11 over-deep frame dropped")
+                    continue
+                except ValueError:
+                    # Covers JSONDecodeError and a frame that is not valid UTF-8.
                     logger.warning("onebot11 non-json frame dropped")
+                    continue
+                if not isinstance(payload, dict):
+                    # ``null``, ``[]`` or a bare scalar used to reach ``payload.get`` and
+                    # end the reader with an AttributeError, so one malformed frame cost
+                    # a reconnect (reverse: a fresh dial from the protocol side).
+                    logger.warning("onebot11 non-object frame dropped")
                     continue
                 await self._dispatch(payload)
         except asyncio.CancelledError:
@@ -596,7 +650,8 @@ class OneBot11Adapter(Adapter):
             "self_id": str(payload.get("self_id", self.account_id)),
         }
         if notice_type == "group_upload":
-            notice["file_name"] = str((payload.get("file") or {}).get("name", ""))
+            raw_file = payload.get("file")
+            notice["file_name"] = str(raw_file.get("name", "")) if isinstance(raw_file, dict) else ""
 
         return IncomingMessage(
             adapter=self.meta.name,
@@ -608,7 +663,7 @@ class OneBot11Adapter(Adapter):
             segments=[],
             group_id=group_id,
             self_id=str(payload.get("self_id", self.account_id)),
-            timestamp=float(payload.get("time", time.time())),
+            timestamp=_timestamp(payload.get("time")),
             raw={"payload": payload, "notice": notice},
             event_type=EventType.NOTICE,
             transport_authenticated=self._transport_authenticated,
@@ -616,7 +671,11 @@ class OneBot11Adapter(Adapter):
 
     def _to_incoming(self, payload: dict[str, Any]) -> IncomingMessage | None:
         message_type = payload.get("message_type")
-        sender_raw = payload.get("sender") or {}
+        # Type-checked rather than trusted: ``sender`` and ``time`` come off the wire,
+        # and a list or a string where an object was expected used to escape as an
+        # AttributeError/ValueError from inside the reader loop.
+        sender_raw = payload.get("sender")
+        sender_raw = sender_raw if isinstance(sender_raw, dict) else {}
         user_id = str(payload.get("user_id", ""))
         sender = Sender(
             user_id=user_id,
@@ -639,9 +698,9 @@ class OneBot11Adapter(Adapter):
             sender=sender,
             segments=parse_message_array(payload.get("message")),
             group_id=str(payload.get("group_id", "")),
-            group_name=str((payload.get("sender") or {}).get("group_name", "")),
+            group_name=str(sender_raw.get("group_name", "")),
             self_id=str(payload.get("self_id", self.account_id)),
-            timestamp=float(payload.get("time", time.time())),
+            timestamp=_timestamp(payload.get("time")),
             raw=payload,
             event_type=EventType.MESSAGE,
             transport_authenticated=self._transport_authenticated,

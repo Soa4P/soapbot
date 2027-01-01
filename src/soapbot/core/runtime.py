@@ -466,6 +466,18 @@ class BotRuntime:
         the adapter's reader loop, which is waiting on nothing in particular and
         would simply stop receiving notices if this raised.
         """
+        # Fail closed: an event that never carries the attribute is untrusted, not
+        # authenticated. A future adapter that forgets to set it must not turn this
+        # gate into a no-op.
+        if not getattr(event, "transport_authenticated", False):
+            # A notice never meets the guard stage — it has no reply to admit — so the
+            # transport's verdict is the only gate it has. Without this check a peer
+            # the transport refused to vouch for could still drive plugin hooks, and
+            # through them ``_send_via_adapter``, by naming any group id. The guard
+            # refuses the same peer's *messages*; the notice path used to be the way
+            # around it.
+            self._audit_unauthenticated_notice(event)
+            return
         if self.plugins is None:
             return
         check = getattr(self.plugins, "has_notice_hooks", None)
@@ -501,6 +513,23 @@ class BotRuntime:
                 notice.get("type"),
                 type(exc).__name__,
             )
+
+    @staticmethod
+    def _audit_unauthenticated_notice(event: IncomingMessage) -> None:
+        """Record a refused notice the same way the guard stage records a refused message."""
+        try:
+            from soapbot.security.audit import get_audit_log
+
+            get_audit_log().record(
+                kind="authz",
+                action="notice",
+                outcome="deny",
+                detail="transport reported an unauthenticated peer",
+                trace_id=event.trace_id,
+                meta_session=event.session_key,
+            )
+        except Exception:  # pragma: no cover - auditing must never break dispatch
+            logger.debug("notice denial audit failed", exc_info=True)
 
     async def _send_via_adapter(self, session_key: str, text: str) -> None:
         """Delivery path for plugin-initiated sends.
