@@ -278,9 +278,25 @@ async def test_browse_client_consumes_browse_not_http(monkeypatch) -> None:
             self.content = b"ok"
             self.headers: dict = {}
 
+        async def aiter_bytes(self):
+            yield self.content
+
+        async def aclose(self) -> None:
+            return None
+
+    class _Stream:
+        async def __aenter__(self):
+            return _Resp()
+
+        async def __aexit__(self, *exc):
+            return False
+
     class _Client:
         async def request(self, method, url, **kwargs):
             return _Resp()
+
+        def stream(self, method, url, **kwargs):
+            return _Stream()
 
         async def aclose(self):
             return None

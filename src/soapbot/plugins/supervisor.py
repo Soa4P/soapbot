@@ -119,6 +119,20 @@ def plugin_log_line(plugin: str, message: Any) -> str:
     return redact_log(str(message or ""))[:300]
 
 
+def log_plugin_frame(plugin: str, level: Any, message: Any) -> None:
+    """Leave a worker ``log`` frame at the level the child asked for.
+
+    The PEP 578 audit hook reports ``import:subprocess`` / ``socket.connect`` /
+    ``ctypes.dlopen`` as ``warning`` frames. Everything used to be logged at DEBUG,
+    which the production INFO level drops — so the observation existed only on paper.
+    """
+    line = plugin_log_line(plugin, message)
+    if str(level or "").lower() in ("warning", "warn", "error", "critical"):
+        logger.warning("plugin log plugin=%s level=%s msg=%s", plugin, level, line)
+    else:
+        logger.debug("plugin log plugin=%s level=%s msg=%s", plugin, level, line)
+
+
 def stderr_sink_for(plugin: str):
     """The stderr sink the manager wires up, redaction included.
 
@@ -1515,6 +1529,10 @@ class PluginWorker:
         except FrameTooLargeError as exc:
             await self.stop()
             raise IsolationError(str(exc)) from exc
+        except asyncio.CancelledError:
+            with contextlib.suppress(Exception):
+                await asyncio.shield(self.stop(timeout=1.0))
+            raise
 
         deadline = time.monotonic() + timeout
         try:
@@ -1528,11 +1546,8 @@ class PluginWorker:
                 # A plugin may log during setup. Skipping non-ready frames here keeps
                 # an incidental ctx.log() from being mistaken for the boot reply.
                 if isinstance(ready, dict) and ready.get("type") == "log":
-                    logger.debug(
-                        "plugin log plugin=%s level=%s msg=%s",
-                        self.config.plugin,
-                        ready.get("level"),
-                        str(ready.get("message", ""))[:300],
+                    log_plugin_frame(
+                        self.config.plugin, ready.get("level"), ready.get("message", "")
                     )
                     continue
                 if isinstance(ready, dict) and ready.get("type") == "call":
@@ -1561,6 +1576,13 @@ class PluginWorker:
             # Same release as every other exit: setup may already have forked helpers.
             self._release_tree(proc.pid)
             raise PluginTimeoutError("plugin setup did not finish in time") from None
+        except asyncio.CancelledError:
+            # A hook has a 2 s budget while a heavy plugin can take longer than that
+            # just to import; cancellation during setup used to leave a live child
+            # that was in no registry, so stop_all/unload never reached it.
+            with contextlib.suppress(Exception):
+                await asyncio.shield(self.stop(timeout=1.0))
+            raise
         if not isinstance(ready, dict) or ready.get("type") != "ready":
             raise WorkerCrashedError("plugin worker sent an unexpected boot reply")
         if not ready.get("ok"):
@@ -1916,11 +1938,10 @@ class PluginWorker:
                         )
 
                     if kind == "log":
-                        logger.debug(
-                            "plugin log plugin=%s level=%s msg=%s",
+                        log_plugin_frame(
                             self.config.plugin,
                             frame.get("level"),
-                            plugin_log_line(self.config.plugin, frame.get("message", "")),
+                            frame.get("message", ""),
                         )
                         continue
 
@@ -1930,6 +1951,15 @@ class PluginWorker:
 
                     # Unknown frame types are ignored rather than fatal: a newer child
                     # protocol must not wedge an older host.
+            except asyncio.CancelledError:
+                # The dispatch layer's ``wait_for`` (8 s) starts before this method's
+                # inner deadline (also 8 s), so it expires first and the wait loop is
+                # cancelled — never reaching the timeout branch above. Without this the
+                # child keeps running the handler (and the next queued invoke gets
+                # executed later) while the caller has already been told "超时".
+                with contextlib.suppress(Exception):
+                    await asyncio.shield(self._abort("cancelled"))
+                raise
             finally:
                 self._active = None
 
@@ -2242,7 +2272,9 @@ class PluginSupervisor:
         )
         try:
             await worker.start()
-        except Exception as exc:
+        except BaseException as exc:
+            # BaseException on purpose: cancellation of a pending start (see
+            # PluginWorker.start) must take the same clean-up path as a failed one.
             self._last_error[plugin] = type(exc).__name__
             # The child reports only the exception *type* on the wire; the stack lives
             # in its stderr. A failed start used to discard the worker — and with it

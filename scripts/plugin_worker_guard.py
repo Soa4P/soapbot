@@ -10,7 +10,7 @@ only *observes* and reports, so the same explicit-recovery rule holds everywhere
 It checks, without writing any business data:
 
 * the container is running and healthy via ``docker compose ps``;
-* the number of ``-I -c`` worker children, against the configured ceiling;
+* the number of ``-I <script.py>`` worker children, against the configured ceiling;
 * ``Z``-state children of the container (a zombie is a reaping bug, not a crash);
 * the loopback health endpoint.
 
@@ -41,10 +41,15 @@ HEALTH_URL = os.environ.get("SOAPBOT_GUARD_HEALTH_URL", "http://127.0.0.1:6185/a
 DEFAULT_MAX_WORKERS = 16
 COMMAND_TIMEOUT = 10
 
-#: Matches the resident worker's argv: ``python -I -c <script>``. The one-shot runner
-#: uses the same shape, so both are counted; that is intentional, they are both
-#: plugin processes paid for by this host.
-_WORKER_RE = re.compile(r"(?:^|\s)-I\s+-c\s")
+#: Matches the resident worker's argv: ``python -I <worker-script.py>``, where the script
+#: lives under ``soapbot-plugin-workers/worker-<hex>.py`` (see
+#: ``isolation.worker_script_path``). The one-shot runner uses the same shape, so both are
+#: counted. It used to match ``-I -c``: the worker source moved into a file for Windows'
+#: command-line limit, and the old regex stopped matching anything — so the count was
+#: silently always zero and neither the over-capacity nor the zombie warning could fire.
+_WORKER_RE = re.compile(
+    r"(?:^|\s)-I\s+\S*soapbot-plugin-workers[/\\]worker-[0-9a-f]{16}\.py(?:\s|$)"
+)
 
 
 @dataclass
@@ -190,8 +195,8 @@ def self_test() -> Report:
     """Deterministic report used by offline tests; no docker, network or files."""
     ps = (
         "pid ppid stat args\n"
-        "100 1 Ss python -I -c plugin-worker-script\n"
-        "101 100 Z python -I -c one-shot-runner-script\n"
+        "100 1 Ss python -I /tmp/soapbot-plugin-workers/worker-0123456789abcdef.py\n"
+        "101 100 Z python -I /tmp/soapbot-plugin-workers/worker-fedcba9876543210.py\n"
         "102 1 Ss /usr/bin/dockerd\n"
     )
     workers, zombies = parse_ps(ps)

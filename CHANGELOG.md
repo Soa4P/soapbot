@@ -10,6 +10,23 @@
 
 ## [Unreleased]
 
+### 修复：插件子系统边界（超时取消、取消启动、cron 隔离、HTTP 流式上限与参数来源）
+
+全仓只读架构审查（插件子系统范围）后逐条核实并修复；high 项用真实 worker 或实测复现过：
+
+- **「超时即 kill」在生产路径不可达**：`dispatch._HANDLER_TIMEOUT` 的外层 `wait_for` 先于 worker 内层 deadline 创建，必然先到期，于是走取消而不是 `_abort`/`_kill_tree`——用户被告知超时、子进程继续跑、排队帧延后执行，挂死的 handler 让该 worker 在重载前无响应。`PluginWorker.invoke` 现捕获取消时 `shield(_abort("cancelled"))` 再上抛；`_start_unlocked` 改捕获 `BaseException`。
+- **取消进行中的启动留下孤儿 worker**：`PluginWorker.start()` 等 ready 帧被取消时无清理，子进程不在 `_workers` 里、`stop_all` 杀不到且绕过 `max_workers`。现在取消同样走护盾化的 `stop()`。
+- **一个永不命中的 cron 表达式拖垮后续全部插件的定时任务**：`croniter.is_valid("0 0 30 2 *")` 为 True 但 `get_next` 抛错，`run_due` 无 try，每个 tick 在该 job 处中断。现逐 job 捕获、写 `cron/block` 审计并标为不可调度（重载后重试）；加载与 `ctx.cron` 注册期实算一次 `get_next`。
+- **插件 HTTP 先把整包读进宿主内存再截断**：`SafeHttpClient.fetch` 改 `client.stream()` 边读边计数，到上限即停。
+- **内置 `code.run` 绕过参数来源校验**：`vet_arguments` 提到 `invoke()` 最前，内置 / 插件 / MCP 三条路径共用，`tainted_egress` 对 `code.run` 生效。
+- **MCP 外部工具输出未脱敏**：`_invoke_external` 返回前过 `scrub_plugin_output` 与 canary 检查。
+- **隔离注册不截断描述/用法**：`register_proxied_command`（200/100）与 `register_proxied_tool`（300）对齐进程内路径。
+- **隔离启动失败不 `unregister`**：失败插件名永久占槽位；失败分支补 `unregister`。
+- **看门狗正则与真实 spawn 形态脱节**：只匹配 `-I -c`，真实 argv 是 `-I <临时脚本>`；改为匹配 `soapbot-plugin-workers[/\\]worker-<16hex>.py`，自检样例同步并在测试里用真实 `worker_script_path`。
+- **worker 审计钩子告警在生产级别不可见**：`log_plugin_frame` 按帧的 level 记 warning；`check_plugin_ipc.py` 的 `log.redact` 不变量指向新助手（75→76 条）。
+- **畸形 URL 让 `_resource_allowed` 抛异常**：捕获 `ValueError` 返回 False（记为参数来源拒绝，不再把回合标脏）。
+- **测试**：新增 `tests/test_plugin_boundaries.py`（12 项）；全量 **3403 passed / 31 skipped**（本机 Windows 口径）、`ruff check` 通过、mypy 维护基线 80 条不变（3.12 实测 79）、IPC 审计 76 条、安全边界 95/95、`check_test_gaps --strict` 通过。
+
 ### 修复：连接边界（协议端重启后的事件丢弃、未认证 NOTICE、断连清理与凭据脱敏）
 
 全仓只读架构审查后逐条核实并修复的适配器/协议端问题。每一项都先复现再修：

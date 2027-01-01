@@ -90,7 +90,10 @@ def _resource_allowed(value: str) -> bool:
     """
     try:
         assert_url_allowed(value)
-    except SSRFBlockedError:
+    except (SSRFBlockedError, ValueError):
+        # A malformed URL raises ValueError from urlsplit/port parsing instead of
+        # returning False; letting it escape turned a denial into "tool failed" and
+        # tainted the turn as if the tool had run.
         return False
     return True
 
@@ -572,7 +575,20 @@ class PluginToolRegistry:
                 principal=principal,
                 detail="external tool",
             )
-            return str(result)
+            # External tool output reaches the model's context like a plugin tool's:
+            # scrub credential-shaped substrings and refuse a boundary-canary leak.
+            # It used to be returned raw while the plugin path got the full treatment.
+            text = scrub_plugin_output(str(result), max_chars=4000)
+            if leaked_canary(text):
+                self.audit.record(
+                    kind="plugin",
+                    action=f"tool:{name}",
+                    outcome="quarantine",
+                    principal=principal,
+                    detail="external tool canary leak",
+                )
+                return "错误：工具返回了不安全的内容。"
+            return text
         if failed:
             return "错误：外部工具调用失败。"
         return "错误：没有这个工具。"
@@ -628,12 +644,18 @@ class PluginToolRegistry:
         session_key: str = "",
     ) -> str:
         builtin = self._builtins.get(name)
-        if builtin is not None:
-            return await self._invoke_builtin(builtin, name, arguments, principal)
-        # Parameter-level admission runs here, at the action boundary, for both plugin
-        # and MCP tools. Role checks answer "may this caller use this tool"; this
-        # answers "may *these arguments* select that resource". Keeping the check in
-        # the same function as the dispatch removes the check-then-act window.
+        # Parameter-level admission runs here, at the action boundary, for every tool
+        # path — builtin, plugin and MCP. Role checks answer "may this caller use this
+        # tool"; this answers "may *these arguments* select that resource". Keeping
+        # the check in the same function as the dispatch removes the check-then-act
+        # window. Builtins used to return above this point, so a tainted argument
+        # reached ``code.run`` while the same argument was refused for every other
+        # egress tool.
+        if not isinstance(arguments, dict):
+            # Checked before the admission gate: the gate walks the arguments as a
+            # mapping, and a non-mapping used to be answered politely by the builtin /
+            # plugin handlers below.
+            return "错误：参数格式不正确。"
         admission = vet_arguments(
             arguments,
             resource_check=_resource_allowed,
@@ -648,6 +670,8 @@ class PluginToolRegistry:
                 detail=f"parameter provenance: {admission.reason}",
             )
             return f"错误：参数来源未通过校验（{admission.reason}）。"
+        if builtin is not None:
+            return await self._invoke_builtin(builtin, name, arguments, principal)
 
         # Exact namespace parsing, not a prefix test: ``mcp__anything`` used to be
         # routed to a third-party process even when no such server existed, and a
@@ -821,8 +845,42 @@ class PluginCronRunner:
         # particularly hard to notice.
         self._tz = ZoneInfo(timezone or settings.default_timezone)
         self._next_due: dict[tuple[str, str], float] = {}
+        # ``key -> expression`` that could not be scheduled. Storing the expression lets
+        # a reload with the same job name but a fixed cron be retried on the next tick
+        # (reload is atomic, so the key never leaves ``live``).
+        self._unschedulable: dict[tuple[str, str], str] = {}
 
     # ------------------------------------------------------------------ schedule
+    def _try_next_after(
+        self, expr: str, ts: float, plugin: str, key: tuple[str, str]
+    ) -> float | None:
+        """``_next_after`` for the tick loop: an impossible expression is reported, not fatal.
+
+        ``croniter.is_valid("0 0 30 2 *")`` is True — February never has a 30th — and
+        ``get_next`` raises. ``run_due`` used to propagate that from inside the loop
+        over all loaded plugins, so every tick aborted at this job and every plugin
+        loaded after it never ran again.
+        """
+        try:
+            return self._next_after(expr, ts)
+        except Exception as exc:
+            self._unschedulable[key] = expr
+            self._next_due.pop(key, None)
+            logger.warning(
+                "plugin cron job cannot be scheduled plugin=%s job=%s err=%s",
+                plugin,
+                key[1],
+                type(exc).__name__,
+            )
+            self.audit.record(
+                kind="plugin",
+                action="cron",
+                outcome="block",
+                detail=f"job={key[1]} has no next run: {type(exc).__name__}",
+                plugin=plugin,
+            )
+            return None
+
     def _next_after(self, expr: str, ts: float) -> float:
         """First scheduled time strictly after ``ts``, as a POSIX timestamp."""
         from croniter import croniter
@@ -869,16 +927,26 @@ class PluginCronRunner:
             for job in loaded.context.cron_jobs:
                 key = (loaded.name, str(job["name"]))
                 live.add(key)
+                if self._unschedulable.get(key) == str(job["expr"]):
+                    continue
+                # A different expression under the same job name is a reloaded job:
+                # forget the earlier refusal and try scheduling it again.
+                self._unschedulable.pop(key, None)
                 due = self._next_due.get(key)
                 if due is None:
-                    self._next_due[key] = self._next_after(str(job["expr"]), ts)
+                    nxt = self._try_next_after(str(job["expr"]), ts, loaded.name, key)
+                    if nxt is not None:
+                        self._next_due[key] = nxt
                     continue
                 if ts < due:
                     continue
                 # Reschedule *before* running: a job that raises, or a tick that
                 # arrives late, must not leave the entry in the past and re-fire it
                 # on the next tick.
-                self._next_due[key] = self._next_after(str(job["expr"]), ts)
+                nxt = self._try_next_after(str(job["expr"]), ts, loaded.name, key)
+                if nxt is None:
+                    continue
+                self._next_due[key] = nxt
                 ran += 1
                 # Observers see the tick before the job runs, so a handler measuring
                 # duration can bracket it. Rescheduling already happened above: a
@@ -894,6 +962,11 @@ class PluginCronRunner:
         # otherwise an unloaded job's timestamp lingers and would fire on reload.
         for key in [k for k in self._next_due if k not in live]:
             del self._next_due[key]
+        # A reloaded plugin may have fixed the expression: forget the refusal once
+        # the job is gone, so the new one is tried again. (A same-name reload with a
+        # changed expression is handled at the top of the loop.)
+        for key in [k for k in self._unschedulable if k not in live]:
+            del self._unschedulable[key]
         return ran
 
     async def _run_job(self, loaded: LoadedPlugin, job: dict[str, Any]) -> None:

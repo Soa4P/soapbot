@@ -268,9 +268,17 @@ def collect() -> list[Result]:
     out.append(
         _require(
             SUPERVISOR,
-            'plugin_log_line(self.config.plugin, frame.get("message", ""))',
+            "line = plugin_log_line(plugin, message)",
             "log.redact",
             "isolated log frames are redacted before the host logger",
+        )
+    )
+    out.append(
+        _require(
+            SUPERVISOR,
+            "log_plugin_frame(",
+            "log.redact",
+            "log frames go through the level-aware redacting helper",
         )
     )
     out.append(
