@@ -38,6 +38,7 @@ into ``data/plugins`` still has no approval record and is still refused.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import secrets
@@ -484,6 +485,22 @@ async def _attach_adapters(runtime) -> None:
 async def _shutdown() -> None:
     global _GATEWAY, _PLUGIN_MANAGER, _RUNTIME, _SCHEDULER
 
+    # One wall-clock budget for the drain step. systemd (TimeoutStopSec) and Docker
+    # (stop_grace_period) kill the process at a fixed moment, and drain used to take a
+    # fresh timeout per adapter plus one for in-flight dispatch, which could consume
+    # the whole budget before the database was closed and plugin workers were unloaded.
+    # Draining now takes what is left of the budget; the remaining steps keep their
+    # own internal timeouts.
+    loop = asyncio.get_running_loop()
+    try:
+        grace = float(settings.shutdown_grace_seconds)
+    except Exception:  # pragma: no cover - shutdown must not raise
+        grace = 10.0
+    # The budget governs the drain step below (the one unbounded wait); the teardown
+    # steps after it carry their own timeouts. Reading the setting is guarded: an
+    # AttributeError here would abort teardown before gateway/scheduler/DB cleanup.
+    deadline = loop.time() + max(2.0, grace)
+
     # First, stop accepting new actions. The gateway sends through the same adapter
     # the runtime is about to close, so draining first would let a queued
     # ``send_group_msg`` race the adapter's own shutdown.
@@ -515,7 +532,7 @@ async def _shutdown() -> None:
         # turns their last write into an exception inside a cancelled task — which
         # looks like a clean stop and silently loses the replies that were underway.
         try:
-            await runtime.drain(timeout=5.0)
+            await runtime.drain(timeout=min(5.0, max(0.5, deadline - loop.time())))
         except Exception as exc:  # pragma: no cover - shutdown must not raise
             logger.warning("runtime drain failed: %s", exc)
         # Close the Bilibili HTTP pool before the runtime stops: a plugin or command

@@ -440,18 +440,22 @@ class ProviderRouter:
                     raise ProviderError("stream produced no content")
                 return
             except Exception as exc:
-                stat.calls += 1 if not produced else 0
-                stat.failures += 1
-                stat.consecutive_failures += 1
-                stat.last_error = redact(scrub_prompt_echo(str(exc)))[:200]
-                errors.append(f"{provider.id}: {stat.last_error}")
                 if produced:
-                    # Half an answer is already in the group. A second provider would
-                    # continue someone else's sentence; surfacing the break is honest.
+                    # Half an answer is already in the group. Record the failure, then
+                    # surface the break: a second provider would continue someone
+                    # else's sentence.
+                    stat.failures += 1
+                    stat.consecutive_failures += 1
+                    stat.last_error = redact(scrub_prompt_echo(str(exc)))[:200]
                     raise
-                logger.warning(
-                    "provider=%s stream failed: %s", provider.id, stat.last_error
+                # Same bookkeeping as the chat path — including the cooldown, which
+                # this loop never set: a provider whose stream endpoint was broken was
+                # retried (and warned about) on every streamed turn forever.
+                detail = self._record_failure(
+                    provider.id, exc, (time.perf_counter() - t0) * 1000, cooldown=True
                 )
+                errors.append(f"{provider.id}: {detail}")
+                logger.warning("provider=%s stream failed: %s", provider.id, detail)
 
         self._open_breaker(" | ".join(errors)[:300])
         raise ProviderError("all stream providers failed: " + " | ".join(errors))

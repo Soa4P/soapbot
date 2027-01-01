@@ -187,6 +187,43 @@ def _snapshot_database(source: Path, destination: Path) -> None:
         src.close()
 
 
+def _write_member(archive: zipfile.ZipFile, source: Path, arcname: str) -> str:
+    """Add one file in a single streaming pass and return its sha256.
+
+    ``archive.write`` followed by ``_sha256_file`` reads the file twice; a file that
+    changed in between (a config being saved, uploaded media) would be archived with
+    one content and hashed from another, and verify would reject the fresh archive.
+    """
+    digest = hashlib.sha256()
+    with source.open("rb") as reader, archive.open(arcname, "w") as writer:
+        while True:
+            chunk = reader.read(1024 * 1024)
+            if not chunk:
+                break
+            digest.update(chunk)
+            writer.write(chunk)
+    return digest.hexdigest()
+
+
+def _check_member_size(path: Path, arcname: str) -> None:
+    """Refuse to archive a member the restore side would refuse to read.
+
+    ``create_backup`` used to read every file whole into memory and impose no limit,
+    while restore rejects any member above ``MAX_MEMBER_BYTES`` — so a >512 MiB
+    database produced an archive that verify called "too large" on every run. Failing
+    here names the file instead.
+    """
+    try:
+        size = path.stat().st_size
+    except OSError as exc:
+        raise BackupError(f"无法读取 {arcname}：{exc}") from exc
+    if size > MAX_MEMBER_BYTES:
+        raise BackupError(
+            f"{arcname} 超过 {MAX_MEMBER_BYTES // (1024 * 1024)} MiB，"
+            "恢复侧不会读取更大的成员"
+        )
+
+
 def _is_excluded(name: str) -> bool:
     """Dotfiles are skipped inside ``config/`` (editor/OS litter); ``.env`` lives under
     data/ and is handled explicitly."""
@@ -252,12 +289,13 @@ def create_backup(
                     # the archive replaces anything.
                     _assert_sqlite_ok(snapshot)
                     schema_version = _schema_version(snapshot)
-                    body = snapshot.read_bytes()
-                    archive.writestr(f"data/{DB_NAME}", body)
-                    files.append(f"data/{DB_NAME}")
+                    _check_member_size(snapshot, f"data/{DB_NAME}")
                     # Hashed from the snapshot, not the live file: the live file keeps
                     # changing, so hashing it would certify bytes that are not here.
-                    checksums[f"data/{DB_NAME}"] = _sha256_bytes(body)
+                    checksums[f"data/{DB_NAME}"] = _write_member(
+                        archive, snapshot, f"data/{DB_NAME}"
+                    )
+                    files.append(f"data/{DB_NAME}")
                 finally:
                     # SQLite leaves ``-shm``/``-wal`` beside a copy it opened. Observed
                     # on the deployment: two stray files per backup left in the output
@@ -271,13 +309,14 @@ def create_backup(
 
             for name in DATA_SIBLINGS:
                 source = data_dir / name
-                if not source.is_file():
+                # Symlinks are skipped everywhere else in this walk; one planted at a
+                # secret name must not make the archive carry the link's target.
+                if not source.is_file() or source.is_symlink():
                     continue
                 arcname = f"data/{name}"
-                body = source.read_bytes()
-                archive.writestr(arcname, body)
+                _check_member_size(source, arcname)
+                checksums[arcname] = _write_member(archive, source, arcname)
                 files.append(arcname)
-                checksums[arcname] = _sha256_bytes(body)
 
             # Everything else under data/ (plugin packages, uploaded media, notes) is
             # part of what a restore has to bring back — the tar.gz predecessor archived
@@ -297,10 +336,9 @@ def create_backup(
                 arcname = f"data/{relative}"
                 if arcname in handled:
                     continue
-                body = path.read_bytes()
-                archive.writestr(arcname, body)
+                _check_member_size(path, arcname)
+                checksums[arcname] = _write_member(archive, path, arcname)
                 files.append(arcname)
-                checksums[arcname] = _sha256_bytes(body)
 
             if config_dir is not None:
                 config_dir = Path(config_dir)
@@ -309,10 +347,9 @@ def create_backup(
                         if not path.is_file() or path.is_symlink() or _is_excluded(path.name):
                             continue
                         arcname = f"config/{path.relative_to(config_dir).as_posix()}"
-                        body = path.read_bytes()
-                        archive.writestr(arcname, body)
+                        _check_member_size(path, arcname)
+                        checksums[arcname] = _write_member(archive, path, arcname)
                         files.append(arcname)
-                        checksums[arcname] = _sha256_bytes(body)
 
             manifest = {
                 "tool": "soapbot-backup",

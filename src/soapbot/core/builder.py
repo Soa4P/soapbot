@@ -175,6 +175,7 @@ def build_pipeline(
     router=None,
     scene=None,
     layers=None,
+    daily_budget=None,
 ) -> Pipeline:
     """Build the pipeline. Stage order is load-bearing.
 
@@ -324,6 +325,11 @@ def build_pipeline(
         tts = EdgeTts(settings.voice_tts_voice)
 
     # --- generation ---
+    if daily_budget is None and settings.model_daily_token_budget > 0:
+        daily_budget = DailyTokenBudget(
+            settings.model_daily_token_budget,
+            path=settings.data_dir / "llm-usage.json",
+        )
     if engine is not None:
         # 看屏幕（screen 能力面第一阶段）的注入点：抓帧发生在更早的命令/插件阶段，
         # tile 落在宿主 SCREEN_INBOX 里，这里在模型运行前一步消费它——插件命令的
@@ -344,14 +350,7 @@ def build_pipeline(
                     if settings.model_session_token_budget > 0
                     else None
                 ),
-                daily_budget=(
-                    DailyTokenBudget(
-                        settings.model_daily_token_budget,
-                        path=settings.data_dir / "llm-usage.json",
-                    )
-                    if settings.model_daily_token_budget > 0
-                    else None
-                ),
+                daily_budget=daily_budget,
             )
         )
         pipeline.add(SafetyStage())
@@ -509,6 +508,16 @@ def build_runtime(
     elif allow_unknown_private and not access.allow_all_private:
         access = replace(access, allow_all_private=True)
 
+    # One ledger shared by ModelStage (main completion) and the engine's direct
+    # vision / LIGHT calls, so both count against the same daily ceiling.
+    daily_budget = (
+        DailyTokenBudget(
+            settings.model_daily_token_budget,
+            path=settings.data_dir / "llm-usage.json",
+        )
+        if settings.model_daily_token_budget > 0
+        else None
+    )
     engine: AIEngine | None = None
     if provider_router.list_providers():
         history_provider = None
@@ -550,6 +559,7 @@ def build_runtime(
             # only pays for the turns that aged out since the last one.
             summary_loader=memory.latest_summary_meta if memory is not None else None,
             summary_saver=memory.save_summary if memory is not None else None,
+            daily_budget=daily_budget,
         )
     else:
         logger.warning("no providers configured; model stage disabled")
@@ -735,6 +745,7 @@ def build_runtime(
         tools=tool_registry,
         tool_approvals=tool_approvals,
         scene=scene_layer,
+        daily_budget=daily_budget,
     )
     # The trace collector is wired here, in the one place that assembles the runtime,
     # rather than in `app.py`. `Pipeline.observe` is the only hook that sees per-stage

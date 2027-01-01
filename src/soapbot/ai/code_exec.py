@@ -122,6 +122,21 @@ class CodeRunTool:
             argv += ["python3", "-c", code]
         return argv
 
+    async def _remove_container(self, runtime: str, name: str) -> None:
+        """Best-effort name-based removal of a container whose client was killed."""
+        kill = await asyncio.create_subprocess_exec(
+            runtime,
+            "rm",
+            "-f",
+            name,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        try:
+            await asyncio.wait_for(kill.wait(), timeout=5)
+        finally:
+            close_process_transport(kill)
+
     async def call(
         self, arguments: dict[str, Any], *, principal: Any = None
     ) -> str:
@@ -150,6 +165,7 @@ class CodeRunTool:
         argv[0] = runtime
         started = time.monotonic()
         proc = None
+        finished = False
         try:
             proc = await asyncio.create_subprocess_exec(
                 *argv,
@@ -162,25 +178,8 @@ class CodeRunTool:
             )
             exit_code: int | None = proc.returncode
             truncated = len(stdout) > MAX_OUTPUT_CHARS or len(stderr) > MAX_OUTPUT_CHARS
+            finished = True
         except TimeoutError:
-            if proc is not None:
-                with contextlib.suppress(Exception):
-                    proc.kill()
-                with contextlib.suppress(Exception):
-                    await proc.wait()
-                close_process_transport(proc)
-            # The container may outlive the client; kill it by name. Best effort:
-            # --rm removes it if it did exit.
-            with contextlib.suppress(Exception):
-                kill = await asyncio.create_subprocess_exec(
-                    runtime, "rm", "-f", name,
-                    stdout=asyncio.subprocess.DEVNULL,
-                    stderr=asyncio.subprocess.DEVNULL,
-                )
-                try:
-                    await asyncio.wait_for(kill.wait(), timeout=5)
-                finally:
-                    close_process_transport(kill)
             return json.dumps(
                 {
                     "exit_code": None,
@@ -192,7 +191,10 @@ class CodeRunTool:
                 ensure_ascii=False,
             )
         finally:
-            if proc is not None:
+            async def _cleanup() -> None:
+                if proc is None:
+                    # ``create_subprocess_exec`` failed: no container exists to remove.
+                    return
                 try:
                     if proc.returncode is None:
                         with contextlib.suppress(Exception):
@@ -202,6 +204,20 @@ class CodeRunTool:
                 finally:
                     # Every exit path must close the pipes while the loop is alive.
                     close_process_transport(proc)
+                if not finished:
+                    # Timeout returned above, or this coroutine was cancelled by the
+                    # dispatch layer's own ``wait_for`` — which starts first and so is
+                    # the ordinary path when both timeouts equal the tool budget.
+                    # Killing the attached CLI client does not stop the container, so
+                    # remove it by name.
+                    with contextlib.suppress(Exception):
+                        await self._remove_container(runtime, name)
+
+            # Shielded as one unit: if a second cancellation lands while waiting for
+            # the client to exit, the container removal must still run — it is the
+            # step that actually stops a model-written infinite loop.
+            with contextlib.suppress(Exception):
+                await asyncio.shield(_cleanup())
 
         duration_ms = int((time.monotonic() - started) * 1000)
         logger.info(

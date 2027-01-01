@@ -70,8 +70,13 @@ class DailyTokenBudget:
 
     The per-session budget above bounds one conversation; a caller who starts a new
     session gets a new budget, so "open a new chat" walks around it. This one counts
-    every model call the process makes against one calendar day and is on disk: a
-    crash, a restart or a new session does not refill it.
+    the main completions *and* the engine's direct vision/light-slot calls the process
+    makes against one calendar day, persisted so a crash, a restart or a new session
+    does not refill it. If a write fails (sharing violation, full disk) the in-memory
+    count still enforces the cap, ``snapshot()["persisted"]`` turns false, and the next
+    ``used()`` check retries the write; a restart during that degraded window starts
+    today's count fresh, which is the documented residual of a ledger that cannot be
+    written.
 
     Same approximation as the session budget (prompt estimate + reported/estimated
     completion). The unit is tokens, not currency: providers price tokens, but a
@@ -99,6 +104,7 @@ class DailyTokenBudget:
         self._lock = threading.Lock()
         self._date = ""
         self._used = 0
+        self._persist_failed = False
 
     @property
     def enabled(self) -> bool:
@@ -148,6 +154,15 @@ class DailyTokenBudget:
     def used(self) -> int:
         with self._lock:
             self._load()
+            if self._persist_failed and self._path is not None:
+                # Retry the write on the next check: the first failure may have been a
+                # transient sharing violation. Success clears the degraded flag.
+                try:
+                    self._save()
+                    self._persist_failed = False
+                except OSError:
+                    # Still degraded; the next check tries again.
+                    self._persist_failed = True
             return self._used
 
     def remaining(self) -> int:
@@ -165,7 +180,20 @@ class DailyTokenBudget:
         with self._lock:
             self._load()
             self._used += int(tokens)
-            self._save()
+            try:
+                self._save()
+                self._persist_failed = False
+            except OSError as exc:
+                # The provider has already been paid for this call. A ledger write
+                # failure (Windows sharing violation, full disk) must not turn the
+                # spent turn into a stage error that discards the reply; the
+                # in-memory count still enforces the cap until the next save works.
+                # The degraded state is surfaced in snapshot() so the panel can tell
+                # "enforced in memory only" from "persisted".
+                self._persist_failed = True
+                logger.warning(
+                    "daily token ledger could not be saved: %s", type(exc).__name__
+                )
             return self._used
 
     def snapshot(self) -> dict:
@@ -177,6 +205,9 @@ class DailyTokenBudget:
             "used": used,
             "remaining": max(0, self.limit - used) if self.enabled else 0,
             "date": self._date,
+            # False after a failed write: the cap is still enforced in memory for this
+            # process, but a restart would lose today's count.
+            "persisted": not self._persist_failed,
         }
 
 

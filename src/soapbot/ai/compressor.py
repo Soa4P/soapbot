@@ -98,6 +98,25 @@ _FACT_PATTERNS = [
     re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+"),
 ]
 
+#: Hard ceiling for the persisted rolling summary. The prompt asks for ≤400 chars, so
+#: this is generous headroom; the ceiling exists because the summary is pinned through
+#: every trimming step, so once it alone exceeds the token budget the conversation can
+#: never fit — and unconstrained concatenation reached that point after a few dozen folds.
+_MAX_SUMMARY_CHARS = 1600
+
+
+def _cap_summary(text: str | None) -> str:
+    """Bound a summary (including one loaded from storage before this cap existed).
+
+    ``None`` is accepted: a ``summary_loader`` with no stored row can hand back None,
+    and the pre-cap code treated a falsy summary as absent.
+    """
+    if not text:
+        return ""
+    if len(text) <= _MAX_SUMMARY_CHARS:
+        return text
+    return text[:_MAX_SUMMARY_CHARS].rstrip() + "…"
+
 
 class ContextCompressor:
     def __init__(
@@ -121,6 +140,10 @@ class ContextCompressor:
         budget = max(256, cfg.max_prompt_tokens - cfg.reserve_for_reply)
 
         result = CompressionResult(messages=list(messages), original_tokens=original)
+        # Bound a legacy persisted summary too: only the fold path used to apply the
+        # cap, so a summary grown beyond it before the fix would still ride along
+        # through _attach_summary and stay pinned.
+        prior_summary = _cap_summary(prior_summary)
         result.summary = prior_summary
         working = list(messages)
 
@@ -341,7 +364,19 @@ class ContextCompressor:
             )
             new_summary = ""
 
-        merged = f"{summary}\n{new_summary}".strip() if summary else new_summary.strip()
+        # The prompt above hands the summariser the prior summary *and* the new slice
+        # and asks for one merged summary, so its answer replaces the prior. The old
+        # ``prior + "\n" + new`` duplicated the prior on every fold and grew without
+        # bound until the pinned summary alone exceeded the budget. An empty answer
+        # (after a quarantine) keeps the prior, as before. A surprisingly short answer
+        # from a model that was asked to merge is kept alongside the prior instead of
+        # replacing it: a terse reply must not silently erase facts the prior held.
+        if summary and new_summary and len(new_summary.strip()) < min(80, len(summary) // 2):
+            merged = _cap_summary(f"{summary}\n{new_summary.strip()}".strip())
+        else:
+            merged = new_summary.strip() or summary.strip()
+            if len(merged) > _MAX_SUMMARY_CHARS:
+                merged = _cap_summary(merged)
         watermark = candidates[-1]["_id"] if incremental else prior_watermark
         window_start = candidates[0]["_id"] if incremental and prior_watermark == 0 else None
         if not merged:

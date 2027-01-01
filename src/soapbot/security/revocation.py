@@ -185,6 +185,21 @@ class RevocationStore:
         # Keep the entry until it would have expired anyway; after that the signature
         # check rejects it on its own.
         self._entries[jti] = max(int(exp or 0), moment)
+        # ``prune`` only ran once at startup, so entries whose own expiry had passed
+        # stayed for the life of the process and every revoke rewrote all of them.
+        # Opportunistic (over a threshold, not every call) so an explicit ``prune()``
+        # right after two revokes still reports what it removed.
+        if len(self._entries) > 256:
+            # ``token != jti``: an expired or missing ``exp`` stores ``moment`` for the
+            # entry just added, and pruning it in the same call would report success
+            # for an id that is not in the flushed file.
+            stale = [
+                token
+                for token, expires in self._entries.items()
+                if token != jti and expires <= moment
+            ]
+            for token in stale:
+                del self._entries[token]
         self._flush()
         return True
 

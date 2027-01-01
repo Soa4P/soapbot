@@ -272,11 +272,19 @@ class BotRuntime:
         payloads, so draining them in the other order would leave archives created
         after the observer was already drained.
         """
-        for adapter in self.adapters.values():
+        adapters = list(self.adapters.values())
+
+        async def _drain_one(adapter: Any) -> None:
             try:
                 await adapter.drain_handlers(timeout=timeout)
             except Exception as exc:  # pragma: no cover - shutdown must not raise
                 logger.warning("adapter drain failed %s: %s", adapter.meta.name, exc)
+
+        if adapters:
+            # Concurrent: each adapter used to get the full timeout back to back, so
+            # three adapters with a stuck handler spent 3×5 s and overran the service's
+            # shutdown budget before the database was even closed.
+            await asyncio.gather(*(_drain_one(adapter) for adapter in adapters))
         if self.passive is not None:
             try:
                 await self.passive.drain(timeout=timeout)
@@ -395,6 +403,10 @@ class BotRuntime:
         """Run one message in its own task, tracked so ``drain`` can cancel just it."""
         task = asyncio.create_task(self._dispatch(event))
         self._inflight.add(task)
+        # Discard on completion as well: when this wrapper is cancelled and the child
+        # outlives the 1 s grace below, the finally keeps it in _inflight so a later
+        # drain can see it — but nothing ever removed it once it did finish.
+        task.add_done_callback(self._inflight.discard)
         try:
             return await task
         except asyncio.CancelledError:

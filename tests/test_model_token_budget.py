@@ -186,6 +186,7 @@ def test_the_daily_count_is_persisted_and_a_restart_does_not_refill_it(tmp_path)
         "used": 30,
         "remaining": 70,
         "date": "2026-12-13",
+        "persisted": True,
     }
 
 

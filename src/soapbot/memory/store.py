@@ -429,6 +429,10 @@ class MemoryStore:
         in the WebUI); they just stop being model input.
         """
         async with self.db.session_factory()() as session:
+            # SQLite treats a negative LIMIT as "no limit": a negative setting used to
+            # replay the whole session on every turn. The ceiling matches the other
+            # page readers (messages_since / messages_page).
+            limit = max(1, min(int(limit), 200))
             stmt = select(MessageRow).where(
                 MessageRow.session_key == session_key,
                 MessageRow.role.in_(REPLAYABLE_ROLES),

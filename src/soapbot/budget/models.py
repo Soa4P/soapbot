@@ -25,6 +25,7 @@ converted, so the rounding rule lives in exactly one function.
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass, field
 from enum import StrEnum
 
@@ -233,12 +234,19 @@ def parse_amount(text: str) -> int:
     if not raw:
         raise InvalidAmountError("金额不能为空")
 
-    # Strip a leading currency symbol/marker, then thousands separators.
+    # Strip a leading currency symbol/marker, then validate the numeric shape.
     for symbol in (*_SYMBOLS.values(), "¥", "$", "€", "RMB", "CNY"):
         if symbol and raw.startswith(symbol):
             raw = raw[len(symbol) :].strip()
             break
-    raw = raw.replace(",", "").replace("，", "")
+    raw = raw.replace("，", ",")
+    # Plain digits with optional thousands groups and a fractional part. ``Decimal``
+    # alone also accepts "1e1", "1_0", "+5", ".5" and "12." — none is a price a user
+    # meant, and the exponent form turns a small typo into a huge amount.
+    if re.fullmatch(r"\d{1,3}(?:,\d{3})+(?:\.\d+)?", raw):
+        raw = raw.replace(",", "")
+    elif not re.fullmatch(r"\d+(?:\.\d+)?", raw):
+        raise InvalidAmountError(f"无法识别的金额：{text}")
 
     try:
         # ``Decimal`` rather than ``float``: parsing then scaling in float turns
