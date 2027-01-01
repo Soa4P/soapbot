@@ -1258,6 +1258,10 @@ class PluginLoader:
                 detail=detail,
                 plugin=name,
             )
+            # The registration above is otherwise permanent: a plugin whose start
+            # failed kept its name in the supervisor's registry and its max_workers
+            # slot, and it is not in ``_loaded`` so unload cannot free it.
+            self.supervisor.unregister(name)
             raise PluginLoadError(
                 f"plugin {name} failed to start: {inner or type(exc).__name__}"
             ) from exc
@@ -1342,6 +1346,10 @@ class PluginLoader:
 
                 if not expr or not croniter.is_valid(expr):
                     raise ValueError(f"invalid cron expression {expr!r}")
+                # ``is_valid`` only checks syntax: "0 0 30 2 *" passes it and
+                # ``get_next`` raises. Compute one occurrence now so the load fails
+                # here instead of the job becoming a permanent tick-time error.
+                croniter(expr).get_next()
                 if not handler:
                     raise ValueError("cron entry without a handler name")
             except (ValueError, ImportError) as exc:

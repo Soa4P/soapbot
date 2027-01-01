@@ -720,17 +720,25 @@ class SafeHttpClient:
             request_kwargs["extensions"] = {"sni_hostname": host}
 
         try:
-            resp = await client.request(method.upper(), pinned_url, **request_kwargs)
-            data = resp.content
-            if len(data) > self.MAX_RESPONSE_BYTES:
-                data = data[: self.MAX_RESPONSE_BYTES]
-            if 300 <= resp.status_code < 400:
-                # Surfaced as a failure rather than followed, so a plugin cannot
-                # use a redirect chain to reach a blocked address.
-                raise SSRFBlockedError(
-                    f"redirect to {resp.headers.get('location', '?')!r} not followed"
-                )
-            return resp.status_code, data
+            # Streamed rather than ``client.request``: that helper buffers the entire
+            # body in the host process before returning ``resp.content``, so a plugin
+            # fetching an endless response could grow host memory to gigabytes before
+            # the cap below ever saw it. The cap is enforced while reading.
+            async with client.stream(method.upper(), pinned_url, **request_kwargs) as resp:
+                if 300 <= resp.status_code < 400:
+                    # Surfaced as a failure rather than followed, so a plugin cannot
+                    # use a redirect chain to reach a blocked address.
+                    raise SSRFBlockedError(
+                        f"redirect to {resp.headers.get('location', '?')!r} not followed"
+                    )
+                limit = self.MAX_RESPONSE_BYTES
+                data = bytearray()
+                async for chunk in resp.aiter_bytes():
+                    data.extend(chunk)
+                    if len(data) >= limit:
+                        del data[limit:]
+                        break
+                return resp.status_code, bytes(data)
         finally:
             aclose = getattr(client, "aclose", None)
             if aclose is not None:

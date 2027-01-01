@@ -326,9 +326,12 @@ class PluginContext:
 
         self._commands[safe] = {
             "handler": _forward,
-            "description": str(meta.get("description") or ""),
+            # Same caps as the in-process ``command()`` decorator: the spec arrives in
+            # a worker's ready frame (up to 4 MiB), and an untruncated description
+            # lands in every command listing the panel renders.
+            "description": str(meta.get("description") or "")[:200],
             "min_role": min_role,
-            "usage": str(meta.get("usage") or ""),
+            "usage": str(meta.get("usage") or "")[:100],
             "plugin": plugin,
             "proxied": True,
         }
@@ -380,7 +383,9 @@ class PluginContext:
 
         self._tools[safe] = {
             "handler": _forward,
-            "description": str(meta.get("description") or ""),
+            # Same cap as the in-process ``tool()`` decorator: an isolated worker's
+            # description would otherwise reach every model request in full.
+            "description": str(meta.get("description") or "")[:300],
             "parameters": meta.get("parameters") or {"type": "object", "properties": {}},
             "min_role": min_role,
             "plugin": plugin,
@@ -476,6 +481,11 @@ class PluginContext:
 
         if not croniter.is_valid(expr):
             raise ValueError(f"invalid cron expression {expr!r}")
+        try:
+            # Syntax is not enough: "0 0 30 2 *" is valid and has no occurrence.
+            croniter(expr).get_next()
+        except ValueError as exc:
+            raise ValueError(f"cron expression {expr!r} has no next run") from exc
 
         def decorator(fn: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
             self._cron_jobs.append(
