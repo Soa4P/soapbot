@@ -2311,6 +2311,14 @@ class PluginSupervisor:
             )
         existing = self._workers.get(plugin)
         if existing is not None and existing.alive:
+            # A worker that has stayed up for a full restart window has recovered;
+            # reset its backoff so the next crash starts from the base instead of
+            # inheriting an escalation from days ago.
+            if (
+                existing.started_at
+                and time.time() - existing.started_at >= RESTART_WINDOW_SECONDS
+            ):
+                self._backoff[plugin] = BACKOFF_BASE
             return existing
 
         relaunching = existing is not None
@@ -2373,5 +2381,20 @@ class PluginSupervisor:
 
     async def stop_all(self, *, timeout: float = 5.0) -> None:
         async with self._lifecycle_lock:
-            for name in list(self._workers):
-                await self._stop_unlocked(name, timeout=timeout)
+            names = list(self._workers)
+            if names:
+                # Concurrent: waiting per worker back to back cost N×timeout, which
+                # overran the service's shutdown budget when several workers were busy.
+                # return_exceptions so one failing worker neither aborts the others nor
+                # leaves them as un-awaited background tasks.
+                results = await asyncio.gather(
+                    *(self._stop_unlocked(name, timeout=timeout) for name in names),
+                    return_exceptions=True,
+                )
+                for name, result in zip(names, results, strict=True):
+                    if isinstance(result, BaseException):
+                        logger.warning(
+                            "plugin stop failed plugin=%s err=%s",
+                            name,
+                            type(result).__name__,
+                        )

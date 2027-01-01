@@ -440,10 +440,12 @@ class StripWakeWordStage(Stage):
 
 
 class SanitizeStage(Stage):
-    """Normalise text: strip control chars, collapse whitespace, cap length.
+    """Normalise text: drop invisible/bidi characters, collapse spaces/tabs, cap length.
 
-    Guards the model from prompt-injection via zero-width / bidi characters
-    which are invisible to humans but steer a model.
+    The table (:data:`soapbot.core.text.INVISIBLE`) removes zero-width and bidi
+    characters — invisible to humans but able to steer a model. ASCII control
+    characters are not stripped here; this stage only normalises what it was written
+    to normalise (the logging boundary escapes control characters on its own).
     """
 
     name = "sanitize"

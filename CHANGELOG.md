@@ -10,6 +10,22 @@
 
 ## [Unreleased]
 
+### 修复：残余边界（反向监听探活、桥异步回执、并发停机、索引版本签名覆盖与工具参数上限）
+
+上一轮架构审查里未随 #265–#267 落地的低危残余：
+
+- **OneBot 反向监听没有探活**：反向模式下 QQ 会话掉线时 websockets 的 ping/pong 仍通，面板一直显示健康。handler 现在把 reader 作为任务跟踪，并在静默一个存活窗口后调用真实的 `get_status` 探测；失败即关闭 socket 让运行时重拨（与正向 supervisor 同一契约）。
+- **桥把「异步受理」当成失败**：适配器把 retcode `0/1/None` 都算成功，桥只认 `0/None`，收到 `1` 会抛错并让调用方重试，导致消息重复。桥改为同一成功集合。
+- **`stop_all` 串行停止 worker**：每个 worker 最多等 5 s，多个忙 worker 时超出停机预算；改为并发停止。
+- **重启退避只增不减**：插件稳定运行满一个重启窗口后，下一次崩溃仍背着历史上限的退避；现存活窗口满后回落到 `BACKOFF_BASE`。
+- **签名不覆盖版本清单时仍采用版本**：`plugin_versions.json` 是一键安装的摘要锚点，若旧签名只覆盖 `plugins.json`，被攻陷的索引可搭配自造摘要。与 archived 同规则：不在签名覆盖范围内就丢弃并告警。
+- **隔离插件 `parameters` 无体积上限**：4 MiB 的 ready 帧可把任意大的 JSON Schema 塞进每次模型请求；现隔离路径对超过 8 KiB、非 JSON 或过深嵌套的参数跳过该工具并告警（不拖垮同帧其它注册），进程内 `tool()` 同样拒绝。
+- **协议端旧连接在让出槽位后仍能驱动后端**：槽位被失败推送释放或被新客户端接管后，旧连接的读循环继续把帧交给 `_on_frame`；现在每帧前核对槽位归属，不再执行已让出槽位连接的请求。
+- **`runtime.drain` 两阶段各给一份超时、`_inflight` 异常未取回**：适配器排空与在途 dispatch 现共享同一个截止时间；完成回调会取回子任务异常，避免退出时 `Task exception was never retrieved`。
+- **部署备份 shim 写完不校验**：`scripts/backup.py` 在创建后调用 `verify_backup`（带环境口令），失败返回非零，不再留下没人验证过的归档。
+- **`SanitizeStage` docstring 与实现不符**：改为如实说明（只去零宽/双向字符、折叠空格与制表符、截断长度；ASCII 控制符不在此剥离）。
+- **测试**：新增 `tests/test_followup_boundaries.py`（7 项：反向监听探活失败关 socket、桥接受 retcode 1、`stop_all` 并发、稳定后退避回落、签名未覆盖版本清单被丢弃、proxied 工具 parameters 超 8 KiB 被拒、备份 shim 校验成功）；全量 **3424 → 3431 passed / 31 skipped**（本机 Windows 口径）；`ruff check` 通过；mypy 79 条（基线 80，与 master 相同、无新增）；安全边界 95/95；IPC 审计 76。
+
 ### 修复：AI 层与生命周期边界（超时清理、摘要上界、停机预算、配置校验与 MCP 上限）
 
 全仓只读架构审查（AI/预算/安全层 + 应用生命周期/配置/API）后逐条核实并修复：

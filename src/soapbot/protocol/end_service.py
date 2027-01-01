@@ -268,6 +268,11 @@ class ProtocolEndService:
             self._connected.set()
             try:
                 async for raw in ws:
+                    if self._ws is not ws:
+                        # The slot was released by a failed push or taken by a newer
+                        # client; this connection must not drive backend actions any
+                        # more even though its read loop has not noticed yet.
+                        break
                     await self._on_frame(ws, raw)
             except Exception as exc:
                 logger.info("protocol end: client disconnected reason=%s", type(exc).__name__)

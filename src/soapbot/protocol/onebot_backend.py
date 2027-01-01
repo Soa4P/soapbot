@@ -529,7 +529,15 @@ class OneBot11Backend(ProtocolBackend):
             payload = await asyncio.wait_for(future, timeout=self.action_timeout)
         finally:
             self._pending.pop(echo, None)
-        if str(payload.get("status") or "") == "failed" or payload.get("retcode") not in (0, None):
+        # The adapter's success set, not a narrower one: a runtime may accept a call
+        # asynchronously (retcode 1) and deliver it later; treating that as failure made
+        # the bridge raise and the caller retry, which duplicates the message. A bool
+        # retcode is not a number here even though ``False == 0``.
+        retcode = payload.get("retcode")
+        accepted = retcode is None or (
+            not isinstance(retcode, bool) and retcode in (0, 1)
+        )
+        if str(payload.get("status") or "") == "failed" or not accepted:
             raise RuntimeError(f"OneBot action {action} failed")
         data = payload.get("data")
         return data if isinstance(data, dict) else {}

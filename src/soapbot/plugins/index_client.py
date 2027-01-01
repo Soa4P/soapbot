@@ -495,6 +495,13 @@ class IndexClient:
             archived = {}
             archived_warning = "撤回清单不在签名覆盖范围内，已忽略"
             logger.warning("plugin index: archived list is not covered by the signature")
+        # The versions file is the digest/download anchor for one-click install; an
+        # older signature that covers only plugins.json would let a compromised index
+        # pair its catalogue with attacker-chosen digests. Same rule as archived.
+        if versions and verdict.ok and "plugin_versions.json" not in verdict.covered:
+            versions = {}
+            versions_warning = "版本清单不在签名覆盖范围内，已忽略"
+            logger.warning("plugin index: versions list is not covered by the signature")
         warnings = tuple(w for w in (versions_warning, archived_warning) if w)
 
         logger.info(
