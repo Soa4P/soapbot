@@ -245,7 +245,7 @@ class Settings(BaseSettings):
     screen_capture_interval_ms: int = 500
     """Gap between frames in one capture, so the model sees change over time."""
 
-    compression_reserve_for_reply: int = 1200
+    compression_reserve_for_reply: int = Field(default=1200, ge=0, le=1_000_000)
     """Tokens held back from the prompt budget so the completion has room to speak.
 
     Part of the compression family (with the panel-writable ``max_prompt_tokens`` and
@@ -364,7 +364,7 @@ class Settings(BaseSettings):
     """
 
     # ---- latency ----
-    history_turns: int = 16
+    history_turns: int = Field(default=16, ge=1, le=2000)
     """How many archived messages are replayed into the prompt.
 
     Lowered from 40 after measuring: a long window pushed the transcript past the token
@@ -554,7 +554,7 @@ class Settings(BaseSettings):
     limit.
     """
 
-    max_prompt_tokens: int = 6000
+    max_prompt_tokens: int = Field(default=6000, ge=256, le=2_000_000)
     """Hard ceiling for the prompt. Raised only if the provider's context allows it."""
 
     # ---- streaming ----
@@ -1186,6 +1186,18 @@ class Settings(BaseSettings):
     @classmethod
     def _parse_lists(cls, value: Any) -> Any:
         return _split_list(value)
+
+    @field_validator("default_locale")
+    @classmethod
+    def _known_locale(cls, value: Any) -> Any:
+        # The API validated this and the settings file did not, so a typo in .env
+        # produced a bot whose replies never resolved a catalog entry.
+        from soapbot.i18n.catalog import available_locales
+
+        text = str(value or "").strip()
+        if text not in available_locales():
+            raise ValueError(f"unsupported locale {text!r}")
+        return text
 
     @field_validator("plugin_integrity_mode", mode="before")
     @classmethod

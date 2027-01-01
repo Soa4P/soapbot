@@ -139,6 +139,9 @@ class McpClient:
         self.tools_digest = ""
         self._stderr_tail = b""
         self._stderr_task: asyncio.Task[None] | None = None
+        #: Set by close() to abort an in-flight response wait promptly; replaced with a
+        #: fresh event after signalling so a reload's follow-up request never sees it.
+        self._closing_event = asyncio.Event()
 
     # ------------------------------------------------------------------ lifecycle
     async def _ensure_started(self) -> None:
@@ -197,6 +200,11 @@ class McpClient:
                 # are usually the entire diagnosis ("404 Not Found" for a package that
                 # never downloaded). Nothing reads it unless something goes wrong.
                 stderr=asyncio.subprocess.PIPE,
+                # asyncio's default line limit is 64 KiB; a single JSON-RPC line for a
+                # large tool catalogue (tools/list) or a file-returning tools/call
+                # exceeds it, and readline then raises "separator is found, but chunk is
+                # longer than limit" — not an McpError, which took the server offline.
+                limit=16 * 1024 * 1024,
                 env=env,
             )
         except OSError as exc:
@@ -423,11 +431,19 @@ class McpClient:
         close_process_transport(proc)
 
     async def close(self) -> None:
-        # Serialised with requests: a reload must not kill the server process while a
-        # tool call is waiting on its response. Wait for the in-flight call (if any),
-        # then close.
-        async with self._lock:
+        # Signal an in-flight response wait to abort now, then close under the lock.
+        # (The signal is swapped for a fresh event so a follow-up request — a reload's
+        # tools/list queued behind this — does not fail on a stale closed signal.)
+        # The lock wait is unbounded on purpose: with the response wait aborted the
+        # holder releases almost immediately, and a close that returned without closing
+        # would let reload reuse an old process whose pinned digest was never checked.
+        self._closing_event.set()
+        self._closing_event = asyncio.Event()
+        await self._lock.acquire()
+        try:
             await self._close_locked()
+        finally:
+            self._lock.release()
 
     async def _close_locked(self) -> None:
         """Close without taking ``_lock``; for callers that already hold it."""
@@ -461,7 +477,10 @@ class McpClient:
 
     async def _request(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         """Send a request and wait for its response, ignoring server notifications."""
+        closing = self._closing_event
         async with self._lock:
+            if closing.is_set():
+                raise McpError(f"server {self.server.name} is closing")
             await self._ensure_started()
             self._next_id += 1
             request_id = self._next_id
@@ -470,23 +489,58 @@ class McpClient:
             )
             try:
                 result = await asyncio.wait_for(
-                    self._await_response(request_id), timeout=self.server.timeout
+                    self._await_response(request_id, closing),
+                    timeout=self.server.timeout,
                 )
             except TimeoutError as exc:
                 self.last_error = f"timeout after {self.server.timeout:.0f}s"
                 raise McpError(f"server {self.server.name}: {method} timed out") from exc
+            except ValueError as exc:
+                # A line beyond the decoder limit surfaces as ValueError, not McpError.
+                self.last_error = "response too large"
+                raise McpError(
+                    f"server {self.server.name}: {method} response too large"
+                ) from exc
             # Cleared on success. A timeout followed by a working call is the normal
             # shape of a recovering server, and the panel must stop reporting the old
             # error once calls succeed again.
             self.last_error = ""
             return result
 
-    async def _await_response(self, request_id: int) -> dict[str, Any]:
+    @staticmethod
+    async def _read_line(
+        proc: Any, closing: asyncio.Event | None
+    ) -> bytes:
+        """One stdout line, abortable by a ``close()`` signal so close does not sit
+        behind a request's full timeout."""
+        if closing is None:
+            line: bytes = await proc.stdout.readline()
+            return line
+        read = asyncio.ensure_future(proc.stdout.readline())
+        close_wait = asyncio.ensure_future(closing.wait())
+        try:
+            done, _ = await asyncio.wait(
+                {read, close_wait}, return_when=asyncio.FIRST_COMPLETED
+            )
+            if read in done:
+                line = read.result()
+                return line
+            raise McpError("server is closing")
+        finally:
+            for task in (read, close_wait):
+                if not task.done():
+                    task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await task
+
+    async def _await_response(
+        self, request_id: int, closing: asyncio.Event | None = None
+    ) -> dict[str, Any]:
         proc = self._proc
         if proc is None or proc.stdout is None:
             raise McpError(f"server {self.server.name} is not running")
         while True:
-            line = await proc.stdout.readline()
+            line = await self._read_line(proc, closing)
             if not line:
                 self.last_error = "connection closed"
                 raise McpError(f"server {self.server.name} closed the connection")
@@ -696,9 +750,13 @@ class McpManager:
 
     async def close(self) -> None:
         async with self._lifecycle_lock:
-            for client in list(self._clients.values()):
-                with contextlib.suppress(Exception):
-                    await client.close()
+            clients = list(self._clients.values())
+            if clients:
+                # Concurrent: each close is bounded by its own 5 s lock wait, and done
+                # serially that adds up per configured server during shutdown.
+                await asyncio.gather(
+                    *(client.close() for client in clients), return_exceptions=True
+                )
 
     def status(self) -> dict[str, Any]:
         return {

@@ -10,6 +10,25 @@
 
 ## [Unreleased]
 
+### 修复：AI 层与生命周期边界（超时清理、摘要上界、停机预算、配置校验与 MCP 上限）
+
+全仓只读架构审查（AI/预算/安全层 + 应用生命周期/配置/API）后逐条核实并修复：
+
+- **`code.run` 超时容器成孤儿**：外层 `wait_for` 先到期走取消，而 `docker rm -f` 只在 `except TimeoutError` 里发、且只杀 CLI 客户端。现在任何非正常结束（超时 / 取消）都在 `finally` 里按名删容器（`asyncio.shield` 保护），超时与取消共用同一路径。
+- **滚动摘要无上界**：增量折叠把新摘要拼在旧摘要后、且摘要在所有裁剪步骤被钉住——约 40 次折叠后摘要自身超过硬预算，会话此后每轮被 provider 拒收且无法自愈。折叠 prompt 本就要求模型合并新旧摘要，改为以其结果**替换**旧摘要（隔离为空时保留旧摘要），并设 1600 字硬上限；已持久化的超长旧摘要同样截断（含增量附挂路径）。
+- **每日预算写盘失败炸掉已付费回合**：`charge()` 捕获 `OSError` 告警并保留内存计数，`used()` 在下一次检查时重试写盘，`snapshot()` 的 `persisted` 标出降级态；视觉描述与 LIGHT 摘要经 engine 直接调用时也计入同一日预算并在超限时跳过/拒绝。
+- **`extra_note` 裸拼进系统提示**：改用 `wrap_untrusted`（当前无写入端，先框定）。
+- **`parse_amount` 接受 `1e1`/`1_0`/`+5`/`.5`/`12.`**：数字形状改为严格正则（千分位或纯数字 + 最多两位小数）。
+- **撤销表运行期只增不减**：`revoke()` 超过 256 条时顺手清理已过期条目（显式 `prune()` 仍只报告自己删掉的条数）。
+- **流式 provider 无冷却**：流式失败改走 `_record_failure(cooldown=True)`，连续 3 次失败后进入冷却。
+- **停机链路无总预算**：`_shutdown()` 以 `shutdown_grace_seconds` 为总 deadline，drain 只拿剩余时间；`runtime.drain` 并发排空各适配器（三个卡住适配器从 15 s 降到约 5 s）；取消后完成的子任务经 `add_done_callback` 从 `_inflight` 移除。
+- **MCP 64 KiB 行上限**：子进程 `limit=16 MiB`、`_request` 把 `ValueError` 转 `McpError`；`close()` 先发关闭信号让在途应答等待立即中止、再限时取锁关闭（不再排在请求的完整超时后面；新请求换新信号，重载的 tools/list 不会读到旧进程），`McpManager.close` 并发关闭各服务器。
+- **可写设置无下界**：`history_turns>=1`、`max_prompt_tokens>=256`、`compression_reserve_for_reply>=0`、`default_locale` 必须是已支持语言；`MemoryStore.history(limit<=0)` 夹到 1（SQLite 负 LIMIT 等于无上限）。
+- **`adapters.yaml` 拼错节名静默零适配器**：`load_adapters` 拒绝未知顶层键（与 `providers.yaml` 一致）。
+- **`/api/settings` 把机器布局给会员**：非 ADMIN 不返回 `data_dir`/`config_dir`/`env_file`/`startup_errors`/详情（与 `/readyz` 同口径）；`values` 返回全部可写键。
+- **备份创建侧无上限且整文件读入内存**：创建改为 `zipfile.write` 流式写盘，成员超过 `MAX_MEMBER_BYTES`（恢复侧上限）时明确失败，不再产出无法恢复的归档。
+- **测试**：新增 `tests/test_runtime_boundaries.py`（21 项）；全量 **3424 passed / 31 skipped**（本机 Windows 口径）、`ruff check` 通过、mypy 维护基线 80 条不变（3.12 实测 79）。
+
 ### 修复：插件子系统边界（超时取消、取消启动、cron 隔离、HTTP 流式上限与参数来源）
 
 全仓只读架构审查（插件子系统范围）后逐条核实并修复；high 项用真实 worker 或实测复现过：

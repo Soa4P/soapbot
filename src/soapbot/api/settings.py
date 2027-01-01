@@ -113,13 +113,8 @@ def _require_config_permission(auth: dict[str, Any], request: Request) -> Role:
 
 
 def _current_values() -> dict[str, Any]:
-    """The live values, plus whether a newer ``.env`` value is waiting for a restart."""
-    return {
-        "default_locale": settings.default_locale,
-        "voice_enabled": settings.voice_enabled,
-        "voice_tts_enabled": settings.voice_tts_enabled,
-        "voice_tts_voice": settings.voice_tts_voice,
-    }
+    """The live value of every writable key (the restart marker is in the write reply)."""
+    return {name: getattr(settings, name) for name in WRITABLE}
 
 
 def _tts_available() -> bool:
@@ -209,17 +204,21 @@ async def read_settings(auth: dict = Depends(require_api_auth)) -> dict[str, Any
 
     config_finding = check_config_dir_writable(settings.config_dir)
 
+    # The paths and startup-error texts are a map of the machine (S-AUTH-07): members
+    # read the behavioural settings, operators see where things live. `/readyz` gates
+    # the same fields the same way.
+    full_detail = _role_of(auth).rank >= Role.ADMIN.rank
     return {
         "version": __version__,
         "schema_version": schema_version,
         "expected_schema_version": SCHEMA_VERSION,
-        "data_dir": str(settings.data_dir),
-        "config_dir": str(settings.config_dir),
+        "data_dir": str(settings.data_dir) if full_detail else "",
+        "config_dir": str(settings.config_dir) if full_detail else "",
         "config_dir_writable": config_finding.status is PostureStatus.PASS,
-        "config_dir_detail": config_finding.detail,
-        "config_dir_remediation": config_finding.remediation,
-        "env_file": str(_env_path()),
-        "startup_errors": get_startup_errors(),
+        "config_dir_detail": config_finding.detail if full_detail else "",
+        "config_dir_remediation": config_finding.remediation if full_detail else "",
+        "env_file": str(_env_path()) if full_detail else "",
+        "startup_errors": get_startup_errors() if full_detail else [],
         "values": _current_values(),
         "writable": sorted(WRITABLE),
         "locales": available_locales(),

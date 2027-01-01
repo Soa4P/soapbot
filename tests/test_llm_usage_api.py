@@ -54,6 +54,7 @@ async def test_the_owner_reads_todays_usage(env) -> None:
         "used": 250,
         "remaining": 750,
         "date": time.strftime("%Y-%m-%d"),
+        "persisted": True,
     }
 
 

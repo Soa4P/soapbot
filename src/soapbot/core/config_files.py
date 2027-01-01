@@ -87,7 +87,11 @@ PROVIDER_KEYS = frozenset(
 #: Top-level keys allowed in ``providers.yaml``. ``schema_version`` is accepted and
 #: currently unused beyond documentation; it exists so a future migration has a place to
 #: read the old format's version from.
-PROVIDERS_DOC_KEYS = frozenset({"schema_version", "providers"})
+#: The sibling section is allowed in either loader so a document that carries providers
+#: and adapters together is not rejected by whichever loader runs first. Misspellings
+#: are still refused.
+PROVIDERS_DOC_KEYS = frozenset({"schema_version", "providers", "adapters"})
+ADAPTERS_DOC_KEYS = frozenset({"schema_version", "providers", "adapters"})
 
 
 class ConfigError(RuntimeError):
@@ -242,6 +246,15 @@ def load_adapters(path: Path | None) -> list[AdapterConfig]:
     if path is None:
         return []
     data = _read_yaml(path)
+    unknown_doc = sorted(set(data) - ADAPTERS_DOC_KEYS)
+    if unknown_doc:
+        # Same defence as parse_providers: ``data.get('adapters')`` silently yields an
+        # empty list for a misspelled section, so the service booted green with zero
+        # adapters and no line saying why.
+        raise ConfigError(
+            f"{path}: unknown top-level key(s) {unknown_doc}; expected ['adapters']. "
+            "A misspelled section name yields zero adapters."
+        )
     entries = data.get("adapters") or []
     if not isinstance(entries, list):
         raise ConfigError(f"{path}: 'adapters' must be a list")
