@@ -19,7 +19,6 @@ Behaviour preserved from the pre-convergence version:
 from __future__ import annotations
 
 import argparse
-import os
 import sys
 from pathlib import Path
 
@@ -73,12 +72,18 @@ def main(argv: list[str] | None = None) -> int:
         print(f"数据目录不存在：{data_dir}")
         return 2
 
+    # Same passphrase source as the CLI: without it a configured encrypted backup
+    # would be written as a plain zip while verify was told to expect encryption.
+    from soapbot.config import settings as _settings
+
+    passphrase = _settings.backup_passphrase.get_secret_value()
     try:
         report = create_backup(
             data_dir,
             config_dir=config_dir if config_dir.is_dir() else None,
             archive_path=Path(args.out) if args.out else None,
             keep=0,  # retention belongs to deploy/backup.sh
+            passphrase=passphrase,
         )
     except BackupError as exc:
         print(f"备份失败：{exc}")
@@ -87,7 +92,7 @@ def main(argv: list[str] | None = None) -> int:
     # Verify the archive we just wrote: a backup nobody has checked is how an operator
     # learns about a bad archive on the day they need it. The CLI does the same.
     try:
-        verify_backup(report.path, passphrase=os.environ.get("SOAPBOT_BACKUP_PASSPHRASE", ""))
+        verify_backup(report.path, passphrase=passphrase)
     except BackupError as exc:
         print(f"备份校验失败：{exc}")
         return 1

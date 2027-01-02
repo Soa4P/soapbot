@@ -174,9 +174,17 @@ def _validated_tool_parameters(parameters: Any) -> dict[str, Any]:
     way. Raises ``ValueError``; the caller decides whether to fail the registration
     (in-process author error) or skip one tool from a worker frame.
     """
+    if parameters is None:
+        return {"type": "object", "properties": {}}
+    if not isinstance(parameters, dict):
+        raise ValueError("tool parameters must be a JSON object")
     resolved = parameters or {"type": "object", "properties": {}}
     try:
-        encoded = json.dumps(resolved, ensure_ascii=False, separators=(",", ":"))
+        # ``allow_nan=False``: NaN/Infinity are Python-only literals, not JSON; one
+        # passed to a model API makes the whole request fail.
+        encoded = json.dumps(
+            resolved, ensure_ascii=False, separators=(",", ":"), allow_nan=False
+        )
     except (TypeError, ValueError, RecursionError) as exc:
         raise ValueError("tool parameters must be JSON-serialisable") from exc
     if len(encoded.encode("utf-8")) > 8192:
