@@ -503,10 +503,20 @@ class OneBot11Adapter(Adapter):
                             "closing silent socket",
                             self.account_id,
                         )
+                        # Release the slot before the close handshake starts: waiting
+                        # for the peer to acknowledge would otherwise reject the
+                        # runtime's immediate reconnect with 1013.
+                        if self._ws is ws:
+                            self._ws = None
                         with contextlib.suppress(Exception):
                             await ws.close()
                         break
             finally:
+                if not reader_task.done():
+                    # Let the reader end on its own after the socket closed so a
+                    # message already being dispatched is not cancelled mid-emit;
+                    # only cancel if it does not stop within a bounded grace.
+                    await asyncio.wait({reader_task}, timeout=1.0)
                 if not reader_task.done():
                     reader_task.cancel()
                     with contextlib.suppress(asyncio.CancelledError, Exception):
@@ -515,10 +525,14 @@ class OneBot11Adapter(Adapter):
                 # the *next* reconnect was refused with 1013 "already connected" and the
                 # adapter stayed dead until the process restarted — a plain protocol-end
                 # restart was enough to trigger it. Only clear our own socket: a newer
-                # client may already have taken the slot.
+                # client may already have taken the slot. ``online`` is guarded the same
+                # way: a newer client accepted during the slot-release window must not
+                # be marked offline by this obsolete handler's unwind.
                 if self._ws is ws:
                     self._ws = None
-                self.health.online = False
+                    self.health.online = False
+                elif self._ws is None:
+                    self.health.online = False
 
         self._server = await ws_serve(
             handler,
@@ -608,7 +622,11 @@ class OneBot11Adapter(Adapter):
             self.health.online = False
             logger.warning("onebot11 reader ended account=%s err=%s", self.account_id, exc)
         finally:
-            self.health.online = False
+            # Only report offline for our own socket (or an empty slot): an obsolete
+            # reader exiting during a reverse handover must not mark the new socket
+            # offline.
+            if self._ws is ws or self._ws is None:
+                self.health.online = False
 
     async def _dispatch(self, payload: dict[str, Any]) -> None:
         # API responses carry ``echo``; events carry ``post_type``.

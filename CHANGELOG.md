@@ -10,6 +10,14 @@
 
 ## [Unreleased]
 
+### 修复：第二批残余（SSE 流上限与重验降频、工具参数形状、备份口令与反向槽位释放）
+
+- **SSE 流无数量上限且每 tick 三次查询**：每条 `/api/chat/stream` 每 1.5 s 重验一次鉴权/账户/成员（3 次 DB 查询），普通 MEMBER 登录即可开任意多标签页放大负载。现每账号最多 4 条、全局最多 200 条，超出返回 429（生成器结束即释放槽位）；鉴权重验改为每 4 个 tick 一次（最坏 6 s 发现撤销），连接建立时仍先完整校验一次。
+- **工具 `parameters` 形状未校验**：上一批只限 8 KiB/可序列化；现要求必须是 JSON 对象（拒绝 list/标量）且 `allow_nan=False`（NaN/Infinity 不是标准 JSON，会让整个模型请求失败），进程内与隔离路径共用同一校验。
+- **部署备份 shim 忽略已配置口令**：之前 `scripts/backup.py` 创建时不传口令、校验却读环境变量，设置 `SOAPBOT_BACKUP_PASSPHRASE` 时会写出未加密归档。现与 CLI 同源读取 `settings.backup_passphrase` 并同时传给创建与校验。
+- **反向探活失败的收尾顺序**：探测失败先清槽位再关 socket（关闭握手期间新连接不会再撞 1013）；finally 先给 reader 1 秒自然结束再取消，避免打断正在派发的事件。
+- **测试**：新增 `tests/test_followup2_boundaries.py`（5 项：流槽位每账号/总量上限、事件流按 cadence 重验、parameters 必须为有限 JSON 对象、加密口令经 shim 生效、反向探活先清槽）；全量 **3431 → 3436 passed / 31 skipped**（本机 Windows 口径）；`ruff check` 通过；mypy 79 条（基线 80，与 master 相同）；安全边界 95/95。
+
 ### 修复：残余边界（反向监听探活、桥异步回执、并发停机、索引版本签名覆盖与工具参数上限）
 
 上一轮架构审查里未随 #265–#267 落地的低危残余：

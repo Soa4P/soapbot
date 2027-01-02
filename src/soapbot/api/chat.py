@@ -39,7 +39,56 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/chat", tags=["chat"])
 
 STREAM_INTERVAL_SECONDS = 1.5
+#: Revalidate every Nth tick rather than every tick: each recheck costs three DB
+#: queries (auth token, account status, membership), which multiplied by open tabs is
+#: what made an idle stream expensive. 4 ticks = 6 s worst-case detection delay.
+REVALIDATE_EVERY_TICKS = 4
+#: Live stream limits. Each stream polls the archive every 1.5 s; unbounded per-account
+#: or total streams are a cheap load amplifier for an ordinary MEMBER login.
+MAX_STREAMS_PER_ACCOUNT = 4
+MAX_STREAMS_TOTAL = 200
 MAX_NOTE_LENGTH = 4000
+
+
+class _StreamSlots:
+    """In-process count of open SSE streams (one event loop, no awaits between ops)."""
+
+    def __init__(self, *, max_total: int, max_per_account: int) -> None:
+        self.max_total = max_total
+        self.max_per_account = max_per_account
+        self._total = 0
+        self._by_account: dict[str, int] = {}
+
+    def can_acquire(self, key: str) -> bool:
+        return (
+            self._total < self.max_total
+            and self._by_account.get(key, 0) < self.max_per_account
+        )
+
+    def acquire(self, key: str) -> bool:
+        if not self.can_acquire(key):
+            return False
+        self._total += 1
+        self._by_account[key] = self._by_account.get(key, 0) + 1
+        return True
+
+    def release(self, key: str) -> None:
+        self._total = max(0, self._total - 1)
+        count = self._by_account.get(key, 0) - 1
+        if count > 0:
+            self._by_account[key] = count
+        else:
+            self._by_account.pop(key, None)
+
+
+def _stream_slots(request: Request) -> _StreamSlots:
+    slots = getattr(request.app.state, "chat_stream_slots", None)
+    if slots is None:
+        slots = _StreamSlots(
+            max_total=MAX_STREAMS_TOTAL, max_per_account=MAX_STREAMS_PER_ACCOUNT
+        )
+        request.app.state.chat_stream_slots = slots
+    return slots
 
 
 def surfaces() -> dict[str, bool]:
@@ -344,16 +393,20 @@ async def event_stream(
     after_id: int,
     *,
     revalidate: Callable[[], Awaitable[bool]] | None = None,
+    revalidate_every: int = 1,
 ):
     """Yield SSE frames from a cursor. A plain async generator, so it is testable."""
     cursor = after_id
+    every = max(1, int(revalidate_every))
+    tick = 0
     while True:
-        if revalidate is not None:
+        if revalidate is not None and tick % every == 0:
             try:
                 if not await revalidate():
                     break
             except Exception:
                 break
+        tick += 1
         if await request.is_disconnected():
             break
         rows = await memory.messages_since(session_key, after_id=cursor, limit=100)
@@ -378,14 +431,34 @@ async def stream(
     memory = _memory(request)
     account = await _account(request, auth)
     await _require_session(request, account, session_key)
+    slots = _stream_slots(request)
+    slot_key = f"account-{account.id}"
+    if not slots.can_acquire(slot_key):
+        raise HTTPException(
+            status_code=429, detail="too many open streams; close another tab and retry"
+        )
+
+    async def _guarded():
+        # Reserve once iteration actually starts: an async generator closed before its
+        # first __anext__ never runs its finally, so acquiring in the handler would
+        # leak the slot when the response is aborted before the body begins.
+        if not slots.acquire(slot_key):
+            return
+        try:
+            async for frame in event_stream(
+                memory,
+                request,
+                session_key,
+                after_id,
+                revalidate=lambda: _recheck_stream_access(request, session_key),
+                revalidate_every=REVALIDATE_EVERY_TICKS,
+            ):
+                yield frame
+        finally:
+            slots.release(slot_key)
+
     return StreamingResponse(
-        event_stream(
-            memory,
-            request,
-            session_key,
-            after_id,
-            revalidate=lambda: _recheck_stream_access(request, session_key),
-        ),
+        _guarded(),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
